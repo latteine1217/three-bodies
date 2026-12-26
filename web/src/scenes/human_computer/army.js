@@ -380,12 +380,15 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
   bool ground = false, groundInWin = false;
   ivec4 win = ivec4(uWin.xy, uWin.zz);
   bool capped = true;
-  for (int it = 0; it < 160; it++) {
+  // 上限只算有人的格子（160 格）：空格只做一次佔用判斷，沿著走道的視線可以一路走到方陣邊緣（走道最長 5400 格）
+  int nOcc = 0;
+  for (int it = 0; it < 6000; it++) {
     float tExit = min(min(tMax.x, tMax.y), tF);
     bool inWin = uWin.w > 0 && inRect(c, win);
-    if (!inWin && occupied(c)) shadeCell(c, ro, rd, tPrev, min(tExit, tGround), T, A, N, R, AO, SH, tDepth);
+    if (!inWin && occupied(c)) { shadeCell(c, ro, rd, tPrev, min(tExit, tGround), T, A, N, R, AO, SH, tDepth); nOcc++; }
     if (tGround <= tExit) { ground = true; groundInWin = inWin; capped = false; break; }
     if (T < 0.02 || tExit >= tF) { capped = false; break; }
+    if (nOcc >= 160) break;
     tPrev = tExit;
     if (tMax.x < tMax.y) { tMax.x += tDelta.x; c.x += stp.x; } else { tMax.y += tDelta.y; c.y += stp.y; }
   }
@@ -401,9 +404,11 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
     groundSurf(gP.xz, hd * fp / max(-rd.y, 0.02), vec2(-hd.y, hd.x) * fp, ga, gn, gr);
     wG = T;
     A += wG * ga; N += wG * gn; R += wG * gr;
-    AO += wG * (occupied(cellAt(gP)) ? 0.55 : 1.0);
+    bool gOcc = occupied(cellAt(gP));
+    AO += wG * (gOcc ? 0.55 : 1.0);
     float mG = lodMix(tGround, rd.y);
-    sG = mix(mG < 0.999 ? sunShadow(gP + vec3(0.0, 0.02, 0.0)) : 0.0, sunShadowVol(0.0, 1.0), mG);
+    // 體積陰影假設地面在人群之中；走道（寬 12 m，影長 ~6 m）大部分受光，取 1
+    sG = mix(mG < 0.999 ? sunShadow(gP + vec3(0.0, 0.02, 0.0)) : 0.0, gOcc ? sunShadowVol(0.0, 1.0) : 1.0, mG);
   }
   // 走到次數上限仍未擋住（遠處、穿過頭頂與旗子之間的空隙）：剩下的視為漆甲色的人群
   if (capped && T > 0.02) {

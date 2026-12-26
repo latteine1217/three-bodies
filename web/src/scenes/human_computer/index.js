@@ -108,7 +108,10 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   const prevV = new Int8Array(n).fill(-1), curV = new Int8Array(n).fill(-1);
   let scriptApplied = 0, scriptT = -Infinity;
   const live = { a: 181, b: 107, cin: 0, tau: 0.3, start: 1e9, stop: 1e9, t: 0 };   // 自由視角的狀態
-  let lastOrder = null;   // { a, b, cin, t }：HUD 顯示用
+  let lastOrder = null;   // { a, b, cin, t }：目前加法器輸入兵收到的命令（HUD 與面板顯示用）
+  // 加法器的結果：事件佇列清空才算數（傳令途中輸出兵還是上一題的值或新舊混合）。示範門的事件也在同一個佇列，
+  // 點示範門後的 2τ 內結果會暫時顯示為「…」
+  const settledSum = () => (sim.pending === 0 ? sim.readAdder() : null);
 
   function resetSim(tau) {
     sim = new Sim(layout, { tau });
@@ -170,13 +173,19 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   }
 
   // ---------------------------------------------------------------- 自由視角：碰撞與點選
+  // 移動線段（含 0.25 m 前瞻）與前方士兵中心的最短距離 < 0.38 m 時擋下。只取終點會在奔跑（每幀 ~0.8 m）時穿過士兵；
+  // 只看前方（along > 0）的士兵，已貼近時仍可後退或側移
   const blocked = (from, dir, dist) => {
-    const px = from.x + dir.x * (dist + 0.25), pz = from.z + dir.z * (dist + 0.25);
-    const [ci, cj] = grid.cellOf(px, pz);
-    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+    const len = dist + 0.25;
+    const [ci, cj] = grid.cellOf(from.x + dir.x * len * 0.5, from.z + dir.z * len * 0.5);
+    const r = Math.ceil(len / 2 / S) + 1;
+    for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
       if (!grid.occupied(ci + di, cj + dj)) continue;
       const c = grid.center(ci + di, cj + dj);
-      if (Math.hypot(c.x - px, c.z - pz) < 0.38) return true;
+      const along = (c.x - from.x) * dir.x + (c.z - from.z) * dir.z;
+      if (along <= 0) continue;
+      const s = Math.min(along, len);
+      if (Math.hypot(from.x + dir.x * s - c.x, from.z + dir.z * s - c.z) < 0.38) return true;
     }
     return false;
   };
@@ -202,15 +211,19 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   // ---------------------------------------------------------------- 面板（自由視角時可操作）
   let shell = null;
   const panel = RECORD ? null : createPanel();
-  function order(t) {
-    live.a = THREE.MathUtils.clamp(Math.round(+panel.a.value) || 0, 0, 255);
-    live.b = THREE.MathUtils.clamp(Math.round(+panel.b.value) || 0, 0, 255);
-    panel.a.value = live.a; panel.b.value = live.b;
-    sim.setAdder(live.a, live.b, live.cin, Math.max(t, sim.now));
+  // 對加法器下達 live 的 A、B、Cin。一律整組下令：只改單一位元時，其他尚未下過令的輸入兵（值 −1）會讓電路永遠不收斂
+  function issue() {
+    const t = Math.max(live.t, sim.now);
+    sim.setAdder(live.a, live.b, live.cin, t);
     lastOrder = { a: live.a, b: live.b, cin: live.cin, t };
+    if (panel) { panel.a.value = live.a; panel.b.value = live.b; }
   }
   if (panel) {
-    panel.order.onclick = () => order(live.t);
+    panel.order.onclick = () => {
+      live.a = THREE.MathUtils.clamp(Math.round(+panel.a.value) || 0, 0, 255);
+      live.b = THREE.MathUtils.clamp(Math.round(+panel.b.value) || 0, 0, 255);
+      issue();
+    };
     panel.reset.onclick = () => { resetSim(live.tau); lastOrder = null; };
     panel.tau.onchange = () => { live.tau = +panel.tau.value; resetSim(live.tau); lastOrder = null; };
     panel.array.onclick = () => {
@@ -233,23 +246,16 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
       if (shell && !shell.isCinematic() && player.controls.isLocked) clickSoldier();
     });
   }
-  // 點選準星下的輸入兵：加法器的 a、b 切換該位元（同位元的三個複本一起），示範門切換該輸入。回傳被點的 cell id
+  // 點選準星下的輸入兵：加法器的 a、b 切換該位元、cin 切換進位（整組重新下令），示範門切換該輸入。回傳被點的 cell id
   function clickSoldier() {
     const id = pickSoldier();
     const inp = id >= 0 ? layout.inputOf(id) : null;
     if (!inp) return -1;
-    const t = Math.max(live.t, sim.now);
-    if (inp.name === 'demo') {
-      sim.setInput(id, sim.value(id) === 1 ? 0 : 1, t);
-    } else if (inp.name === 'cin') {
-      live.cin ^= 1;
-      sim.setInput(id, live.cin, t);
-    } else {
-      const key = inp.name;
-      live[key] ^= 1 << inp.bit;
-      if (panel) panel[key].value = live[key];
-      for (const cid of layout.inputs[key][inp.bit]) sim.setInput(cid, (live[key] >> inp.bit) & 1, t);
-      lastOrder = { a: live.a, b: live.b, cin: live.cin, t };
+    if (inp.name === 'demo') sim.setInput(id, sim.value(id) === 1 ? 0 : 1, Math.max(live.t, sim.now));
+    else {
+      if (inp.name === 'cin') live.cin ^= 1;
+      else live[inp.name] ^= 1 << inp.bit;
+      issue();
     }
     return id;
   }
@@ -266,15 +272,17 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
 
   function update(frame, cinematic, dt) {
     if (cinematic) {
+      if (!wasCinematic) scriptT = Infinity;   // 自由視角改過同一個 sim（下令、點兵、放旗）：回到電影鏡頭一律從頭重播
       tNow = (frame - 1) / FPS;
       runScript(tNow);
       shotCamera(tNow);
       army.U.uStart.value = SCRIPT.start;
       army.U.uStop.value = 1e9;
     } else {
-      if (wasCinematic) {   // 從電影鏡頭接手：沿用當下的加法器與全陣狀態
+      if (wasCinematic) {   // 從電影鏡頭接手：沿用當下的加法器（含輸入）與全陣狀態
         live.t = tNow; live.start = army.U.uStart.value; live.stop = 1e9; live.tau = sim.tau;
-        if (panel) panel.tau.value = String(sim.tau);
+        if (lastOrder) Object.assign(live, { a: lastOrder.a, b: lastOrder.b, cin: lastOrder.cin });
+        if (panel) { panel.tau.value = String(sim.tau); panel.a.value = live.a; panel.b.value = live.b; }
         if (camera.fov !== 70) { camera.fov = 70; camera.updateProjectionMatrix(); }
       }
       live.t += dt;
@@ -298,7 +306,7 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     sun.target.position.copy(center);
     sun.position.copy(center).addScaledVector(sunDir, 400);
     sky.update(skyState, camera);
-    if (panel) panel.refresh(cinematic, sim, live, lastOrder);
+    if (panel) panel.refresh(cinematic, settledSum(), live, lastOrder);
     composer.render();
   }
 
@@ -309,7 +317,7 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     title: '三體遊戲・人列計算機', frames: FRAMES, fps: FPS, update, player, composer,
     onShell: (api) => { shell = api; },
     hud() {
-      const sum = sim.readAdder();
+      const sum = settledSum();
       const o = lastOrder;
       const calc = o ? `${o.a} + ${o.b}${o.cin ? ' + 1' : ''} = ${sum ?? '…'}` : '尚未下令';
       const arrayOn = army.U.uStart.value < tNow && army.U.uStop.value > tNow;
@@ -360,10 +368,9 @@ function createPanel() {
   return {
     a: $('#hc-a'), b: $('#hc-b'), order: $('#hc-order'), reset: $('#hc-reset'), tau: $('#hc-tau'), array: arrayBtn,
     place: { platform: $('[data-p=platform]'), front: $('[data-p=front]'), ranks: $('[data-p=ranks]') },
-    refresh(cinematic, sim, live, o) {
+    refresh(cinematic, sum, live, o) {
       el.classList.toggle('off', cinematic);
-      const sum = sim.readAdder();
-      out.textContent = o ? `${bin(o.a, 8)} + ${bin(o.b, 8)} = ${bin(sum, 9)}` : '';
+      out.textContent = o ? `${bin(o.a, 8)} + ${bin(o.b, 8)}${o.cin ? ' + 1' : ''} = ${bin(sum, 9)}` : '';
       note.textContent = cinematic ? '電影鏡頭播放中；按 C 切到自由視角後可操作。'
         : '準星對準加法器第三排的輸入兵點擊，可切換該位元（白 0、黑 1）。';
       arrayBtn.textContent = live.start < live.t && live.stop > live.t ? '全陣待命' : '全陣啟動';

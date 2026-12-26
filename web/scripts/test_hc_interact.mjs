@@ -56,6 +56,65 @@ await page.waitForFunction(() => window.trisolaris.debug.sim().readAdder() === 2
   .then(() => check(true, '重新傳令後收斂到 192 + 100 = 292'))
   .catch(() => check(false, '未收斂到 292'));
 
+// 鏡頭放在輸入兵南方 0.6 m（兩排之間）、眼高 1.7 m，對準胸口點選
+const click = (id) => page.evaluate((id) => {
+  const d = window.trisolaris.debug, p = d.cellWorld(id);
+  d.player.disable();
+  d.camera.position.set(p.x, 1.7, p.z + 0.6);
+  d.camera.lookAt(p.x, 1.1, p.z);
+  d.camera.updateMatrixWorld();
+  return d.clickSoldier();
+}, id);
+const layoutIds = await page.evaluate(() => { const L = window.trisolaris.debug.layout; return { cin: L.inputs.cin, a0: L.inputs.a[0][0] }; });
+// #clock 在下一個 animation frame 才更新
+const clock = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(
+  () => r(document.querySelector('#clock').textContent)))));
+const settle = (sum) => page.waitForFunction((sum) => document.querySelector('#clock').textContent.endsWith(`= ${sum}`), sum, { timeout: 60000, polling: 200 })
+  .then(() => true, () => false);
+
+console.log('=== 進位與新命令（review 3、2）===');
+check((await click(layoutIds.cin)) === layoutIds.cin, '點選進位兵');
+check((await clock()).includes('192 + 100 + 1 = …'), `點進位後 HUD 立即顯示新算式且結果待定：${await clock()}`);
+check(await settle(293), '收斂到 192 + 100 + 1 = 293');
+check((await page.textContent('#hc-out')).includes(' + 1 = '), `面板列出進位項：${await page.textContent('#hc-out')}`);
+await page.fill('#hc-a', '1');
+await page.fill('#hc-b', '1');
+await page.click('#hc-order');
+check((await clock()).endsWith('1 + 1 + 1 = …'), `新命令下達後不沿用舊答案：${await clock()}`);
+check(await settle(3), '收斂到 1 + 1 + 1 = 3');
+
+console.log('=== 回到電影鏡頭再接手（review 1、4）===');
+await page.evaluate(() => { const b = document.querySelector('#play'); if (b.textContent === '暫停') b.click(); });
+await page.$eval('#time', (el) => { el.value = 1201; el.oninput(); });
+await page.keyboard.press('KeyC');
+await sleep(500);
+check(await page.evaluate(() => !document.body.classList.contains('free')), '回到電影鏡頭');
+check((await clock()).includes('181 + 107 = 288'), `電影第 1201 幀重播腳本：${await clock()}`);
+await page.keyboard.press('KeyC');
+await sleep(300);
+check((await page.inputValue('#hc-a')) === '181' && (await page.inputValue('#hc-b')) === '107', '接手時面板同步為腳本的 181、107');
+check((await click(layoutIds.a0)) === layoutIds.a0, '接手後點選 a[0]');
+check(await settle(287), `點 a[0] 後收斂到 180 + 107 = 287：${await clock()}`);
+
+console.log('=== 放旗後第一次就點兵（review 5）===');
+await page.click('#hc-reset');
+check((await click(layoutIds.a0)) === layoutIds.a0, '放旗後點選 a[0]');
+check(await settle(288), `整組下令，收斂到 181 + 107 = 288：${await clock()}`);
+
+console.log('=== 奔跑不穿過士兵（review 6）===');
+const sprint = await page.evaluate(() => {
+  const d = window.trisolaris.debug, p = d.player, c = d.grid.center(2792, 25);
+  p.enable(d.camera);
+  p.feet.set(c.x, 0, c.z + 0.6);
+  d.camera.quaternion.identity();   // 朝北（−Z）
+  p.keys.clear(); p.keys.add('KeyW'); p.keys.add('ShiftLeft');
+  let near = Infinity;
+  for (let k = 0; k < 10; k++) { p.update(0.06); near = Math.min(near, Math.hypot(p.feet.x - c.x, p.feet.z - c.z)); }
+  p.keys.clear();
+  return near;
+});
+check(sprint >= 0.38, `以 dt = 0.06 s 朝士兵奔跑，最近距離 ${sprint.toFixed(2)} m`);
+
 console.log('=== 方陣中行走與碰撞 ===');
 await page.click('[data-p=ranks]');
 await sleep(200);
