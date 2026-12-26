@@ -8,11 +8,13 @@ const EYE = 1.7, WALK = 4, RUN = 14, JUMP = 5.5, GRAVITY = 12, STEP = 0.7;
 const DOWN = new THREE.Vector3(0, -1, 0);
 
 export class Player {
-  constructor(camera, dom, groundMeshes, obstacleMeshes) {
+  // extraBlocked(from, dir, dist)：場景自訂的阻擋判斷（例如以格子計算、沒有網格可射線的士兵方陣）
+  constructor(camera, dom, groundMeshes, obstacleMeshes, extraBlocked = null) {
     this.camera = camera;
     this.controls = new PointerLockControls(camera, dom);
     this.ground = groundMeshes;
     this.obstacles = obstacleMeshes;
+    this.extraBlocked = extraBlocked;
     this.ray = new THREE.Raycaster();
     this.ray.firstHitOnly = true;
     this.keys = new Set();
@@ -56,6 +58,7 @@ export class Player {
   }
 
   blocked(from, dir, dist) {
+    if (this.extraBlocked?.(from, dir, dist)) return true;
     this.ray.set(new THREE.Vector3(from.x, from.y + 0.5, from.z), dir);
     this.ray.far = dist + 0.4;
     return this.ray.intersectObjects(this.obstacles, false).length > 0;

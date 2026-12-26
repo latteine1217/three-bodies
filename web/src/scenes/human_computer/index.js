@@ -1,0 +1,372 @@
+// 三體遊戲・人列計算機：秦始皇的三千萬大軍以黑白旗組成計算機。
+// 場景來源：blender/scenes/human_computer/build.py → export_web.py（public/scenes/human_computer/）
+// 小說情節依記憶重建、未逐字查證（見 STATUS.md）：三人一組的邏輯門、白旗 0、黑旗 1、觀陣台上觀看全陣運算。
+//
+// 時間：電影鏡頭時，場景時鐘 = (frame − 1) / 30，加法器與全陣啟動依 SCRIPT 播放（可重現、可錄影）；
+//       自由視角時，時鐘照實際時間走，加法器與全陣狀態由面板與點選士兵操作。
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { Sky } from '../../engine/sky.js';
+import { shared, tex, texturesLoaded, hook } from '../../engine/shaderlib.js';
+import { makeComposer } from '../../engine/post.js';
+import { Player } from '../../engine/player.js';
+import { createArmy, gridHelpers, fixHaze } from './army.js';
+import { buildLayout, Sim } from './circuit.js';
+
+const DIR = 'scenes/human_computer/';
+const FPS = 30;
+const EXPOSURE = Math.pow(2, -0.2);   // 單一太陽、光源強度 4（實測 −0.6 時整體偏暗）
+const TAU_SCRIPT = 0.1;                // 電影版的傳令反應時間：一次完整運算 238 τ ≈ 24 s
+const SCRIPT = {
+  orders: [{ t: 11, a: 181, b: 107, cin: 0 }],   // 181 + 107 = 288，最高位進位 C8 = 1
+  start: 40,                                      // 全陣啟動
+};
+const FRAMES = 80 * FPS;
+
+export default async function setup({ record: RECORD, W, H, canvas, renderer, scene, camera, say }) {
+  say('載入場景資料…');
+  const meta = await fetch(DIR + 'meta.json').then((r) => r.json());
+  const S = meta.spacing, HALF = meta.half;
+  const sunDir = new THREE.Vector3(...meta.sun.dir).normalize();
+  camera.near = 0.2;   // 引擎預設 0.1；遠景與地面相距只有幾公尺，深度精度要盡量留給遠處
+  camera.updateProjectionMatrix();
+
+  // ---------------------------------------------------------------- 天空與光
+  const sky = await Sky.create({ sun_colors: [meta.sun.color, [0, 0, 0], [0, 0, 0]], sky_gain: meta.sun.sky, night_glow: 0 });
+  sky.addTo(scene);
+  // 天空穹頂：地平線以下改用地平線色（高空鏡頭在 30 km 遠平面之外看到的是穹頂下半部）
+  sky.domeMat.fragmentShader = sky.domeMat.fragmentShader.replace('vec3 d = normalize(vDir);',
+    'vec3 d = normalize(vDir); d.y = max(d.y, 0.0); d = normalize(d);');
+  shared.hazeLength.value = 10000;   // 晴朗的平原：亂紀元的 4 km 讓 6.5 km 見方的方陣從高空看整片發白
+  const skyState = { sunDir: [sunDir, sunDir, sunDir], flux: [1, 0, 0], ang: [0.0047, 0, 0], night: 0 };
+  const sun = new THREE.DirectionalLight(new THREE.Color(...meta.sun.color), meta.sun.light);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(4096, 4096);
+  const SHADOW_R = 40;   // 陰影貼圖涵蓋鏡頭前方 80 m 見方（近景士兵窗口 57.6 m 與觀陣台）
+  Object.assign(sun.shadow.camera, { left: -SHADOW_R, right: SHADOW_R, top: SHADOW_R, bottom: -SHADOW_R, near: 1, far: 800 });
+  sun.shadow.bias = -0.0002;
+  sun.shadow.normalBias = 0.02;
+  sun.shadow.radius = 2;
+  scene.add(sun, sun.target);
+
+  // ---------------------------------------------------------------- 電路區
+  const layout = buildLayout();
+  const zw = layout.width + 4, zh = layout.height + 3;   // 東西各留 2 格、南 1 格、北 2 格空地
+  const zi0 = Math.floor(meta.n_side / 2 - layout.width / 2) - 2, zj0 = meta.aisle;
+  const cellIJ = (x, y) => [zi0 + 2 + x, zj0 + 1 + (layout.height - 1 - y)];
+  const zoneData = new Uint8Array(zw * zh * 4);
+  const zoneOcc = new Uint8Array(zw * zh);
+  const zoneTex = new THREE.DataTexture(zoneData, zw, zh, THREE.RGBAFormat);
+  zoneTex.magFilter = zoneTex.minFilter = THREE.NearestFilter;
+  const texIdx = layout.cells.map((c) => {
+    const [i, j] = cellIJ(c.x, c.y);
+    const k = (j - zj0) * zw + (i - zi0);
+    zoneData[k * 4 + 2] = 255;
+    zoneOcc[k] = 1;
+    return k;
+  });
+  zoneTex.needsUpdate = true;
+  const zone = { tex: zoneTex, rect: [zi0, zj0, zw, zh], occ: zoneOcc };
+  const grid = gridHelpers(meta, zone);
+
+  // ---------------------------------------------------------------- 模型
+  say('載入模型…');
+  const aniso = renderer.capabilities.getMaxAnisotropy();
+  const dirt = { diff: tex('dirt', 'diff', aniso), nor: tex('dirt', 'nor_gl', aniso), rough: tex('dirt', 'rough', aniso) };
+  const gltf = new GLTFLoader();
+  const [soldierGlb, platformGlb] = await Promise.all([gltf.loadAsync(DIR + 'soldier.glb'), gltf.loadAsync(DIR + 'platform.glb')]);
+  const army = createArmy({ meta, soldierGlb, zone, dirt, sunDir });
+  scene.add(army.ground, army.near, army.far);
+  const platformMeshes = [];
+  const hooked = new Set();
+  platformGlb.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = o.receiveShadow = true;
+    if (!hooked.has(o.material)) {   // 只加空氣透視
+      hooked.add(o.material);
+      hook(o.material, null, fixHaze, 'hc-platform-' + o.material.name);
+    }
+    o.geometry.computeBoundsTree();
+    platformMeshes.push(o);
+  });
+  scene.add(platformGlb.scene);
+
+  // ---------------------------------------------------------------- 後製、環境光
+  const pr = renderer.getPixelRatio();
+  const { composer, lens, bloom } = makeComposer(renderer, scene, camera, W * pr, H * pr);
+  lens.uniforms.uAspect.value = W / H;
+  renderer.toneMappingExposure = EXPOSURE;
+  bloom.threshold = 3.0 / EXPOSURE;
+  sky.update(skyState, camera);
+  shared.skyCube.value = sky.renderCube(renderer);   // 太陽不動：環境光只算一次
+  scene.environment = new THREE.PMREMGenerator(renderer).fromCubemap(shared.skyCube.value).texture;
+
+  // ---------------------------------------------------------------- 加法器模擬
+  let sim = new Sim(layout, { tau: TAU_SCRIPT });
+  const n = layout.cells.length;
+  const shownT = new Float64Array(n).fill(-Infinity);   // 已反映到旗子的最後變化時間
+  const prevV = new Int8Array(n).fill(-1), curV = new Int8Array(n).fill(-1);
+  let scriptApplied = 0, scriptT = -Infinity;
+  const live = { a: 181, b: 107, cin: 0, tau: 0.3, start: 1e9, stop: 1e9, t: 0 };   // 自由視角的狀態
+  let lastOrder = null;   // { a, b, cin, t }：HUD 顯示用
+
+  function resetSim(tau) {
+    sim = new Sim(layout, { tau });
+    shownT.fill(-Infinity); prevV.fill(-1); curV.fill(-1);
+  }
+  function runScript(t) {
+    if (t < scriptT || sim.tau !== TAU_SCRIPT) { resetSim(TAU_SCRIPT); scriptApplied = 0; lastOrder = null; }
+    while (scriptApplied < SCRIPT.orders.length && SCRIPT.orders[scriptApplied].t <= t) {
+      const o = SCRIPT.orders[scriptApplied++];
+      sim.setAdder(o.a, o.b, o.cin, o.t);
+      lastOrder = o;
+    }
+    sim.advance(t);
+    scriptT = t;
+  }
+  // 旗子：新值在 changedAt 之後 ANIM 秒內從舊旗換到新旗
+  function updateZone(t) {
+    const anim = Math.min(0.45, 0.8 * sim.tau);
+    for (let id = 0; id < n; id++) {
+      const tc = sim.changedAt(id);
+      if (tc !== shownT[id]) { prevV[id] = curV[id]; curV[id] = sim.value(id); shownT[id] = tc; }
+      const a = THREE.MathUtils.smoothstep(t - tc, 0, anim);
+      const v0 = prevV[id], v1 = curV[id];
+      const w = (v0 === 0 ? 1 - a : 0) + (v1 === 0 ? a : 0);
+      const b = (v0 === 1 ? 1 - a : 0) + (v1 === 1 ? a : 0);
+      const k = texIdx[id] * 4;
+      zoneData[k] = Math.round(255 * w);
+      zoneData[k + 1] = Math.round(255 * b);
+    }
+    zoneTex.needsUpdate = true;
+  }
+
+  // ---------------------------------------------------------------- 電影鏡頭
+  const zoneX = (x) => (zi0 + 2 + x + 0.5) * S - HALF;   // 電路區 local x → three X
+  const bitX = (k) => zoneX(16 + (7 - k) * 15 + 7);
+  const zoneZ = HALF - (zj0 + 1 + 6) * S;                   // 電路區中線
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const SHOTS = [
+    // 城樓：大軍待命，鏡頭緩緩右移
+    { t0: 0, t1: 10, fov: 42, from: [V(-6, 25.7, HALF + 39), V(-30, 0, HALF - 400)], to: [V(6, 25.7, HALF + 37), V(20, 0, HALF - 400)] },
+    // 加法器：下令後跟著進位鏈由東（bit 0）往西（bit 7）
+    { t0: 10, t1: 38, fov: 50, from: [V(bitX(0) + 6, 24, zoneZ + 30), V(bitX(0), 0, zoneZ - 2)],
+      to: [V(bitX(7) - 4, 26, zoneZ + 30), V(bitX(7) - 8, 0, zoneZ - 2)] },
+    // 陣前：站在通道上，看啟動波從中央傳到前排
+    { t0: 38, t1: 54, fov: 55, from: [V(118, 1.7, HALF - 5), V(60, 1.5, HALF - 60)], to: [V(104, 1.7, HALF - 5), V(40, 2.5, HALF - 60)] },
+    // 升空：從觀陣台後方升到 900 m，俯瞰全陣
+    { t0: 54, t1: 80, fov: 50, from: [V(0, 45, HALF + 110), V(0, 0, HALF - 300)], to: [V(0, 900, HALF + 900), V(0, 0, HALF - 2600)] },
+  ];
+  const ease = (x) => x * x * (3 - 2 * x);
+  const _p = new THREE.Vector3(), _l = new THREE.Vector3();
+  function shotCamera(t) {
+    const s = SHOTS.find((x) => t < x.t1) ?? SHOTS[SHOTS.length - 1];
+    const u = ease(THREE.MathUtils.clamp((t - s.t0) / (s.t1 - s.t0), 0, 1));
+    _p.lerpVectors(s.from[0], s.to[0], u);
+    _l.lerpVectors(s.from[1], s.to[1], u);
+    camera.position.copy(_p);
+    camera.lookAt(_l);
+    if (camera.fov !== s.fov) { camera.fov = s.fov; camera.updateProjectionMatrix(); }
+  }
+
+  // ---------------------------------------------------------------- 自由視角：碰撞與點選
+  const blocked = (from, dir, dist) => {
+    const px = from.x + dir.x * (dist + 0.25), pz = from.z + dir.z * (dist + 0.25);
+    const [ci, cj] = grid.cellOf(px, pz);
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      if (!grid.occupied(ci + di, cj + dj)) continue;
+      const c = grid.center(ci + di, cj + dj);
+      if (Math.hypot(c.x - px, c.z - pz) < 0.38) return true;
+    }
+    return false;
+  };
+  const player = new Player(camera, canvas, [army.ground, ...platformMeshes], platformMeshes, blocked);
+  const idOfCell = new Map(layout.cells.map((c, id) => [cellIJ(c.x, c.y).join(','), id]));
+  // 準星（畫面中央）的視線沿途每 5 cm 取樣，找第一個被身體圓柱（半徑 0.3、高 1.8 m）擋住的電路區士兵
+  function pickSoldier() {
+    const o = camera.position, d = new THREE.Vector3();
+    camera.getWorldDirection(d);
+    for (let s = 0.3; s < 80; s += 0.05) {
+      const x = o.x + d.x * s, y = o.y + d.y * s, z = o.z + d.z * s;
+      if (y < 0) break;
+      if (y > 1.8) continue;
+      const [i, j] = grid.cellOf(x, z);
+      if (!grid.occupied(i, j)) continue;
+      const c = grid.center(i, j);
+      if (Math.hypot(c.x - x, c.z - z) > 0.3) continue;
+      return idOfCell.get(`${i},${j}`) ?? -1;   // 擋住視線的是一般士兵時回傳 −1
+    }
+    return -1;
+  }
+
+  // ---------------------------------------------------------------- 面板（自由視角時可操作）
+  let shell = null;
+  const panel = RECORD ? null : createPanel();
+  function order(t) {
+    live.a = THREE.MathUtils.clamp(Math.round(+panel.a.value) || 0, 0, 255);
+    live.b = THREE.MathUtils.clamp(Math.round(+panel.b.value) || 0, 0, 255);
+    panel.a.value = live.a; panel.b.value = live.b;
+    sim.setAdder(live.a, live.b, live.cin, Math.max(t, sim.now));
+    lastOrder = { a: live.a, b: live.b, cin: live.cin, t };
+  }
+  if (panel) {
+    panel.order.onclick = () => order(live.t);
+    panel.reset.onclick = () => { resetSim(live.tau); lastOrder = null; };
+    panel.tau.onchange = () => { live.tau = +panel.tau.value; resetSim(live.tau); lastOrder = null; };
+    panel.array.onclick = () => {
+      const on = live.start < live.t && live.stop > live.t;
+      if (on) live.stop = live.t; else { live.start = live.t; live.stop = 1e9; }
+    };
+    const places = {
+      platform: [V(4, 25.7, HALF + 39), V(0, 0, HALF - 300)],
+      front: [V(zoneX(70), 1.7, HALF - 2), V(zoneX(70), 1.2, zoneZ)],
+      ranks: [V(-HALF + 2792 * S, 1.7, HALF - 25 * S), V(90, 1.5, HALF - 80)],   // 四名士兵之間的格線交點
+    };
+    for (const [k, [p, l]] of Object.entries(places)) {
+      panel.place[k].onclick = () => {
+        camera.position.copy(p);
+        camera.lookAt(l);
+        player.enable(camera);
+      };
+    }
+    canvas.addEventListener('mousedown', () => {
+      if (shell && !shell.isCinematic() && player.controls.isLocked) clickSoldier();
+    });
+  }
+  // 點選準星下的輸入兵：加法器的 a、b 切換該位元（同位元的三個複本一起），示範門切換該輸入。回傳被點的 cell id
+  function clickSoldier() {
+    const id = pickSoldier();
+    const inp = id >= 0 ? layout.inputOf(id) : null;
+    if (!inp) return -1;
+    const t = Math.max(live.t, sim.now);
+    if (inp.name === 'demo') {
+      sim.setInput(id, sim.value(id) === 1 ? 0 : 1, t);
+    } else if (inp.name === 'cin') {
+      live.cin ^= 1;
+      sim.setInput(id, live.cin, t);
+    } else {
+      const key = inp.name;
+      live[key] ^= 1 << inp.bit;
+      if (panel) panel[key].value = live[key];
+      for (const cid of layout.inputs[key][inp.bit]) sim.setInput(cid, (live[key] >> inp.bit) & 1, t);
+      lastOrder = { a: live.a, b: live.b, cin: live.cin, t };
+    }
+    return id;
+  }
+
+  // ---------------------------------------------------------------- 每幀
+  const fwd = new THREE.Vector3(), center = new THREE.Vector3();
+  const lz = sunDir.clone().negate(), lx = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), lz).normalize();
+  const ly = new THREE.Vector3().crossVectors(lz, lx);
+  const texel = (2 * SHADOW_R) / sun.shadow.mapSize.x;
+  const snap = (v, axis) => Math.round(v.dot(axis) / texel) * texel;
+  const dbs = new THREE.Vector2();
+  let wasCinematic = true;
+  let tNow = 0;
+
+  function update(frame, cinematic, dt) {
+    if (cinematic) {
+      tNow = (frame - 1) / FPS;
+      runScript(tNow);
+      shotCamera(tNow);
+      army.U.uStart.value = SCRIPT.start;
+      army.U.uStop.value = 1e9;
+    } else {
+      if (wasCinematic) {   // 從電影鏡頭接手：沿用當下的加法器與全陣狀態
+        live.t = tNow; live.start = army.U.uStart.value; live.stop = 1e9; live.tau = sim.tau;
+        if (panel) panel.tau.value = String(sim.tau);
+        if (camera.fov !== 70) { camera.fov = 70; camera.updateProjectionMatrix(); }
+      }
+      live.t += dt;
+      tNow = live.t;
+      sim.advance(tNow);
+      army.U.uStart.value = live.start;
+      army.U.uStop.value = live.stop;
+    }
+    wasCinematic = cinematic;
+    camera.updateMatrixWorld();
+    updateZone(tNow);
+    renderer.getDrawingBufferSize(dbs);
+    army.update(camera, tNow, 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / dbs.y);
+    // 陰影貼圖跟著鏡頭前方 30 m，中心對齊 texel 格線（移動時陰影邊緣不閃）
+    camera.getWorldDirection(fwd);
+    fwd.y = 0;
+    fwd.normalize();
+    center.copy(camera.position).addScaledVector(fwd, 30).setY(0);
+    const c = center.dot(lz);
+    center.copy(lx).multiplyScalar(snap(center, lx)).addScaledVector(ly, snap(center, ly)).addScaledVector(lz, c);
+    sun.target.position.copy(center);
+    sun.position.copy(center).addScaledVector(sunDir, 400);
+    sky.update(skyState, camera);
+    if (panel) panel.refresh(cinematic, sim, live, lastOrder);
+    composer.render();
+  }
+
+  say('編譯著色器…');
+  await texturesLoaded();
+
+  return {
+    title: '三體遊戲・人列計算機', frames: FRAMES, fps: FPS, update, player, composer,
+    onShell: (api) => { shell = api; },
+    hud() {
+      const sum = sim.readAdder();
+      const o = lastOrder;
+      const calc = o ? `${o.a} + ${o.b}${o.cin ? ' + 1' : ''} = ${sum ?? '…'}` : '尚未下令';
+      const arrayOn = army.U.uStart.value < tNow && army.U.uStop.value > tNow;
+      const era = arrayOn ? '全陣運算中' : o && sum === null ? '加法器運算中' : o ? '加法器運算完成' : '大軍待命';
+      return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
+    },
+    // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
+    debug: { scene, renderer, camera, THREE, composer, army, layout, grid, player, pickSoldier, clickSoldier,
+      sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
+  };
+}
+
+// 面板：A、B 輸入與下令、傳令反應時間、全陣啟動、位置預設。電影鏡頭時停用（切到自由視角才能操作）
+function createPanel() {
+  const el = document.createElement('div');
+  el.id = 'hc-panel';
+  el.innerHTML = `
+    <style>
+      #hc-panel { position: fixed; top: 12px; right: 12px; width: 250px; padding: 10px 12px; font: 13px/1.6 system-ui, sans-serif;
+        color: #eee; background: rgba(10, 10, 12, 0.62); border-radius: 8px; z-index: 5; }
+      #hc-panel h3 { margin: 0 0 4px; font-size: 14px; }
+      #hc-panel input[type=number] { width: 52px; } #hc-panel button { margin: 2px 2px 2px 0; }
+      #hc-panel .out { font-family: ui-monospace, monospace; }
+      #hc-panel.off .ctl { opacity: 0.4; pointer-events: none; }
+      #hc-panel .note { color: #aaa; font-size: 12px; }
+      body:not(.ready) #hc-panel { display: none; }
+      #hc-cross { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%;
+        background: rgba(255,255,255,0.8); display: none; z-index: 5; pointer-events: none; }
+      body.free #hc-cross { display: block; }
+    </style>
+    <h3>人列計算機・8 位元加法器</h3>
+    <div class="ctl">
+      A <input id="hc-a" type="number" min="0" max="255" value="181" /> ＋ B <input id="hc-b" type="number" min="0" max="255" value="107" />
+      <div><button id="hc-order">下令運算</button><button id="hc-reset">全體放旗</button></div>
+      <div>傳令反應 <select id="hc-tau"><option>0.1</option><option>0.2</option><option selected>0.3</option></select> 秒</div>
+      <div><button id="hc-array">全陣啟動</button></div>
+      <div>位置 <button data-p="platform">城樓</button><button data-p="front">加法器前</button><button data-p="ranks">陣中</button></div>
+    </div>
+    <div class="out" id="hc-out"></div>
+    <div class="note" id="hc-note"></div>`;
+  document.body.append(el);
+  const cross = document.createElement('div');
+  cross.id = 'hc-cross';
+  document.body.append(cross);
+  const $ = (s) => el.querySelector(s);
+  const out = $('#hc-out'), note = $('#hc-note'), arrayBtn = $('#hc-array');
+  const bin = (v, w) => (v === null ? '?'.repeat(w) : v.toString(2).padStart(w, '0'));
+  return {
+    a: $('#hc-a'), b: $('#hc-b'), order: $('#hc-order'), reset: $('#hc-reset'), tau: $('#hc-tau'), array: arrayBtn,
+    place: { platform: $('[data-p=platform]'), front: $('[data-p=front]'), ranks: $('[data-p=ranks]') },
+    refresh(cinematic, sim, live, o) {
+      el.classList.toggle('off', cinematic);
+      const sum = sim.readAdder();
+      out.textContent = o ? `${bin(o.a, 8)} + ${bin(o.b, 8)} = ${bin(sum, 9)}` : '';
+      note.textContent = cinematic ? '電影鏡頭播放中；按 C 切到自由視角後可操作。'
+        : '準星對準加法器第三排的輸入兵點擊，可切換該位元（白 0、黑 1）。';
+      arrayBtn.textContent = live.start < live.t && live.stop > live.t ? '全陣待命' : '全陣啟動';
+    },
+  };
+}

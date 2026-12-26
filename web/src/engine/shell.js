@@ -70,5 +70,6 @@ export function start(sc, { camera, renderer, initialFrame }) {
   };
   setMode(true);
   setPlaying(true);
+  sc.onShell?.({ setMode, isCinematic: () => cinematic });   // 讓場景面板能切換模式（例如點選鏡頭預設時改成自由視角）
   requestAnimationFrame(tick);
 }

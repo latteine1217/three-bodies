@@ -4,7 +4,7 @@
 把《三體》的場景在 Blender 重建（寫實材質與光影），再用 three.js 復原成可互動的網頁場景（使用者 2026-12-27 定調；
 僅本機使用，不公開發布）。每個場景一個垂直切片：Blender 建模 → 匯出 → 網頁互動（專屬互動）→ 網頁錄影。
 - 場景一：三體遊戲・亂紀元（已完成）：站在三體星地表看天空，太陽不規則升落、巨日灼燒、飛星冰封。
-- 場景二：三體遊戲・人列計算機（進行中）：秦始皇的三千萬大軍組成計算機，士兵舉旗運算。
+- 場景二：三體遊戲・人列計算機（初版完成，待使用者看片）：秦始皇的三千萬大軍組成計算機，士兵舉旗運算。
 
 ## 結構
 - `blender/common/`：共用工具（`paths`、`nodes`＝NodeKit 材質節點、`geometry`＝公尺方塊與 UV、`web`＝座標轉換、
@@ -24,12 +24,22 @@
      → `web/public/scenes/chaotic_era/`（scene.glb、rocks.glb＋rocks.bin、timeline.json）與 `web/public/common/textures/`；
      `blender --background --factory-startup --python blender/tools/export_sky_lut.py` → `web/public/common/sky_lut.*`
    - 貼圖：Poly Haven CC0 2k（diff / nor_gl / rough）放在 `assets/textures/<id>/`：sandy_gravel_02、dry_ground_01、
-     worn_rock_natural_01、sandstone_blocks_05、rock_face（不進 git）。
+     worn_rock_natural_01、sandstone_blocks_05、rock_face；人列計算機另用 dirt、excavated_soil_wall、dark_wood、
+     clay_roof_tiles_02（不進 git）。
    - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（場景選單；?scene=<id> 直接進入）
      （P 播放、C 切自由視角、[ ] 變速）。不可直接開 index.html（file:// 無法載入模組）。
    - 錄影：`node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --out ../renders/web_frames`，再 ffmpeg 合成
    - 測試：`node scripts/walk_test.mjs DIR [scene]`（自由視角走/跑/跳）、`node scripts/bench.mjs [W H 幀]`（交錯 A/B 剖析）
    - 重構驗收：網頁算圖與 Blender 匯出都是確定性的（同輸入逐像素／逐位元組相同），重構後以 PSNR = inf 與 cmp 驗證。
+6. 人列計算機：
+   - 建模：`blender --background --factory-startup --python blender/scenes/human_computer/build.py -- --preview`
+     → `renders/human_computer.blend` 與預覽圖；匯出：`blender --background renders/human_computer.blend --python
+     blender/scenes/human_computer/export_web.py` → `web/public/scenes/human_computer/`（soldier.glb、platform.glb、meta.json）。
+   - 測試（`web/`）：`npm test`（電路：8 位元加法器全部 131072 組輸入、轉態、示範門、確定性）；
+     `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞、主控台無錯誤）；
+     `node scripts/bench_hc.mjs`（1080p 交錯剖析）。
+   - 錄影：`node scripts/shoot.mjs --scene human_computer --range 1 2400 --out ../renders/web_hc_frames`，ffmpeg 合成
+     `renders/web_human_computer.mp4`。
 
 ## 決策紀錄
 - 否決：完全隨機的三體初始條件。600 組全數淘汰；診斷顯示 ~90% 太陽近乎相撞、~98% 行星在 t≈4 內被甩出。
@@ -100,12 +110,36 @@
   - 載入：貼圖等待曾誤用 `texture.onUpdate`（上傳 GPU 才觸發），每次都卡滿 20 s 逾時；改等圖片下載後約 1 s 可用。
     必須經 http 伺服器開啟，直接開 index.html（file://）無法載入模組與資料。
 
+- 人列計算機（2026-12-27 使用者：先做人列計算機，互動做專屬的，不公開發布）：
+  - 規模：5400 × 5400 = 2916 萬人（三千萬大軍），格距 1.2 m，方陣 6.48 km 見方，每 290 × 290 人一個模組、模組間留 10 格走道，
+    南方 55 m 外為觀陣台（夯土台、木柱、瓦頂、黑色旗幟）。中央 2 × 2 模組為 CPU，其餘依雜湊分為記憶體（35%）與一般模組，
+    各自以區塊一致的旗語圖樣運算；啟動波以 400 m/s 從 CPU 向外擴散。
+  - 小說細節未查證（研究員 agy 需使用者登入 Herdr 後才能執行）：白旗 = 0、黑旗 = 1；三名士兵組成一個邏輯閘；方陣大小；
+    計算機名稱（刻意不使用）。上述皆為自行設計，待查證後修正。
+  - 電路（`circuit.js`）：每個閘 3 人（兩名輸入兵、一名輸出兵），以傳令兵接線，事件驅動、確定性模擬，反應時間 τ。
+    8 位元漣波進位加法器位於台前（136 × 12 格），旁邊有 AND/OR/XOR/NOT 示範閘。最壞情況 238 τ 收斂
+    （τ = 0.3 s 時 71.4 s）；電影版用 τ = 0.1 s，181 + 107 在 ~24 s 內算完。
+  - 算圖：近景 48 × 48 格用一個 instanced draw（姿勢在 vertex shader 計算）；遠景以一個方盒的 fragment shader 對格網做 DDA
+    光線行進，每格用代理幾何（身體圓柱、頭球、兩面旗）求交，太陽陰影也用 DDA 解析計算。遠處依 `lodMix` 改為均勻介質
+    （覆蓋率 1 − exp(−密度 × 路徑)），以消除摩爾紋。
+  - 陷阱：
+    - 地面網格不可在方陣內與 DDA 同時畫：3 km 外 24 位元深度只剩 5~20 m 解析度，地面會整塊蓋過士兵（高空鏡頭出現整塊沒有士兵的
+      棕色區域）。現在地面只畫方陣外與近景窗口，方陣內的地面由 DDA 畫；camera.near 改為 0.2。
+    - LOD 只看像素足跡時，門檻低到能消除觀陣台視角 100~400 m 的摩爾紋，30 m 處的士兵就已經糊掉；改為兩個條件取大者
+      （士兵寬 < ~3 px，或前後排相距 < ~1.5 px）。
+    - 體積模式的等效法線若只取視線反方向，側光、逆光時整片全黑；改為加入太陽水平方向的近似。
+    - GLSL：結構不可用三元運算子；非一致控制流程內不可用 dFdx（改用解析的像素足跡）。
+  - 效能（M3、1080p、交錯量測中位數）：26.9 / 19.1 / 18.3 / 28.2 / 20.2 ms（幀 150 / 600 / 1500 / 1700 / 2300），全部 < 33 ms。
+  - 引擎改動：`Player` 新增 `extraBlocked`（格網碰撞）、`shell` 新增 `onShell` 回呼；亂紀元幀 103、915 與先前錄影逐像素相同（PSNR inf）。
+
 ## 已知陷阱
 - Sky 節點 sun_rotation：0 → +Y，90° → +X（EXR 實測；sun_direction 屬性不隨之更新，不可用來推算）。
 - Blender 5.x action 為 layered：fcurves 在 action.layers[].strips[].channelbag(slot).fcurves。
 - Geometry Nodes 產生的幾何不沿用物件材質，須在節點內 Set Material（否則軌跡為黑色並遮住太陽）。
 
 ## 下一步
+- 人列計算機：待使用者看片 `renders/web_human_computer.mp4`（1080p30，80 s）並在網頁自由視角試玩。可再提升：觀陣台模型偏粗糙
+  （屋頂平板）、士兵服色與曝光；查證小說細節後修正旗語與編制。程式碼的獨立 review 待派工（codex reviewer）。
 - 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
   幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
   v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
