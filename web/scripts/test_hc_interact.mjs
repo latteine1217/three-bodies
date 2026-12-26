@@ -115,6 +115,41 @@ const sprint = await page.evaluate(() => {
 });
 check(sprint >= 0.38, `以 dt = 0.06 s 朝士兵奔跑，最近距離 ${sprint.toFixed(2)} m`);
 
+console.log('=== 加法器完成後點示範門（review-fix 1）===');
+const notIn = await page.evaluate(() => window.trisolaris.debug.layout.demo.find((g) => g.op === 'NOT').in[0]);
+check((await click(notIn)) === notIn, '點選 NOT 示範門的輸入兵');
+const hudDemo = await clock();
+check(hudDemo.endsWith('181 + 107 = 288') && (await page.textContent('#era')) !== '加法器運算中',
+  `示範門傳令中，加法器結果維持 288：${hudDemo}`);
+
+console.log('=== 沿空走道水平看（review 7）===');
+// 奇數尺寸的視口，中央像素的視線正好水平：沿南側走道（j = 5，無人）往西，方盒出口在 3240 m 外、不會碰到地面。
+// 應與隱藏遠景時相同（天空）；舊版走滿 160 格後把剩餘權重填成漆甲色
+await page.setViewportSize({ width: 1281, height: 721 });
+await page.addStyleTag({ content: '#hc-cross { display: none !important; }' });
+const centerPixel = async (farVisible) => {
+  await page.evaluate((v) => {
+    const d = window.trisolaris.debug;
+    d.player.disable();
+    d.army.far.visible = v;
+    d.camera.position.set(0.6, 1.7, 3233.4);
+    d.camera.lookAt(-100, 1.7, 3233.4);
+  }, farVisible);
+  return page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    d.composer.render();   // 同一個 task 內讀回，不需 preserveDrawingBuffer
+    const px = new Uint8Array(4);
+    gl.readPixels(Math.floor(sz.x / 2), Math.floor(sz.y / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    r({ px: [...px.slice(0, 3)], size: [sz.x, sz.y] });
+  }))));
+};
+const withFar = await centerPixel(true), noFar = await centerPixel(false);
+await page.evaluate(() => { window.trisolaris.debug.army.far.visible = true; });
+await page.setViewportSize({ width: 1280, height: 720 });
+const diff = Math.max(...withFar.px.map((v, k) => Math.abs(v - noFar.px[k])));
+check(withFar.size[0] % 2 === 1 && diff <= 4,
+  `走道中央像素 ${withFar.px} vs 隱藏遠景 ${noFar.px}（緩衝區 ${withFar.size.join('×')}，差 ${diff}）`);
+
 console.log('=== 方陣中行走與碰撞 ===');
 await page.click('[data-p=ranks]');
 await sleep(200);

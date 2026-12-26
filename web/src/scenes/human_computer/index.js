@@ -109,9 +109,11 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   let scriptApplied = 0, scriptT = -Infinity;
   const live = { a: 181, b: 107, cin: 0, tau: 0.3, start: 1e9, stop: 1e9, t: 0 };   // 自由視角的狀態
   let lastOrder = null;   // { a, b, cin, t }：目前加法器輸入兵收到的命令（HUD 與面板顯示用）
-  // 加法器的結果：事件佇列清空才算數（傳令途中輸出兵還是上一題的值或新舊混合）。示範門的事件也在同一個佇列，
-  // 點示範門後的 2τ 內結果會暫時顯示為「…」
-  const settledSum = () => (sim.pending === 0 ? sim.readAdder() : null);
+  // 加法器的結果：加法器的事件全部處理完才算數（傳令途中輸出兵還是上一題的值或新舊混合）。
+  // 示範門（輸入兵與輸出兵）與加法器沒有連線，它們的事件不影響
+  const isDemo = new Uint8Array(layout.cells.length);
+  for (const g of layout.demo) for (const id of [...g.in, g.out]) isDemo[id] = 1;
+  const settledSum = () => (sim.hasPending((id) => !isDemo[id]) ? null : sim.readAdder());
 
   function resetSim(tau) {
     sim = new Sim(layout, { tau });

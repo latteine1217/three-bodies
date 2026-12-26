@@ -162,6 +162,8 @@ export class Sim {
   get now() { return this._now; }
   get pending() { return this.heapT.length; }
   nextEventTime() { return this.heapT.length ? this.heapT[0] : Infinity; }
+  // 佇列中是否有 pred(cell id) 為真的事件（例如只看加法器、不看示範門）
+  hasPending(pred) { return this.heapId.some(pred); }
   value(id) { return this.val[id]; }
   changedAt(id) { return this.changed[id]; }
 
