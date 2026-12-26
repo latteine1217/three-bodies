@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>三體・亂紀元</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #e8e2d8;
+      font: 14px/1.4 "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
+    #view { display: block; width: 100vw; height: 100vh; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; font-size: 16px;
+      letter-spacing: 0.1em; background: #000; transition: opacity 0.6s; }
+    body.ready #loading { opacity: 0; pointer-events: none; }
+    #hud { position: fixed; top: 20px; left: 24px; text-shadow: 0 1px 3px #000a; pointer-events: none; }
+    #title { font-size: 13px; letter-spacing: 0.3em; opacity: 0.7; }
+    #era { font-size: 22px; margin-top: 4px; letter-spacing: 0.05em; }
+    #clock { font-size: 12px; opacity: 0.65; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 12px; align-items: center;
+      padding: 14px 24px; background: linear-gradient(transparent, #0009); opacity: 0.35; transition: opacity 0.3s; }
+    #bar:hover { opacity: 1; }
+    #bar button, #bar select { background: #fff1; color: inherit; border: 1px solid #fff3; border-radius: 4px;
+      padding: 5px 12px; font: inherit; cursor: pointer; }
+    #bar button:hover { background: #fff2; }
+    #time { flex: 1; accent-color: #e9a45a; }
+    #fps { font-size: 12px; opacity: 0.6; width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+    #help { position: fixed; top: 20px; right: 24px; text-align: right; font-size: 12px; opacity: 0;
+      text-shadow: 0 1px 3px #000a; pointer-events: none; transition: opacity 0.3s; }
+    body.free #help { opacity: 0.85; }
+    body.free #help.dim { opacity: 0.35; }
+    body.free #view { cursor: crosshair; }
+  </style>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="loading">載入中…</div>
+  <div id="hud">
+    <div id="title">三體・地面視角</div>
+    <div id="era"></div>
+    <div id="clock"></div>
+  </div>
+  <div id="help">點擊畫面鎖定滑鼠<br />WASD 移動・Shift 奔跑・Space 跳躍<br />Esc 釋放滑鼠・C 回到電影鏡頭</div>
+  <div id="bar">
+    <button id="play">暫停</button>
+    <input id="time" type="range" min="1" max="2700" step="0.01" value="1" />
+    <select id="speed">
+      <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+    </select>
+    <button id="mode">自由視角 (C)</button>
+    <span id="fps"></span>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

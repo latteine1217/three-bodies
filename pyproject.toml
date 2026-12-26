@@ -1,0 +1,9 @@
+[project]
+name = "three-bodies"
+version = "0.1.0"
+description = "Chaotic-era (亂紀元) three-sun animation: numerical simulation + Blender rendering"
+requires-python = ">=3.11"
+dependencies = ["numpy", "scipy"]
+
+[tool.uv]
+package = false

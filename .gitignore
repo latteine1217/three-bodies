@@ -1,0 +1,20 @@
+# 環境與快取
+.venv/
+.ruff_cache/
+__pycache__/
+.DS_Store
+web/node_modules/
+web/dist/
+
+# 產出物（可由腳本重建；renders 約 14 GB）
+renders/
+data/*.npz
+
+# 下載的 Poly Haven CC0 貼圖（來源與清單見 STATUS.md）
+assets/textures/
+
+# 網頁素材：由 blender/ 的匯出腳本產生
+web/public/**/*.glb
+web/public/**/*.bin
+web/public/**/timeline.json
+web/public/**/textures/

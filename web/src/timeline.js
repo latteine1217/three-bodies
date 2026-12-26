@@ -1,0 +1,51 @@
+// 逐幀時間軸（blender/export_web.py 匯出）：太陽、溫度、曝光、運鏡。frame 為 1 起算的浮點數。
+import * as THREE from 'three';
+
+export class Timeline {
+  static async load() {
+    const t = new Timeline();
+    const data = await fetch('timeline.json').then((r) => r.json());
+    t.meta = data.meta;
+    t.frames = data.frames;
+    t.F = data.frames.length;
+    return t;
+  }
+
+  // 鏡頭內做插值；每個鏡頭最後一幀之後直接切到下一鏡（與 Blender 版的 CONSTANT 插值一致）
+  state(frame, out = newState()) {
+    const f = THREE.MathUtils.clamp(frame, 1, this.F);
+    const i0 = Math.floor(f) - 1;
+    const lastOfShot = (i0 + 1) % this.meta.shot_len === 0;
+    const i1 = Math.min(i0 + 1, this.F - 1);
+    const a = this.frames[i0], b = this.frames[i1];
+    const w = f - (i0 + 1);
+    const lerp = (x, y) => x + (y - x) * w;
+    for (let k = 0; k < 3; k++) {
+      out.sunDir[k].set(...a.sun[k]).lerp(_v.set(...b.sun[k]), w).normalize();
+      out.ang[k] = lerp(a.ang[k], b.ang[k]);
+      out.flux[k] = lerp(a.flux[k], b.flux[k]);
+      out.energy[k] = lerp(a.energy[k], b.energy[k]);
+    }
+    out.temp = lerp(a.temp, b.temp);
+    out.ev = lerp(a.ev, b.ev);
+    out.night = lerp(a.night, b.night);
+    const cb = lastOfShot ? a : b;
+    const wc = lastOfShot ? 0 : w;
+    out.camPos.set(a.cam[0], a.cam[1], a.cam[2]).lerp(_v.set(cb.cam[0], cb.cam[1], cb.cam[2]), wc);
+    out.camQuat.set(a.cam[3], a.cam[4], a.cam[5], a.cam[6]).slerp(_q.set(cb.cam[3], cb.cam[4], cb.cam[5], cb.cam[6]), wc);
+    out.lens = a.cam[7] + (cb.cam[7] - a.cam[7]) * wc;
+    out.frame = f;
+    return out;
+  }
+}
+
+const _v = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+
+export function newState() {
+  return {
+    sunDir: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()],
+    ang: [0, 0, 0], flux: [0, 0, 0], energy: [0, 0, 0],
+    temp: 0, ev: 0, night: 0, camPos: new THREE.Vector3(), camQuat: new THREE.Quaternion(), lens: 14, frame: 1,
+  };
+}

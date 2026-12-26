@@ -1,0 +1,102 @@
+# STATUS
+
+## 目標
+把《三體》的「亂紀元」做成動畫：**像三體遊戲那樣站在三體星地表看天空**（使用者 2026-12-26 釐清；
+俯瞰軌道圖只是副產品）。太陽不規則升落、巨日灼燒、飛星冰封。
+
+## 流程
+1. `uv run python sim/simulate.py [--seed 352 143]` → `data/frames.npz`（俯瞰逐幀）、`data/frames_dense.npz`（dt=1e-4 密集軌跡）
+2. `uv run python sim/sky.py` → `data/frames_sky.npz`（地面視角逐幀：太陽方位、視半徑、照度、地表溫度）
+3. 地面視角：`blender --background --factory-startup --python blender/build_pov.py -- --preview 697 --percent 50 --samples 16`；
+   `--animation` → `renders/pov_frames/`，ffmpeg 合成 `renders/draft_pov.mp4`
+4. 俯瞰（副產品）：`blender/build_scene.py`，同樣參數 → `renders/draft_figure8.mp4`
+5. 互動網頁（three.js，`web/`）：
+   - 匯出（場景改了才需重跑）：`blender --background renders/pov_frames.blend --python blender/export_web.py`
+     → `web/public/`（scene.glb、rocks.glb＋rocks.bin、timeline.json、textures/）；
+     `blender --background --python blender/export_sky_lut.py` → `web/public/sky_lut.bin/.json`（Cycles 天空查表）
+   - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（P 播放、C 切自由視角、[ ] 變速）
+   - 錄影：`node scripts/shoot.mjs --range 1 2700 --out ../renders/web_frames`，再 ffmpeg 合成 `renders/web_pov.mp4`
+   - 測試：`node scripts/walk_test.mjs DIR`（自由視角走/跑/跳）、`node scripts/bench.mjs [W H 幀]`（交錯 A/B 剖析）
+
+## 決策紀錄
+- 否決：完全隨機的三體初始條件。600 組全數淘汰；診斷顯示 ~90% 太陽近乎相撞、~98% 行星在 t≈4 內被甩出。
+- 採用（使用者建議）：以已驗證的週期解（figure-eight、moth I）為基底，加擾動 ε∈[1e-3, 0.2]，
+  讓系統先有序、後混沌。第一階段依 ε 等距挑太陽系統（依安全距離挑會全是無戲的小 ε）。
+- 搜尋與最終輸出必須用相同積分設定（RTOL=1e-10），否則混沌軌道無法重現。
+
+## 結果
+- `data/frames.npz`（預設搜尋）：figure8, ε=0.0044, sun=352 planet=143。恆紀元 t∈[0,12]，之後易手 10 次；
+  能量漂移 8e-10。缺點：太陽全程維持 8 字形（figure-eight 是穩定解，小擾動不會混沌），
+  無三日凌空（8 字形太陽最小間距 0.69，幾何上不可能）。
+- 1800 組行星軌道僅 11 組通過硬性條件，行星多半被甩出。
+
+- 地面視角：30 模擬單位約 85 個太陽日，要讓太陽每幀只動 1~2° 只能取時間窗；預設 t∈[9,19]
+  （恆紀元尾聲 → t≈12 被掠過甩出 → 13~16 飛星冰封 → 18.2 巨日 17.6° 從地平線升起）。自轉 = 1.3 × 恆紀元公轉角速度。
+- 照度/溫度基準取片中恆紀元段 [t_start, 11]：恆紀元軌道外漂且偏心，用全段平均會把開頭判成嚴寒。
+- 鏡頭：太陽隨自轉 ~48°/s 劃過，跟拍會跟不上（實測巨日不在畫面中）→ 改為每 150 幀固定機位、轉角 >60° 硬切。
+
+- 算圖效能（2026-12-26 初版，50% 解析度）：陰影占每幀 ~70%；當時採 `shadow_resolution_scale=0.5`。
+  → 已被下方 1080p 品質剖析推翻（0.5 會讓低角度長影消失），現行設定見該條。
+  先前「越算越慢」是誤判：第 900 幀後內容本身較重（中位數 0.8→1.2 s），另有成群尖峰（~3.5 s），與陰影警告無關；
+  同機重複量測雜訊約 ±30%（有其他程式在跑）。
+
+- 場景內容（2026-12-26 使用者要求）：加強地表紋理（多尺度色塊、局部沙紋、礫石凹凸、8~400 m 環帶碎石），
+  加入依小說文字自行設計的階梯金字塔（750 m，140 m 高）與三座巨擺（380 m，120 m 高、擺週期 4 s 藝術化）。
+  地標方位取鏡頭最常朝向的方向（白晝加權）。溫度改為場景自訂屬性 `temperature`，所有材質以 Attribute(VIEW_LAYER) 共用。
+  草稿 v2 → `renders/draft_pov_v2.mp4`；v1 幀保留於 `renders/pov_frames_v1/`。
+
+- 真實感與運鏡（2026-12-26 使用者要求）：多重散射天空、夜間氣輝（鏡頭直視天空壓到 40%）、半補償曝光適應
+  EV [-2.5,+3]、徑向加密地形（近處沙丘真實幾何）、Mist+Environment 後製空氣透視（L=4 km）、動態模糊（START，
+  切鏡不抹開）、色散與暗角；分鏡依內容選 push（巨日）/ dolly / stars / crane·dolly·reveal 輪替，疊加手持晃動。
+  草稿 v3 → `renders/draft_pov_v3.mp4`；v2 幀保留於 `renders/pov_frames_v2/`。
+- 否決：EEVEE 體積大氣。anisotropy 0.6 時背光方向出現大暗盤（關燈即消失），anisotropy 0 時天空泛青綠。
+- 空氣透視陷阱：霧色須用模糊過的 Environment（否則亮星以霧化比例疊印在物體上），且天空像素（Mist=1）不可霧化。
+  草稿 v3 只算到 2000 幀即因下列修改中止：`renders/draft_pov_v3_partial.mp4`，幀在 `renders/pov_frames_v3partial/`。
+
+- 照片級材質（2026-12-26 使用者要求）：Poly Haven CC0 掃描材質（`assets/textures/`，2k diff/nor_gl/rough）：
+  地面 sandy_gravel_02（同圖 3.1 倍尺度旋轉再取樣以消除重複）＋零星 dry_ground_01 乾裂區；碎石 worn_rock_natural_01
+  （box projection、亮度凹凸）；金字塔與巨擺 sandstone_blocks_05；擺錘 rock_face。建築方塊改以公尺建模＋依法線主軸投影 UV
+  ＋倒角，另加垂直流痕與基部積沙。碎石改為 6 種「雜訊球 × 14 刀隨機平面切削 × 不等比拉伸」的崩裂岩塊，60 m 內換 subdiv 4。
+- 品質／效能剖析（1080p，`profile_pov.py --save-dir`，各設定獨立程序，對 64 samples＋最高陰影的參考圖算 PSNR）：
+  | 設定 | s/幀 | PSNR | 結論 |
+  |---|---|---|---|
+  | 陰影 0.5、16 samples（舊） | 1.8 | 30~44 dB | 巨日低角度岩石長影消失 |
+  | 陰影 1.0 + 2 rays/12 steps | 2.3 | 58~59 dB | **採用** |
+  | samples 8 / 32 | 1.4 / 2.6 | 與 16 差 ≤0.1 dB | 16 即可（保留給動態模糊與細索的反鋸齒） |
+  | 陰影 0.25、steps 3 | 不變 | -2~-5 dB | 不省時間 |
+  | 只讓最亮太陽投影、關 compositor、關碎石 | 不變 | — | 這些都不是成本來源 |
+  | 碎石全 subdiv 4 | +30~48% | — | 只在 60 m 內使用 |
+  | raytracing | +25% | ~0 | 不採用 |
+  量測雜訊約 ±20%（`no_fast_gi` 輸出與 baseline 逐像素相同，時間仍差 20%）。
+  完整版 v4（1080p）→ `renders/draft_pov_v4.mp4`。
+
+- 改走 Blender → three.js（2026-12-26 使用者決定）：Blender 只負責場景、材質與天空，動畫改在網頁播放，
+  可切自由視角像玩家一樣走動，影片由網頁逐幀錄製。完成標準：1080p ≥30 fps、與 v4 同幀構圖一致、網頁錄出 1080p30 影片。
+  - 材質不經 glTF：在 three.js 依物件名重建 Blender 節點邏輯（地面雙尺度取樣＋乾裂區＋熔岩裂縫＋沙紋、岩塊三平面投影）。
+    GN 實例 glTF 匯不出 → 岩塊另存 12 種網格＋實例矩陣。天空用 Blender 多重散射天空預算 40 個仰角的全景查表。
+  - 陰影：CSM 4 層、只讓最亮太陽投影。`shadow.radius` 不可大於 ~3：r188 PCF 半徑過大時陰影整個消失（曾用 10）。
+  - 色調：AgX 與 Blender 的 AgX 不同，曝光 -0.35 EV、飽和度 ×1.15 對齊 v4（平均亮度差：f103 1%、f915 6%）。
+  - 效能（M3、1080p、交錯 A/B 中位數）：最初 35 ms → 26 ms（≈38 fps）。地形切成 24 方位 × 6 環、岩塊依 150 m 格切塊
+    讓視錐剔除生效；投影者限 500 m（地形）/250 m（岩塊）；PMREM 重用 render target、互動模式每 3 幀更新（每幀 11 ms）；
+    地面熔岩只在高溫時計算。錄影模式每幀更新環境光（約 32 ms/幀）。
+  - 量測陷阱：效能量測時 GPU 不可有 Blender 在算圖（曾只暫停到外層 shell，數字雜訊 ±50% 全部作廢）；
+    Chrome/ANGLE 的 gl.finish 不同步，須讀回像素。
+  - 夜晚（2026-12-27 使用者：夜晚太黑）：v4 的自動曝光在暗夜卡在 +3 EV 上限。網頁版在暗夜額外 +1.5 EV，並加冷色、
+    無陰影的斜向補光（強度 0.02，類似月光的藝術化處理），星星亮度等比例壓回維持點狀。暗夜程度 = night × (1 − 太陽總照度/0.3)：
+    只看 night 會拉亮太陽還在地平線的黃昏（f1426），看曝光是否到上限則日落後 ~20 幀近乎全黑。第一夜峰值平均亮度 ~4 → 33。
+  - 載入：貼圖等待曾誤用 `texture.onUpdate`（上傳 GPU 才觸發），每次都卡滿 20 s 逾時；改等圖片下載後約 1 s 可用。
+    必須經 http 伺服器開啟，直接開 index.html（file://）無法載入模組與資料。
+
+## 已知陷阱
+- Sky 節點 sun_rotation：0 → +Y，90° → +X（EXR 實測；sun_direction 屬性不隨之更新，不可用來推算）。
+- Blender 5.x action 為 layered：fcurves 在 action.layers[].strips[].channelbag(slot).fcurves。
+- Geometry Nodes 產生的幾何不沿用物件材質，須在節點內 Set Material（否則軌跡為黑色並遮住太陽）。
+
+## 下一步
+- 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
+  幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
+  v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
+- 網頁程式碼的獨立 review（codex reviewer rv-review-web-three）停在 Herdr 資料夾信任對話框，待使用者確認後執行。
+- 網頁版與 v4 的已知差異：巨日周圍光暈較強、地面在逆光時較亮；沙紋圖樣不同（value noise vs Perlin）。
+- 可再提升：近景岩塊的表面細節（目前靠亮度凹凸）、金字塔遠看仍偏平（750 m 外石塊紋理不可見）。
+- 未決：三日凌空（片中窗內無三顆太陽同時近距離的時刻，t≈25 有三顆距離 0.75~0.93 的時段可另取時間窗）。
