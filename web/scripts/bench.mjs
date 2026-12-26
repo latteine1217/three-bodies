@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 const W = +(process.argv[2] || 1920), H = +(process.argv[3] || 1080);
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const p = await b.newPage({ viewport: { width: W, height: H } });
-await p.goto(`http://localhost:5173/?w=${W}&h=${H}&frame=900`);
+await p.goto(`http://localhost:5173/?scene=chaotic_era&w=${W}&h=${H}&frame=900`);
 await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
 const BASE = +(process.argv[4] || 900);
 const r = await p.evaluate((BASE) => {

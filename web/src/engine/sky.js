@@ -57,8 +57,8 @@ void main() {
 
 async function loadLut() {
   const [meta, buf] = await Promise.all([
-    fetch('sky_lut.json').then((r) => r.json()),
-    fetch('sky_lut.bin').then((r) => r.arrayBuffer()),
+    fetch('common/sky_lut.json').then((r) => r.json()),
+    fetch('common/sky_lut.bin').then((r) => r.arrayBuffer()),
   ]);
   const { n_elev: N, width: W, height: H } = meta;
   const rgb = new Uint16Array(buf);

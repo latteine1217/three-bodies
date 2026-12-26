@@ -1,28 +1,22 @@
-// 互動介面：時間軸播放、電影鏡頭／自由視角切換、資訊列。
+// 互動介面（各場景共用）：時間軸播放、電影鏡頭／自由視角切換、資訊列。
+// 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player 與 onResize。
 import * as THREE from 'three';
 
 const $ = (s) => document.querySelector(s);
 
-function era(tl, f, s) {
-  if (f <= 600) return '恆紀元';
-  const big = Math.max(...s.ang) > THREE.MathUtils.degToRad(5);
-  if (big) return '亂紀元・巨日';
-  if (s.temp < -1.0) return '亂紀元・飛星不動，嚴寒';
-  if (s.temp > 0.35) return '亂紀元・酷熱';
-  return '亂紀元';
-}
-
-export function start({ tl, update, player, camera, renderer, composer, csm, initialFrame }) {
+export function start(sc, { camera, renderer, initialFrame }) {
   let frame = initialFrame;
   let playing = true;
   let speed = 1;
   let cinematic = true;
+  const { player } = sc;
   const slider = $('#time');
-  slider.max = tl.F;
+  slider.max = sc.frames;
   const playBtn = $('#play'), modeBtn = $('#mode'), speedSel = $('#speed');
   const help = $('#help');
 
   const setMode = (cin) => {
+    if (!player) return;
     cinematic = cin;
     modeBtn.textContent = cin ? '自由視角 (C)' : '電影鏡頭 (C)';
     document.body.classList.toggle('free', !cin);
@@ -33,12 +27,16 @@ export function start({ tl, update, player, camera, renderer, composer, csm, ini
 
   playBtn.onclick = () => setPlaying(!playing);
   modeBtn.onclick = () => setMode(!cinematic);
+  modeBtn.hidden = !player;
   speedSel.onchange = () => { speed = +speedSel.value; };
   slider.oninput = () => { frame = +slider.value; };
-  $('#view').addEventListener('click', () => { if (!cinematic) player.controls.lock(); });
-  player.controls.addEventListener('lock', () => help.classList.add('dim'));
-  player.controls.addEventListener('unlock', () => help.classList.remove('dim'));
+  if (player) {
+    $('#view').addEventListener('click', () => { if (!cinematic) player.controls.lock(); });
+    player.controls.addEventListener('lock', () => help.classList.add('dim'));
+    player.controls.addEventListener('unlock', () => help.classList.remove('dim'));
+  }
   addEventListener('keydown', (e) => {
+    if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;   // 場景面板的輸入框
     if (e.code === 'KeyC') setMode(!cinematic);
     else if (e.code === 'KeyP') setPlaying(!playing);
     else if (e.code === 'BracketRight') { speedSel.selectedIndex = Math.min(speedSel.length - 1, speedSel.selectedIndex + 1); speedSel.onchange(); }
@@ -48,8 +46,8 @@ export function start({ tl, update, player, camera, renderer, composer, csm, ini
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
-    composer.setSize(innerWidth, innerHeight);
-    csm.updateFrustums();
+    sc.composer.setSize(innerWidth, innerHeight);
+    sc.onResize?.();
   });
 
   const clock = new THREE.Clock();
@@ -57,16 +55,15 @@ export function start({ tl, update, player, camera, renderer, composer, csm, ini
   const tick = () => {
     const dt = clock.getDelta();
     if (playing) {
-      frame += dt * tl.meta.fps * speed;
-      if (frame > tl.F) frame = 1;
+      frame += dt * sc.fps * speed;
+      if (frame > sc.frames) frame = 1;
     }
-    player.update(dt);
-    update(frame, cinematic);
+    player?.update(dt);
+    sc.update(frame, cinematic, dt);
     slider.value = frame;
-    const s = tl.state(frame);
-    const tSim = tl.meta.t_sim[0] + (tl.meta.t_sim[1] - tl.meta.t_sim[0]) * (frame - 1) / (tl.F - 1);
-    $('#era').textContent = era(tl, frame, s);
-    $('#clock').textContent = `${(frame / tl.meta.fps).toFixed(1)} s ・ 模擬時間 t = ${tSim.toFixed(2)}`;
+    const h = sc.hud(frame);
+    $('#era').textContent = h.era;
+    $('#clock').textContent = h.clock;
     fpsAcc += dt; fpsN++;
     if (fpsAcc > 0.5) { $('#fps').textContent = `${(fpsN / fpsAcc).toFixed(0)} fps`; fpsAcc = 0; fpsN = 0; }
     requestAnimationFrame(tick);

@@ -1,5 +1,5 @@
 // 以 Playwright 驅動本機 Chrome（GPU）逐幀算圖存檔，或量測每幀耗時。
-// 用法：node scripts/shoot.mjs --frames 103 915 [--out DIR] [--w 1920 --h 1080] [--bench 120 --start 900]
+// 用法：node scripts/shoot.mjs [--scene chaotic_era] --frames 103 915 [--out DIR] [--w 1920 --h 1080] [--bench 120 --start 900]
 //       node scripts/shoot.mjs --range 1 2700 --out ../renders/web_frames   （錄整段）
 import { chromium } from 'playwright';
 import fs from 'node:fs';
@@ -10,7 +10,8 @@ const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i < 0 ? d : arg
 const list = (k) => { const i = argv.indexOf(`--${k}`); if (i < 0) return null;
   const out = []; for (let j = i + 1; j < argv.length && !argv[j].startsWith('--'); j++) out.push(+argv[j]); return out; };
 const W = +opt('w', 1920), H = +opt('h', 1080), OUT = opt('out', 'shots');
-const url = `http://localhost:5173/?record&w=${W}&h=${H}`;
+const SCENE = opt('scene', 'chaotic_era');
+const url = `http://localhost:5173/?scene=${SCENE}&record&w=${W}&h=${H}`;
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true,
   args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader=false'] });

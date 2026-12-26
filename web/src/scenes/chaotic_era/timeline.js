@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 
 export class Timeline {
-  static async load() {
+  static async load(url) {
     const t = new Timeline();
-    const data = await fetch('timeline.json').then((r) => r.json());
+    const data = await fetch(url).then((r) => r.json());
     t.meta = data.meta;
     t.frames = data.frames;
     t.F = data.frames.length;

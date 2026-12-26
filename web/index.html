@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>三體・亂紀元</title>
+  <title>三體</title>
   <style>
     html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #e8e2d8;
       font: 14px/1.4 "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
@@ -28,13 +28,25 @@
     body.free #help { opacity: 0.85; }
     body.free #help.dim { opacity: 0.35; }
     body.free #view { cursor: crosshair; }
+    #menu { display: none; }
+    body.menu #menu { display: block; position: fixed; inset: 0; padding: 12vh 10vw; background: #000; overflow: auto; }
+    body.menu #loading, body.menu #hud, body.menu #bar { display: none; }
+    #menu h1 { font-weight: 400; letter-spacing: 0.4em; font-size: 28px; margin: 0 0 6px; }
+    #menu p { opacity: 0.6; margin: 0 0 32px; }
+    #menu ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; max-width: 720px; }
+    #menu a { display: block; padding: 16px 20px; border: 1px solid #fff2; border-radius: 6px; color: inherit;
+      text-decoration: none; transition: background 0.2s; }
+    #menu a:hover { background: #fff1; }
+    #menu b { display: block; font-weight: 500; font-size: 17px; margin-bottom: 4px; }
+    #menu span { opacity: 0.65; font-size: 13px; }
   </style>
 </head>
 <body>
   <canvas id="view"></canvas>
   <div id="loading">載入中…</div>
+  <div id="menu"><h1>三體</h1><p>選擇場景</p><ul></ul></div>
   <div id="hud">
-    <div id="title">三體・地面視角</div>
+    <div id="title"></div>
     <div id="era"></div>
     <div id="clock"></div>
   </div>
