@@ -116,11 +116,19 @@ const sprint = await page.evaluate(() => {
 check(sprint >= 0.38, `以 dt = 0.06 s 朝士兵奔跑，最近距離 ${sprint.toFixed(2)} m`);
 
 console.log('=== 加法器完成後點示範門（review-fix 1）===');
-const notIn = await page.evaluate(() => window.trisolaris.debug.layout.demo.find((g) => g.op === 'NOT').in[0]);
-check((await click(notIn)) === notIn, '點選 NOT 示範門的輸入兵');
-const hudDemo = await clock();
-check(hudDemo.endsWith('181 + 107 = 288') && (await page.textContent('#era')) !== '加法器運算中',
-  `示範門傳令中，加法器結果維持 288：${hudDemo}`);
+// HUD、面板與「示範門仍在傳令」要在同一幀取樣；取樣時傳令已結束（幀延遲 > 2τ）就重點一次，否則舊版也會通過
+const notGate = await page.evaluate(() => window.trisolaris.debug.layout.demo.find((g) => g.op === 'NOT'));
+let demo = null;
+for (let k = 0; k < 5 && !demo?.pending; k++) {
+  check((await click(notGate.in[0])) === notGate.in[0], '點選 NOT 示範門的輸入兵');
+  demo = await page.evaluate((ids) => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r({
+    pending: window.trisolaris.debug.sim().hasPending((id) => ids.includes(id)),
+    clock: document.querySelector('#clock').textContent, era: document.querySelector('#era').textContent,
+    out: document.querySelector('#hc-out').textContent,
+  })))), [notGate.in[0], notGate.out]);
+}
+check(demo.pending && demo.clock.endsWith('181 + 107 = 288') && demo.era !== '加法器運算中' && demo.out.endsWith('= 100100000'),
+  `示範門傳令中（佇列有示範門事件：${demo.pending}），加法器結果維持 288：${demo.clock}／${demo.out}`);
 
 console.log('=== 沿空走道水平看（review 7）===');
 // 奇數尺寸的視口，中央像素的視線正好水平：沿南側走道（j = 5，無人）往西，方盒出口在 3240 m 外、不會碰到地面。
