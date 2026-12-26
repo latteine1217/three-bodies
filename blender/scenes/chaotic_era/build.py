@@ -2,7 +2,7 @@
 
 讀 data/<data>_sky.npz（sim/sky.py 輸出），建出地表、三顆太陽、多日照大氣與星空。
 用法（參數放在 -- 之後）：
-  blender --background --factory-startup --python blender/build_pov.py -- [選項]
+  blender --background --factory-startup --python blender/scenes/chaotic_era/build.py -- [選項]
     --preview 100 900     只算這幾幀的預覽圖（renders/pov_<data>_XXXX.png）
     --percent 50          解析度百分比（預設 100 = 1920x1080）
     --animation           算整段 PNG 序列到 renders/pov_<data>/
@@ -15,13 +15,15 @@ import math
 import sys
 from pathlib import Path
 
-import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
-ROOT = Path(__file__).resolve().parent.parent
-TEX = ROOT / "assets" / "textures"  # Poly Haven 照片掃描 PBR 材質（CC0），2k diffuse / normal(GL) / roughness
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # blender/
+from common.geometry import box, uv_box  # noqa: E402
+from common.nodes import NodeKit, key_socket, link_math, smoothstep  # noqa: E402
+from common.paths import ROOT  # noqa: E402
+
 FPS = 30
 D_SKY = 3000.0  # 太陽球體放在此距離；只影響擺放，視大小由視半徑決定
 SUN_COLORS = [(1.0, 0.82, 0.55), (1.0, 0.45, 0.18), (0.6, 0.75, 1.0)]  # 與俯瞰版一致
@@ -45,29 +47,6 @@ def parse_args():
     return ap.parse_args(argv)
 
 
-def smoothstep(x, a, b):
-    s = np.clip((x - a) / (b - a), 0, 1)
-    return s * s * (3 - 2 * s)
-
-
-def key_socket(sock, values):
-    for f, v in enumerate(values, start=1):
-        sock.default_value = float(v)
-        sock.keyframe_insert("default_value", frame=f)
-
-
-def link_math(nt, op, a, b):
-    n = nt.nodes.new("ShaderNodeMath")
-    n.operation = op
-    for i, x in enumerate((a, b)):
-        if isinstance(x, (int, float)):
-            n.inputs[i].default_value = x
-        else:
-            nt.links.new(x, n.inputs[i])
-    return n.outputs[0]
-
-
-# ---------------------------------------------------------------- materials
 def temperature_bands(nt):
     """讀場景自訂屬性 temperature（逐幀 keyframe，所有材質共用）→ (冰封程度, 灼燒程度)，皆 0..1。"""
     attr = nt.nodes.new("ShaderNodeAttribute")
@@ -103,110 +82,6 @@ def weathered(nt, base_color, cold, hot, bsdf, rough, burnt_color=(0.03, 0.02, 0
     mr.inputs["To Max"].default_value = 0.35
     L.new(cold, mr.inputs["Value"])
     L.new(mr.outputs[0], bsdf.inputs["Roughness"])
-
-
-class NodeKit:
-    """材質節點的小工具：統一以物件座標（公尺）取樣。"""
-
-    def __init__(self, nt):
-        self.nt, self.N, self.L = nt, nt.nodes, nt.links
-        self.coord = self.N.new("ShaderNodeTexCoord").outputs["Object"]
-
-    def noise(self, scale, detail=8.0, rough=0.55, out="Fac"):
-        n = self.N.new("ShaderNodeTexNoise")
-        n.inputs["Scale"].default_value = scale
-        n.inputs["Detail"].default_value = detail
-        n.inputs["Roughness"].default_value = rough
-        self.L.new(self.coord, n.inputs["Vector"])
-        return n.outputs[out]
-
-    def voronoi(self, scale, feature="F1", out="Distance"):
-        n = self.N.new("ShaderNodeTexVoronoi")
-        n.feature = feature
-        n.inputs["Scale"].default_value = scale
-        self.L.new(self.coord, n.inputs["Vector"])
-        return n.outputs[out]
-
-    def ramp(self, fac, stops):
-        """stops: [(position, (r,g,b)), ...]"""
-        r = self.N.new("ShaderNodeValToRGB")
-        els = r.color_ramp.elements
-        while len(els) < len(stops):
-            els.new(0.5)
-        for el, (pos, col) in zip(els, stops):
-            el.position = pos
-            el.color = (*col, 1)
-        self.L.new(fac, r.inputs["Fac"])
-        return r.outputs["Color"]
-
-    def mix(self, fac, a, b, blend="MIX"):
-        m = self.N.new("ShaderNodeMix")
-        m.data_type = "RGBA"
-        m.blend_type = blend
-        for sock, v in (("Factor", fac), ("A", a), ("B", b)):
-            if isinstance(v, (int, float)):
-                m.inputs[sock].default_value = v
-            elif isinstance(v, tuple):
-                m.inputs[sock].default_value = (*v, 1)
-            else:
-                self.L.new(v, m.inputs[sock])
-        return m.outputs["Result"]
-
-    def add(self, *vals):
-        acc = vals[0]
-        for v in vals[1:]:
-            acc = link_math(self.nt, "ADD", acc, v)
-        return acc
-
-    def mul(self, a, b):
-        return link_math(self.nt, "MULTIPLY", a, b)
-
-    def uv_tile(self, size, rot=0.0, offset=(0.0, 0.0)):
-        """UV（公尺）→ 一張貼圖涵蓋 size 公尺；rot/offset 用於同一貼圖的第二次取樣，打散重複感。"""
-        uv = self.N.new("ShaderNodeUVMap")
-        uv.uv_map = "UVMap"
-        m = self.N.new("ShaderNodeMapping")
-        m.inputs["Scale"].default_value = (1 / size, 1 / size, 1)
-        m.inputs["Rotation"].default_value = (0, 0, rot)
-        m.inputs["Location"].default_value = (*offset, 0)
-        self.L.new(uv.outputs["UV"], m.inputs["Vector"])
-        return m.outputs["Vector"]
-
-    def pbr(self, tex_id, vector, projection="FLAT"):
-        """回傳 (color, roughness, normal 貼圖顏色) 三個輸出。"""
-        outs = []
-        for kind, data in (("diff", False), ("rough", True), ("nor_gl", True)):
-            img = bpy.data.images.load(str(TEX / tex_id / f"{tex_id}_{kind}_2k.jpg"), check_existing=True)
-            if data:
-                img.colorspace_settings.name = "Non-Color"
-            n = self.N.new("ShaderNodeTexImage")
-            n.image = img
-            n.projection = projection
-            n.projection_blend = 0.3
-            self.L.new(vector, n.inputs["Vector"])
-            outs.append(n.outputs["Color"])
-        return outs
-
-    def mixf(self, fac, a, b):
-        m = self.N.new("ShaderNodeMix")
-        m.data_type = "FLOAT"
-        for sock, v in (("Factor", fac), ("A", a), ("B", b)):
-            self.L.new(v, next(x for x in m.inputs if x.name == sock and x.enabled))
-        return next(x for x in m.outputs if x.name == "Result" and x.enabled)
-
-    def maprange(self, v, lo, hi):
-        mr = self.N.new("ShaderNodeMapRange")
-        mr.inputs["From Min"].default_value = lo
-        mr.inputs["From Max"].default_value = hi
-        self.L.new(v, mr.inputs["Value"])
-        return mr.outputs[0]
-
-    def normal_map(self, color, strength=1.0):
-        nm = self.N.new("ShaderNodeNormalMap")
-        nm.uv_map = "UVMap"
-        nm.inputs["Strength"].default_value = strength
-        self.L.new(color, nm.inputs["Color"])
-        return nm.outputs["Normal"]
 
 
 def ground_material():
@@ -533,39 +408,6 @@ def build_terrain():
 
 
 # ---------------------------------------------------------------- landmarks
-def uv_box(obj, offset=(0.0, 0.0, 0.0)):
-    """每個面依法線主軸投影成 UV（單位公尺，垂直面以 Z 為 v，石材層理保持水平）。
-    offset 加上物件位置，讓相鄰石塊的紋理不重複。"""
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    uv = bm.loops.layers.uv.verify()
-    off = Vector(offset)
-    for f in bm.faces:
-        ax = max(range(3), key=lambda i: abs(f.normal[i]))
-        a, b = [i for i in range(3) if i != ax]
-        for lp in f.loops:
-            co = lp.vert.co + off
-            lp[uv].uv = (co[a], co[b])
-    bm.to_mesh(obj.data)
-    bm.free()
-
-
-def box(name, size, loc, mat, parent=None, bevel=0.0):
-    """以公尺建模的方塊（網格本身縮放，物件 scale 保持 1，紋理與倒角才是真實尺寸）。"""
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
-    o = bpy.context.object
-    o.name = name
-    o.data.transform(Matrix.Diagonal((*size, 1.0)))
-    uv_box(o, loc)
-    o.data.materials.append(mat)
-    if bevel:  # 真實石材沒有零厚度的銳角；倒角讓邊緣接到高光
-        mod = o.modifiers.new("Bevel", "BEVEL")
-        mod.width, mod.segments = bevel, 2
-    if parent:
-        o.parent = parent
-    return o
-
-
 def build_pyramid(az, dist, base=220.0, height=140.0, tiers=14):
     """階梯金字塔（依小說「金字塔」的文字描述自行設計）：逐層縮小的石台，頂端一座小殿。"""
     mat = stone_material("PyramidStone", "sandstone_blocks_05", 3.0, tint=(1.0, 0.85, 0.7))

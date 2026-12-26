@@ -1,22 +1,35 @@
 # STATUS
 
 ## 目標
-把《三體》的「亂紀元」做成動畫：**像三體遊戲那樣站在三體星地表看天空**（使用者 2026-12-26 釐清；
-俯瞰軌道圖只是副產品）。太陽不規則升落、巨日灼燒、飛星冰封。
+把《三體》的場景在 Blender 重建（寫實材質與光影），再用 three.js 復原成可互動的網頁場景（使用者 2026-12-27 定調；
+僅本機使用，不公開發布）。每個場景一個垂直切片：Blender 建模 → 匯出 → 網頁互動（專屬互動）→ 網頁錄影。
+- 場景一：三體遊戲・亂紀元（已完成）：站在三體星地表看天空，太陽不規則升落、巨日灼燒、飛星冰封。
+- 場景二：三體遊戲・人列計算機（進行中）：秦始皇的三千萬大軍組成計算機，士兵舉旗運算。
+
+## 結構
+- `blender/common/`：共用工具（`paths`、`nodes`＝NodeKit 材質節點、`geometry`＝公尺方塊與 UV、`web`＝座標轉換、
+  GN 實例匯出、貼圖複製）。`blender/scenes/<id>/`：各場景的 build / export。`blender/tools/`：天空查表等。
+- `web/src/engine/`：renderer、天空、CSM 以外的共用元件（後製、第一人稱、分塊、shaderlib、播放介面）。
+  `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`；
+  於 `web/src/scenes/index.js` 登記。素材：`web/public/common/`（天空查表、貼圖）、`web/public/scenes/<id>/`。
 
 ## 流程
 1. `uv run python sim/simulate.py [--seed 352 143]` → `data/frames.npz`（俯瞰逐幀）、`data/frames_dense.npz`（dt=1e-4 密集軌跡）
 2. `uv run python sim/sky.py` → `data/frames_sky.npz`（地面視角逐幀：太陽方位、視半徑、照度、地表溫度）
-3. 地面視角：`blender --background --factory-startup --python blender/build_pov.py -- --preview 697 --percent 50 --samples 16`；
+3. 亂紀元：`blender --background --factory-startup --python blender/scenes/chaotic_era/build.py -- --preview 697 --percent 50`；
    `--animation` → `renders/pov_frames/`，ffmpeg 合成 `renders/draft_pov.mp4`
-4. 俯瞰（副產品）：`blender/build_scene.py`，同樣參數 → `renders/draft_figure8.mp4`
+4. 俯瞰（副產品）：`blender/scenes/orbit_overview/build.py`，同樣參數 → `renders/draft_figure8.mp4`
 5. 互動網頁（three.js，`web/`）：
-   - 匯出（場景改了才需重跑）：`blender --background renders/pov_frames.blend --python blender/export_web.py`
-     → `web/public/`（scene.glb、rocks.glb＋rocks.bin、timeline.json、textures/）；
-     `blender --background --python blender/export_sky_lut.py` → `web/public/sky_lut.bin/.json`（Cycles 天空查表）
-   - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（P 播放、C 切自由視角、[ ] 變速）
-   - 錄影：`node scripts/shoot.mjs --range 1 2700 --out ../renders/web_frames`，再 ffmpeg 合成 `renders/web_pov.mp4`
-   - 測試：`node scripts/walk_test.mjs DIR`（自由視角走/跑/跳）、`node scripts/bench.mjs [W H 幀]`（交錯 A/B 剖析）
+   - 匯出（場景改了才需重跑）：`blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py`
+     → `web/public/scenes/chaotic_era/`（scene.glb、rocks.glb＋rocks.bin、timeline.json）與 `web/public/common/textures/`；
+     `blender --background --factory-startup --python blender/tools/export_sky_lut.py` → `web/public/common/sky_lut.*`
+   - 貼圖：Poly Haven CC0 2k（diff / nor_gl / rough）放在 `assets/textures/<id>/`：sandy_gravel_02、dry_ground_01、
+     worn_rock_natural_01、sandstone_blocks_05、rock_face（不進 git）。
+   - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（場景選單；?scene=<id> 直接進入）
+     （P 播放、C 切自由視角、[ ] 變速）。不可直接開 index.html（file:// 無法載入模組）。
+   - 錄影：`node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --out ../renders/web_frames`，再 ffmpeg 合成
+   - 測試：`node scripts/walk_test.mjs DIR [scene]`（自由視角走/跑/跳）、`node scripts/bench.mjs [W H 幀]`（交錯 A/B 剖析）
+   - 重構驗收：網頁算圖與 Blender 匯出都是確定性的（同輸入逐像素／逐位元組相同），重構後以 PSNR = inf 與 cmp 驗證。
 
 ## 決策紀錄
 - 否決：完全隨機的三體初始條件。600 組全數淘汰；診斷顯示 ~90% 太陽近乎相撞、~98% 行星在 t≈4 內被甩出。

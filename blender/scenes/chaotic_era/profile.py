@@ -1,7 +1,7 @@
 """地面視角算圖效能剖析：逐一調整元件（消融／升降品質），比較每幀算圖時間與畫質。
 
 用法：
-  blender --background renders/pov_frames.blend --python blender/profile_pov.py -- \
+  blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/profile.py -- \
       --frames 300 1100 1700 2465 [--configs baseline no_rocks] [--save-dir DIR]
 每個設定、每個時段：先算 1 幀暖機（含 shader 編譯，不計），再連續算 N 幀取平均，
 模擬動畫算圖時的快取狀態。每個設定都重新載入 .blend，避免設定之間互相污染。

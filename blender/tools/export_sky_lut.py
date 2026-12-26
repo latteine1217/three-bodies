@@ -1,7 +1,7 @@
 """把 Blender 多重散射天空（Sky Texture MULTIPLE_SCATTERING，與 build_pov.py 相同設定）預算成查找表，
 供 three.js 重現同一個天空模型。
 
-用法：blender --background --factory-startup --python blender/export_sky_lut.py
+用法：blender --background --factory-startup --python blender/tools/export_sky_lut.py
 輸出 web/public/sky_lut.bin（float16，形狀 [N_ELEV, H, W, 3]）與 sky_lut.json（維度與仰角取樣）。
 每個切片：太陽仰角 e_k、方位固定朝 +Y，以 Cycles 等距長方投影全景相機（中心欄 = 太陽方位）算一張 W×H 的天空輻射亮度。
 three.js 端對每顆太陽以（相對方位、視線仰角）在相鄰兩個仰角切片間雙線性＋線性內插。
@@ -16,8 +16,8 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "web" / "public"
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "web" / "public" / "common"
 N_ELEV, W, H = 40, 128, 64
 E_MIN = -0.2  # 與 build_world 的下限一致
 

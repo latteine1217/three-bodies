@@ -1,7 +1,7 @@
 """亂紀元：由 data/frames.npz 建出 Blender 場景並算圖。
 
 用法（參數放在 -- 之後）：
-  blender --background --factory-startup --python blender/build_scene.py -- [選項]
+  blender --background --factory-startup --python blender/scenes/orbit_overview/build.py -- [選項]
     --preview 1 300 700   只算這幾幀的靜態預覽圖（renders/preview_XXXX.png）
     --percent 50          解析度百分比（預設 100 = 1920x1080）
     --animation           算整段 PNG 序列到 renders/frames/
@@ -19,7 +19,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 SCALE = 4.0  # 模擬長度單位 → Blender 單位
 FPS = 30
 TRAIL_SUN = 150  # 太陽尾巴長度（幀）
