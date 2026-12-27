@@ -3,10 +3,10 @@
 場景為依小說文字自行設計（不參考任何改編作品的美術）。本腳本建出：
   - 秦兵模型（近景 LOD0／中景 LOD1），身體與「左臂＋白旗」「右臂＋黑旗」分開，網頁端依每名士兵的狀態舉旗；
     頂點屬性 _part（部位編號，對應 PALETTE）與 _seg（0 = 隨肩旋轉的手臂，1 = 隨手移動的旗桿與旗面）
-  - 觀陣台（夯土台＋木構亭＋黑旗）、地面、預覽用的一小塊方陣（Geometry Nodes 實例）
+  - 觀陣台（秦代高台城樓與台上人物，見 tower.py）、地面、預覽用的一小塊方陣（Geometry Nodes 實例）
 用法：
   blender --background --factory-startup --python blender/scenes/human_computer/build.py -- [--preview] [--percent 50]
-場景存成 renders/human_computer.blend；--preview 另算觀陣台視角與陣中視角兩張預覽圖。
+場景存成 renders/human_computer.blend；--preview 另算觀陣台、城樓外觀、陣中等預覽圖。
 座標：Blender Z 向上；士兵面向 -Y（觀陣台在方陣南側）。格子 (i, j) 的中心 x = -HALF + (i + 0.5)·SPACING，
 y = -HALF + (j + 0.5)·SPACING，j = 0 是最南（最靠近觀陣台）的一排。
 """
@@ -21,7 +21,8 @@ import bpy
 from mathutils import Matrix, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # blender/
-from common.geometry import box  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tower  # noqa: E402
 from common.nodes import NodeKit  # noqa: E402
 from common.paths import ROOT  # noqa: E402
 
@@ -31,7 +32,10 @@ N_SIDE = 5400  # 每邊人數：5400² ≈ 2916 萬人（原著「三千萬」�
 HALF = N_SIDE * SPACING / 2  # 3240 m：方陣是 6.48 km 見方
 MODULE = 290  # 部件 290 格見方＋AISLE 格寬的通道（12 m）：週期 300 格，每邊恰好 18 個部件
 AISLE = 10
-PLATFORM = {"center": (0.0, -HALF - 55.0), "size": (70.0, 40.0), "height": 24.0}
+# 城樓（tower.py）的局部原點：觀台北緣台基距方陣第一排（y = -HALF + 12）≥ 25 m
+ORIGIN_Y = -HALF - 41.0
+_FX0, _FX1, _FY0, _FY1 = tower.FOOTPRINT
+PLATFORM = {"center": (0.0, ORIGIN_Y + (_FY0 + _FY1) / 2), "size": (_FX1 - _FX0, _FY1 - _FY0), "height": tower.TOP}
 
 # 部位編號 → (顏色, 粗糙度)。戰袍顏色依士兵隨機取 TUNICS 之一（秦俑出土彩繪的常見色）
 PALETTE = {
@@ -247,53 +251,23 @@ def pbr_material(name, tex_id, size, normal_strength=1.0):
     return mat
 
 
-def battered(name, size, z0, top_scale, mat, parent):
-    """夯土台：上窄下寬的梯形台（收分），UV 依法線主軸投影（公尺）。"""
-    o = box(name, size, (0, 0, z0 + size[2] / 2), mat, parent, bevel=0.3)
-    for v in o.data.vertices:
-        if v.co.z > 0:
-            v.co.x *= top_scale
-            v.co.y *= top_scale
-    return o
-
-
-def build_platform():
+def build_platform(bodies, arms):
+    """城樓與台上人物（tower.py）；傳令兵用 LOD1 士兵網格，垂旗或舉旗兩種姿勢。建完以網格範圍核對 PLATFORM。"""
+    soldier = {"body": bodies[1], "W": [pose(arms["W"][1], r) for r in (0.0, 1.0)],
+               "B": [pose(arms["B"][1], r) for r in (0.0, 1.0)]}
+    root, objs, stats = tower.build_platform(ORIGIN_Y, soldier, PALETTE, TUNICS)
+    lo, hi = [1e9, 1e9], [-1e9, -1e9]
+    for o in objs:
+        if o.name in ("PlatformEarth", "PlatformBrick", "PlatformPaving"):
+            for v in o.data.vertices:
+                for i in range(2):
+                    lo[i], hi[i] = min(lo[i], v.co[i]), max(hi[i], v.co[i])
     cx, cy = PLATFORM["center"]
     W, D = PLATFORM["size"]
-    H = PLATFORM["height"]
-    root = bpy.data.objects.new("Platform", None)
-    bpy.context.scene.collection.objects.link(root)
-    root.location = (cx, cy, 0)
-    earth = pbr_material("RammedEarth", "excavated_soil_wall", 2.0)
-    wood = pbr_material("Wood", "dark_wood", 2.0)
-    roof = pbr_material("RoofTiles", "clay_roof_tiles_02", 2.5)
-    battered("PlatformBase", (W, D, H), 0.0, 0.9, earth, root)
-    # 南側階梯：每階 0.3 m 高、0.5 m 深
-    steps = int(H / 0.3)
-    for i in range(steps):
-        box(f"PlatformStep{i:02d}", (10.0, 0.5, 0.3 * (i + 1)), (0, -D / 2 - 0.5 * (steps - i) + 0.25,
-            0.15 * (i + 1)), earth, root)
-    # 台頂木構亭：6×3 根柱、橫樑、四坡屋頂
-    top = H
-    for ix in range(6):
-        for iy in range(3):
-            x, y = -15 + ix * 6.0, -5 + iy * 5.0
-            box(f"PlatformColumn{ix}{iy}", (0.55, 0.55, 7.0), (x, y, top + 3.5), wood, root)
-    box("PlatformBeamN", (32, 0.7, 0.8), (0, 5, top + 7.4), wood, root)
-    box("PlatformBeamS", (32, 0.7, 0.8), (0, -5, top + 7.4), wood, root)
-    rf = box("PlatformRoof", (38, 16, 3.5), (0, 0, top + 9.55), roof, root)
-    for v in rf.data.vertices:  # 四坡：頂邊收成屋脊
-        if v.co.z > 0:
-            v.co.x *= 0.7
-            v.co.y *= 0.08
-    # 黑旗（秦尚黑）：台緣八面大旗
-    flag_mat = bpy.data.materials.new("Banner")
-    flag_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.02, 0.02, 0.022, 1)
-    flag_mat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.9
-    for i, x in enumerate((-30, -20, 20, 30)):
-        for j, y in enumerate((-D / 2 * 0.9 + 1, D / 2 * 0.9 - 1)):
-            box(f"PlatformPole{i}{j}", (0.2, 0.2, 12), (x, y, top + 6), wood, root)
-            box(f"PlatformBanner{i}{j}", (2.4, 0.05, 4.0), (x + 1.3, y, top + 9.6), flag_mat, root)
+    got = ((lo[0] + hi[0]) / 2, ORIGIN_Y + (lo[1] + hi[1]) / 2, hi[0] - lo[0], hi[1] - lo[1])
+    if max(abs(a - b) for a, b in zip(got, (cx, cy, W, D))) > 0.05:
+        raise RuntimeError(f"PLATFORM {PLATFORM} 與網格範圍 {got} 不符")
+    print(f"=== Platform: {stats}, footprint {W:.1f} x {D:.1f} m, north edge y = {ORIGIN_Y + hi[1]:.1f} ===")
     return root
 
 
@@ -428,13 +402,19 @@ def main():
     parts.hide_viewport = True
 
     build_ground()
-    build_platform()
+    build_platform(bodies, arms)
     build_sky()
     build_preview_formation(bodies, arms)
-    cx, cy = PLATFORM["center"]
-    eye = (cx + 4.0, cy + PLATFORM["size"][1] / 2 * 0.9 - 2.0, PLATFORM["height"] + 1.7)
+    ex, ey = tower.EMPEROR
+    top = PLATFORM["height"]
     cams = {
-        "platform": add_camera("CamPlatform", eye, (cx + 30, -HALF + 400, 0), 35),
+        # 觀台上、皇帝與隨從後方，越過他們望向方陣
+        "platform": add_camera("CamPlatform", (2.5, ORIGIN_Y + ey - 7.0, top + 1.7), (-10, -HALF + 400, 0), 35),
+        # 城樓外觀：東北 45°（朝方陣的一面）與西南 45°（南面大階梯）
+        "tower_ne": add_camera("CamTowerNE", (95, ORIGIN_Y + 95, 45), (0, ORIGIN_Y - 8, 16), 35),
+        "tower_sw": add_camera("CamTowerSW", (-95, ORIGIN_Y - 115, 40), (0, ORIGIN_Y - 10, 14), 35),
+        "emperor": add_camera("CamEmperor", (2.6, ORIGIN_Y + ey + 0.9, top + 2.1), (-0.3, ORIGIN_Y + ey - 0.6, top + 1.2),
+                              28),
         "ranks": add_camera("CamRanks", (6.0, -HALF + 13 * SPACING, 1.65), (-20, -HALF + 70, 1.6), 30),
         # 第一排（j = AISLE）正前方 2.5 m，看士兵正面
         "front": add_camera("CamFront", (0.6, -HALF + (AISLE + 0.5) * SPACING - 2.5, 1.5),

@@ -152,8 +152,8 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   const zoneZ = HALF - (zj0 + 1 + 6) * S;                   // 電路區中線
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
   const SHOTS = [
-    // 城樓：大軍待命，鏡頭緩緩右移
-    { t0: 0, t1: 10, fov: 42, from: [V(-6, 25.7, HALF + 39), V(-30, 0, HALF - 400)], to: [V(6, 25.7, HALF + 37), V(20, 0, HALF - 400)] },
+    // 城樓觀台：站在秦始皇與隨從後方（觀台面高 28 m），越過他們望向待命的大軍，鏡頭緩緩右移
+    { t0: 0, t1: 10, fov: 42, from: [V(-3.5, 29.7, HALF + 25.5), V(-24, 0, HALF - 260)], to: [V(3.5, 29.7, HALF + 25), V(16, 0, HALF - 260)] },
     // 加法器：下令後跟著進位鏈由東（bit 0）往西（bit 7）
     { t0: 10, t1: 38, fov: 50, from: [V(bitX(0) + 6, 24, zoneZ + 30), V(bitX(0), 0, zoneZ - 2)],
       to: [V(bitX(7) - 4, 26, zoneZ + 30), V(bitX(7) - 8, 0, zoneZ - 2)] },
@@ -233,7 +233,7 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
       if (on) live.stop = live.t; else { live.start = live.t; live.stop = 1e9; }
     };
     const places = {
-      platform: [V(4, 25.7, HALF + 39), V(0, 0, HALF - 300)],
+      platform: [V(2.5, 29.7, HALF + 25.4), V(-10, 0, HALF - 400)],   // 觀台上、皇帝與隨從後方
       front: [V(zoneX(70), 1.7, HALF - 2), V(zoneX(70), 1.2, zoneZ)],
       ranks: [V(-HALF + 2792 * S, 1.7, HALF - 25 * S), V(90, 1.5, HALF - 80)],   // 四名士兵之間的格線交點
     };
