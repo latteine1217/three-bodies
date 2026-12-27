@@ -439,6 +439,92 @@ await page.keyboard.press('KeyC');
 await sleep(300);
 check(!(await page.evaluate(() => document.body.classList.contains('free'))), '勾選部件標籤後按 C 切回電影鏡頭');
 
+console.log('=== 第三輪 review（近景士兵）===');
+// 8 / 3：以 GPU 直接執行 army.js 的 hcDetail（原始碼取自 ?raw），在指定的局部座標取樣顏色與高度
+const det = await page.evaluate(async () => {
+  const d = window.trisolaris.debug, THREE = d.THREE, U = d.army.U;
+  const src = (await import('/src/scenes/human_computer/army.js?raw')).default;
+  const DETAIL = src.split('const DETAIL = /* glsl */ `')[1].split('\n`;')[0];
+  const pts = [];   // [p, info(part, aSide, kind, w), fw]
+  const body = (part) => [part, 0, 0, 7.3];
+  const back = (y, r, part) => {   // 背後中線兩側（方位角 ±(π − 1e-5)）
+    const a = Math.PI - 1e-5;
+    pts.push([[Math.sin(a) * r, y, Math.cos(a) * r], body(part), 0.001], [[-Math.sin(a) * r, y, Math.cos(a) * r], body(part), 0.001]);
+  };
+  for (const y of [0.878, 0.99, 1.086, 1.19, 1.294, 1.398]) back(y, 0.24, 2);   // 漆甲奇數排（排內不跨甲片邊界）
+  for (const y of [0.55, 0.62, 0.7]) back(y, 0.26, 1);                         // 戰袍下擺
+  for (const y of [1.66, 1.7]) back(y, 0.1, 6);                                // 頭髮
+  const nSeam = pts.length / 2;
+  for (const x of [0.1, -0.1]) pts.push([[x, 0.02, 0.05], body(7), 0.001], [[x, 0.04, 0.1], body(7), 0.001]);   // 鞋面
+  pts.push([[0.1, 0.25, 0.06], body(7), 0.001]);                               // 小腿（行縢）
+  // 像素足跡 1.2 cm：細節剛好全部淡出，1.2 cm 寬的綴繩恰好蓋滿一個像素
+  pts.push([[0, 1.216, 0.2], body(2), 0.012], [[0, 1.19, 0.2], body(2), 0.012]);   // 綴繩、甲片
+  const N = pts.length;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uPalette: U.uPalette, uRough: U.uRough, uP: { value: pts.map((q) => new THREE.Vector3(...q[0])) },
+      uI: { value: pts.map((q) => new THREE.Vector4(...q[1])) }, uFw: { value: pts.map((q) => q[2]) } },
+    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform vec3 uPalette[${U.uPalette.value.length}];\nuniform float uRough[${U.uRough.value.length}];
+      uniform vec3 uP[${N}];\nuniform vec4 uI[${N}];\nuniform float uFw[${N}];\n${DETAIL}
+      void main() { int k = int(gl_FragCoord.x); vec3 alb = vec3(0.5); float r = 0.5;
+        float h = hcDetail(uP[k], uI[k], alb, r, uFw[k]); gl_FragColor = vec4(alb, h * 1000.0); }`,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+  const rt = new THREE.WebGLRenderTarget(N, 1, { type: THREE.FloatType });
+  const prev = d.renderer.getRenderTarget();
+  d.renderer.setRenderTarget(rt);
+  d.renderer.render(quad, new THREE.OrthographicCamera());
+  const px = new Float32Array(N * 4);
+  d.renderer.readRenderTargetPixels(rt, 0, 0, N, 1, px);
+  d.renderer.setRenderTarget(prev);
+  rt.dispose(); mat.dispose();
+  const at = (k) => [...px.slice(4 * k, 4 * k + 4)];
+  let seam = 0;
+  for (let k = 0; k < nSeam; k++) { const a = at(2 * k), b = at(2 * k + 1); seam = Math.max(seam, ...a.map((v, c) => Math.abs(v - b[c]))); }
+  const shoe = [0, 1, 2, 3].map((k) => at(2 * nSeam + k)), calf = at(2 * nSeam + 4), cord = at(2 * nSeam + 5), plate = at(2 * nSeam + 6);
+  const red = U.uPalette.value[8];
+  return { seam, shoe: Math.max(...shoe.map((s) => Math.max(Math.abs(s[0] - 0.5), Math.abs(s[1] - 0.5), Math.abs(s[2] - 0.5), Math.abs(s[3])))),
+    calf: Math.abs(calf[0] - 0.5) + Math.abs(calf[3]),
+    cord: Math.max(Math.abs(cord[0] - red.r), Math.abs(cord[1] - red.g), Math.abs(cord[2] - red.b)), plate: Math.abs(plate[0] - 0.5) };
+});
+check(det.seam < 2e-3, `hcDetail 背後中線兩側（甲片、戰袍、頭髮）連續：最大差 ${det.seam.toFixed(4)}（< 0.002）`);
+check(det.shoe < 1e-4 && det.calf > 1e-3, `行縢不畫到鞋上：鞋面改變 ${det.shoe.toFixed(4)}（= 0），小腿仍有行縢 ${det.calf.toFixed(3)}`);
+check(det.cord < 0.02 && det.plate < 1e-4, `細節淡出後胸甲仍有朱紅綴繩（與 LOD0 同高）：與 uPalette[8] 差 ${det.cord.toFixed(3)}，排間不變 ${det.plate.toFixed(4)}`);
+
+// 3：H／LOD0 的交接。鏡頭固定，只改變決定 LOD 的鏡頭（army.update 的參數），兩張圖的差就是 LOD 造成的跳變
+const lod = await page.evaluate(() => {
+  const d = window.trisolaris.debug, cam = d.camera, gl = d.renderer.getContext(), U = d.army.U;
+  d.player.disable();
+  const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, T = 30;
+  const pixAng = 2 * Math.tan(cam.fov * Math.PI / 360) / H, lodCam = cam.clone();
+  const set = (c, p, at) => { c.position.set(...p); c.lookAt(...at); c.updateMatrixWorld(); };
+  const grab = () => { d.composer.render(); const px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+  const shot = (p, at, lp = p) => { set(cam, p, at); set(lodCam, lp, at); d.army.update(lodCam, T, pixAng); return grab(); };
+  const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4)
+    if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > 25) n++; return n; };
+  const g = d.grid.center(2720, 310), A = [g.x, 1.2, g.z], P = (y) => [g.x, y, g.z + 3];
+  // 鏡頭在 4~6 m 間每升 2 cm（含 review 的 5.99 → 6.01 m）的跳變 vs 同畫面近處全 H 與全 LOD0 的差
+  const batch = diff(shot(P(6.01), A, [g.x, 1.7, g.z + 3]), shot(P(6.01), A, [g.x, 10, g.z + 3]));
+  let worst = 0, at = 0;
+  for (const y of [4.0, 4.3, 4.6, 4.9, 5.2, 5.5, 5.8, 5.99]) {
+    const n = diff(shot(P(y + 0.02), A, P(y)), shot(P(y + 0.02), A));
+    if (n > worst) { worst = n; at = y; }
+  }
+  // 眼高 1.7 m、高細節窗口平移一格（四個方向）：窗口邊界上的人權重已是 0，畫面不可有任何變化
+  const eye = [g.x + 6.3, 1.7, g.z + 3], look = [g.x + 6.3, 1.2, g.z - 7];
+  const base = shot(eye, look);
+  let snap = 0;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    set(cam, eye, look); set(lodCam, eye, look); d.army.update(lodCam, T, pixAng);
+    U.uWinHi.value.x += dx; U.uWinHi.value.y += dy;
+    snap = Math.max(snap, diff(base, grab()));
+  }
+  return { batch, worst, at, snap };
+});
+check(lod.batch > 1000 && lod.worst < 0.1 * lod.batch,
+  `鏡頭在 4~6 m 每升 2 cm 的 LOD 跳變最大 ${lod.worst} px（@ ${lod.at} m），< 整批 H↔LOD0 ${lod.batch} px 的 10%`);
+check(lod.snap === 0, `高細節窗口平移一格，畫面改變 ${lod.snap} px（= 0：窗口邊界上沒有人在畫 H）`);
+
 console.log('=== 主控台 ===');
 check(errors.length === 0, `沒有錯誤訊息${errors.length ? '：\n  ' + [...new Set(errors)].slice(0, 8).join('\n  ') : ''}`);
 await b.close();

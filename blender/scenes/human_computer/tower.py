@@ -168,6 +168,8 @@ class Acc:
 
     def add(self, mat, pts, faces, color=WHITE, smooth=False, grain=False):
         bm, uvl, col = self._bm(mat)
+        if self.M.to_3x3().determinant() < 0:  # 鏡射的局部座標（hand 的右手）：繞序反過來，面才維持朝外
+            faces = [tuple(reversed(f)) for f in faces]
         vs = [bm.verts.new(self.M @ Vector(p)) for p in pts]
         if col is not None:
             # color 可為函數 f(局部座標) → rgb：同一形體內依位置上色（綁腿的斜紋、衣緣、唇色）；
@@ -238,8 +240,10 @@ def beam(acc, mat, p0, p1, w, h, up=(0, 0, 1), **kw):
     side.normalize()
     u = side.cross(d)
     ring = [-side * w / 2 - u * h / 2, side * w / 2 - u * h / 2, side * w / 2 + u * h / 2, -side * w / 2 + u * h / 2]
+    # ring 依 side → u 繞行，而 side × u = (d × up) × d 的方向是 −d：繞序須與 (0, 1, 5, 4) 相反面才朝外
+    # （舊繞序六個面全部朝內：陰影的 normalBias 會把取樣點往材料內推，web/scripts/test_hc_figures.mjs 檢查）
     acc.add(mat, [p0 + r for r in ring] + [p1 + r for r in ring],
-            [(0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7), (0, 3, 2, 1), (4, 5, 6, 7)], **kw)
+            [(4, 5, 1, 0), (5, 6, 2, 1), (6, 7, 3, 2), (7, 4, 0, 3), (1, 2, 3, 0), (7, 6, 5, 4)], **kw)
 
 
 def _frame(d):
@@ -306,7 +310,8 @@ def torus(acc, mat, R, r, n=32, m=6, **kw):
             b = 2 * math.pi * j / m
             rr = R + r * math.cos(b)
             pts.append((rr * math.cos(a), rr * math.sin(a), r * math.sin(b)))
-    faces = [(i * m + j, i * m + (j + 1) % m, ((i + 1) % n) * m + (j + 1) % m, ((i + 1) % n) * m + j)
+    # 管斷面（b）× 環（a）的繞序：外赤道處 ∂/∂a × ∂/∂b 才指向外（反過來全部朝內，渾儀的環曾整圈朝內）
+    faces = [(((i + 1) % n) * m + j, ((i + 1) % n) * m + (j + 1) % m, i * m + (j + 1) % m, i * m + j)
              for i in range(n) for j in range(m)]
     acc.add(mat, pts, faces, smooth=True, **kw)
 
@@ -786,6 +791,10 @@ HEAD_PARTS = [
     ((-0.0135, 0.088, -0.034), (0.009, 0.009, 0.008), 0.005),
 ]
 LIPS = [((0, 0.081, -0.054), (0.022, 0.012, 0.008)), ((0, 0.078, -0.069), (0.018, 0.012, 0.0075))]
+# 頂點在 LIPS 橢球外 LIP_TOL 以內就上唇色：頭殼是各部位的平滑聯集（_smin 使表面落在每個成分之外），
+# 實測 res 1、2 的網格頂點到 LIPS 的距離最小都是 0~1.1 mm、沒有任何頂點在橢球內（唇色從未出現）；
+# 1.5 mm 取到的頂點全在嘴上（|x| ≤ 19 mm），下一群是 2.6 mm 的嘴角外側
+LIP_TOL = 0.0015
 SOCKET_R = (0.019, 0.016, 0.012)
 EYE = (0.031, 0.008)  # 眼心的 |x|、z
 
@@ -940,7 +949,7 @@ def head(acc, z, hair=HAIR, bun="top", mustache=False, beard=0.0, skin=None, pal
     n_ring = na * ne
 
     def skin_col(p):
-        if min(float(_sd_ell(np.array([p]), c, rr)[0]) for c, rr in LIPS) < 0:
+        if min(float(_sd_ell(np.array([p]), c, rr)[0]) for c, rr in LIPS) < LIP_TOL:
             return lip_c
         return _skin_shade(p, skin_c) if vary else skin_c
 
@@ -1013,7 +1022,9 @@ def head(acc, z, hair=HAIR, bun="top", mustache=False, beard=0.0, skin=None, pal
 
 # ---- 身體
 def sweep(acc, mat, path, rw, rh, drop=None, n=12, cap=True, cap_color=None, color=WHITE):
-    """沿 path 掃出管狀體：斷面為水平半寬 rw、垂直半高 rh 的橢圓，中心再往下垂 drop（寬袖的袂）。"""
+    """沿 path 掃出管狀體：斷面為水平半寬 rw、垂直半高 rh 的橢圓，中心再往下垂 drop（寬袖的袂）。
+    斷面依 side → up 繞行，(side, up, t) 是左手系（side × up = −t），故用 _grid_faces 的 ccw=False 繞序、
+    末端蓋反向，面與頂點法線才朝外（review r3 第 2 項：原本袖管、手指、冠纓、傘骨全部朝內）。"""
     path = [Vector(p) for p in path]
     m = len(path)
     pts = []
@@ -1030,11 +1041,9 @@ def sweep(acc, mat, path, rw, rh, drop=None, n=12, cap=True, cap_color=None, col
         for i in range(n):
             a = 2 * math.pi * i / n
             pts.append(c + side * (rw[k] * math.cos(a)) + up * (rh[k] * math.sin(a)))
-    faces = [(k * n + i, k * n + (i + 1) % n, (k + 1) * n + (i + 1) % n, (k + 1) * n + i)
-             for k in range(m - 1) for i in range(n)]
-    acc.add(mat, pts, faces, smooth=True, color=color)
+    acc.add(mat, pts, _grid_faces(m, n, ccw=False), smooth=True, color=color)
     if cap:
-        acc.add(mat, pts[-n:], [tuple(range(n))], smooth=True, color=cap_color or color)
+        acc.add(mat, pts[-n:], [tuple(reversed(range(n)))], smooth=True, color=cap_color or color)
 
 
 def bend(a, b, c, k=10):
@@ -1150,8 +1159,9 @@ def drape_arm(acc, mat, shoulder, elbow, wrist, r, color, fwd, dorsal, depth, mo
                 w = rw * ca * (1 + 0.5 * -sa * g * math.sin(2 * math.pi * folds * t + 0.8))
             pts.append(p + side * w + Vector((0.0, 0.0, z)))
             cols.append(trim if cuff and (sa < -0.93 or t > 0.96) else color)
-    acc.add(mat, pts, _grid_faces(mf, n, ccw=True), smooth=True, color=cols)
-    acc.add(mat, pts[-n:], [tuple(range(n))], smooth=True, color=tuple(0.35 * v for v in trim))  # 袖口內側
+    # 斷面依 side → +Z 繞行，(side, Z, 前臂) 是左手系：與 sweep 相同用 ccw=False、袖口蓋反向，法線才朝外
+    acc.add(mat, pts, _grid_faces(mf, n, ccw=False), smooth=True, color=cols)
+    acc.add(mat, pts[-n:], [tuple(reversed(range(n)))], smooth=True, color=tuple(0.35 * v for v in trim))  # 袖口內側
     side = 1 if shoulder[0] > 0 else -1
     hand(acc, Vector(wrist) - Vector(fwd).normalized() * 0.03, fwd, dorsal, -side, hand_color)
 
@@ -1175,14 +1185,16 @@ def belt(acc, color, z0, z1, width=1.25, r=0.205):
     lathe(acc, CLOTH, [(r, z0), (r, z1)], n=48, sx=width, sy=0.88, color=color)
 
 
-def shoes(acc, color, y=0.05, x=0.1, size=(0.048, 0.13, 0.042), mat=CLOTH, sole=SOLE):
-    """方口履：方頭、鞋頭微翹，深色鞋底 sole。size = (半寬, 半長, 高)。"""
+def shoes(acc, color, y=0.05, x=0.1, size=(0.048, 0.13, 0.042), mat=CLOTH, sole=SOLE, n=16, levels=(0, 1, 2, 3)):
+    """方口履：方頭、鞋頭微翹，深色鞋底 sole。size = (半寬, 半長, 高)。n（16 的因數）與 levels（四圈斷面取哪幾圈）
+    給低細節版用：取高細節版頂點的子集，斷面外凸，低細節的鞋因此整個落在高細節的鞋內（build.py 的 LOD0 代 H 投影）。"""
     hw, hl, h = size
+    rings = [((0.0, 1.0), (0.012, 1.0), (h * 0.55, 0.96), (h, 0.7))[k] for k in levels]
     for s in (1, -1):
         rows = []
-        for z, k in ((0.0, 1.0), (0.012, 1.0), (h * 0.55, 0.96), (h, 0.7)):
+        for z, k in rings:
             ring = []
-            for i in range(16):  # 超橢圓斷面（指數 4）：方頭
+            for i in range(0, 16, 16 // n):  # 超橢圓斷面（指數 4）：方頭
                 a = 2 * math.pi * i / 16
                 ca, sa = math.cos(a), math.sin(a)
                 ex, ey = abs(ca) ** 0.5 * math.copysign(1, ca), abs(sa) ** 0.5 * math.copysign(1, sa)
@@ -1190,10 +1202,10 @@ def shoes(acc, color, y=0.05, x=0.1, size=(0.048, 0.13, 0.042), mat=CLOTH, sole=
                 lift = 0.012 * max(0.0, yy / hl - 0.7) / 0.3  # 鞋頭微翹
                 ring.append((s * x + ex * hw * k * (0.85 if yy < 0 else 1.0), y + yy, z + lift))
             rows += ring
-        acc.add(mat, rows, _grid_faces(4, 16, ccw=True), smooth=True,
+        acc.add(mat, rows, _grid_faces(len(rings), n, ccw=True), smooth=True,
                 color=lambda p: sole if p[2] < 0.013 + 0.012 else color)
-        acc.add(mat, rows[-16:], [tuple(range(16))], smooth=True, color=color)
-        acc.add(mat, rows[:16], [tuple(reversed(range(16)))], smooth=True, color=sole)
+        acc.add(mat, rows[-n:], [tuple(range(n))], smooth=True, color=color)
+        acc.add(mat, rows[:n], [tuple(reversed(range(n)))], smooth=True, color=sole)
 
 
 def legs(acc, color, shoe, z_top=0.95, wrap=None, vary=True):

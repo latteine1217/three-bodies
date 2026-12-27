@@ -54,6 +54,8 @@ PALETTE = {
     11: ((0.42, 0.37, 0.32), 0.3),  # 眼白
     12: ((0.40, 0.28, 0.14), 0.45),  # 青銅帶鉤
 }
+# soldier_material() 以 _part / PART_SCALE 查色帶：除數須大於最大的部位編號（色帶位置超過 1 會被夾在 1，與前一號重疊）
+PART_SCALE = float(max(PALETTE) + 1)
 TUNICS = [(0.40, 0.12, 0.08), (0.14, 0.24, 0.14), (0.22, 0.12, 0.22), (0.12, 0.17, 0.28)]
 
 # 舉旗動作（網頁端在 vertex shader 重現）：手臂繞肩膀的 X 軸轉 ARM_RAISE；旗桿跟著手移動、再前傾 POLE_TILT
@@ -150,21 +152,32 @@ def soldier_body(lod):
     b = Builder()
     hi = lod == 0
     n = 10 if hi else 6
-    for s in (1, -1):  # 腿、鞋
-        b.cube((s * 0.11, -0.04, 0.04), (0.11, 0.26, 0.08), 7)
-        b.cyl((s * 0.11, 0, 0.08), (s * 0.10, 0, 0.56), 0.07, 0.085, 7, n=n // 2 + 2)
+    # 腿、鞋：整個落在近景高細節士兵（soldier_body_hi）的腿與鞋之內。高細節窗口的格子由 LOD0 代為投影，
+    # 外凸的部分會把陰影投在 H 的受光面上（review r3 第 3 項：舊的方塊鞋高 8.1 cm、比 H 的鞋高 2 cm 寬 3 cm）。
+    # 鞋取 H 鞋（tower.shoes）頂點的子集（8 個方位、底與頂兩圈），內縮 3%、上下各讓 2 mm；腿是 H 小腿內接的錐台
+    acc = tower.Acc()
+    with acc.at(Matrix.Rotation(math.pi, 4, "Z") @ Matrix.Translation((0, 0, 0.002))):
+        tower.shoes(acc, part_code(7), size=(0.046, 0.126, 0.038), sole=part_code(7), n=8, levels=(0, 3))
+    b.add_acc(acc, 0)
+    for s in (1, -1):
+        b.cyl((s * 0.10, 0, 0.062), (s * 0.10, 0, 0.56), 0.040, 0.056, 7, n=n // 2 + 2)
     b.cyl((0, 0, 0.45), (0, 0, 1.0), 0.27, 0.2, 1, n=n + 2)  # 戰袍下擺
     b.cyl((0, 0, 0.8), (0, 0, 1.02), 0.255, 0.225, 2, n=n + 2)  # 甲裙
     b.cyl((0, 0, 0.98), (0, 0, 1.43), 0.21, 0.235, 2, n=n, sx=1.0 / 0.72)  # 胸甲（前後扁）
     if hi:
         b.cyl((0, 0, 0.99), (0, 0, 1.04), 0.225, 0.225, 8, n=n + 2)  # 腰帶
-        for z in (1.12, 1.22, 1.32):  # 甲片的橫向綴繩
-            b.cyl((0, 0, z), (0, 0, z + 0.012), 0.228, 0.232, 8, n=n, sx=1.0 / 0.72)
+        # 甲片的橫向綴繩：對齊 H 層甲片（army.js hcDetail：0.8 m 起每排 5.2 cm）第 6、8、10 排的排縫，
+        # H 層在同樣高度畫同色的綴繩帶，LOD 交界不會冒出或消失三條紅線（review r3 第 3 項）
+        for z in (1.112, 1.216, 1.32):
+            b.cyl((0, 0, z - 0.006), (0, 0, z + 0.006), 0.228, 0.232, 8, n=n, sx=1.0 / 0.72)
         for s in (1, -1):  # 披膊
             b.sphere((s * 0.25, 0, 1.38), 0.095, 2, scale=(1.0, 0.9, 0.7), u=8, v=5)
     b.cyl((0, 0, 1.42), (0, 0, 1.52), 0.05, 0.05, 0, n=6)  # 頸
     b.sphere((0, -0.005, 1.61), 0.11, 0, scale=(0.88, 1.0, 1.1), u=18 if hi else 8, v=10 if hi else 5)  # 頭
-    b.sphere((0, 0.018, 1.635), 0.112, 6, scale=(0.9, 0.95, 1.0), u=16 if hi else 6, v=9 if hi else 4)  # 頭髮（偏後上方）
+    # 頭髮：包住頭頂與後腦的髮帽。與頭球的交線（髮際線）在前額 1.68 m、耳上 ~1.61 m、後頸 1.57 m，與 H 層
+    # tower.head 的髮際線、遠景代理（法線 y > 0.35 即 1.66 m 以上與後腦是頭髮）一致。舊版髮帽偏後、從正面幾乎
+    # 看不到頭髮，中距離的 LOD0 是一顆膚色的蛋，與 H 交接時整顆頭換色（review r3 第 3 項）
+    b.sphere((0, 0.012, 1.64), 0.112, 6, scale=(0.902, 1.027, 1.0), u=16 if hi else 6, v=9 if hi else 4)
     if hi:
         b.sphere((-0.055, 0.02, 1.735), 0.045, 6, u=8, v=5)  # 右側髮髻（秦俑式）
     return b.mesh(f"SoldierBody_L{lod}")
@@ -189,13 +202,20 @@ def soldier_body_hi():
         tower.legs(acc, P(7), P(7), z_top=0.62, vary=False)  # 行縢的斜紋由網頁端 shader 畫（省 1.7k 三角形）
         tower.lathe(acc, tower.CLOTH, [(0.275, 0.45), (0.272, 0.5), (0.258, 0.62), (0.24, 0.75), (0.2, 1.0)], n=40,
                     fold=(11, 0.07, 0.72), color=P(1))  # 長襦下擺
+        # 甲裙：下緣是圓，往上漸變成胸甲下緣的橢圓（x × 1.21、y × 0.885：頂端 0.274 × 0.200 m，胸甲 0.98 m 處
+        # 0.273 × 0.200 m）。原本整圈是圓，前後比胸甲凸出 2.6 cm、穿出腰帶下半部（review r3 第 4 項）
+        def skirt_warp(x, y, z):
+            t = min(1.0, max(0.0, (z - 0.8) / 0.22))
+            return (x * (1 + 0.21 * t), y * (1 - 0.115 * t), z)
+
         tower.lathe(acc, tower.CLOTH, [(0.258, 0.8), (0.252, 0.88), (0.236, 0.96), (0.226, 1.02)], n=36,
-                    color=P(2))  # 甲裙
+                    warp=skirt_warp, color=P(2))  # 甲裙
         tower.lathe(acc, tower.CLOTH, [(0.21, 0.98), (0.205, 1.04), (0.213, 1.12), (0.228, 1.24), (0.236, 1.33),
                                        (0.232, 1.39), (0.2, 1.425), (0.13, 1.452)], n=36, sx=1.3, sy=0.95,
                     color=P(2))  # 胸甲
-        tower.lathe(acc, tower.CLOTH, [(0.213, 0.99), (0.212, 1.04)], n=36, sx=1.3, sy=0.95, color=P(8))  # 腰帶
-        tower.box(acc, tower.CLOTH, (0.0, 0.205, 1.015), (0.05, 0.012, 0.03), color=P(12))  # 帶鉤
+        # 腰帶：與胸甲同比例的橢圓（0.293 × 0.214 m），每個方位都比甲裙頂端與胸甲下緣大 1 cm 以上
+        tower.lathe(acc, tower.CLOTH, [(0.225, 0.99), (0.225, 1.04)], n=36, sx=1.3, sy=0.95, color=P(8))  # 腰帶
+        tower.box(acc, tower.CLOTH, (0.0, 0.218, 1.015), (0.05, 0.012, 0.03), color=P(12))  # 帶鉤：凸出腰帶 1 cm
         for s in (1, -1):  # 披膊：三層向下外擴的甲環，罩住上臂上段
             for k in range(3):
                 z1 = 1.44 - 0.06 * k
@@ -288,7 +308,7 @@ def soldier_material():
     norm = N.new("ShaderNodeMath")
     norm.operation = "DIVIDE"
     L.new(attr.outputs["Fac"], norm.inputs[0])
-    norm.inputs[1].default_value = 10.0
+    norm.inputs[1].default_value = PART_SCALE
 
     def ramp(fac, stops):
         """CONSTANT 色帶；stops = [(位置, rgb)]。元素在設定位置時會重新排序，故每個都以最終位置建立。"""
@@ -304,7 +324,7 @@ def soldier_material():
         return r.outputs["Color"]
 
     def table(values):
-        stops = [((pid - 0.5) / 10 if pid else 0.0, v if isinstance(v, tuple) else (v, v, v))
+        stops = [((pid - 0.5) / PART_SCALE if pid else 0.0, v if isinstance(v, tuple) else (v, v, v))
                  for pid, v in sorted(values.items())]
         return ramp(norm.outputs[0], stops)
 
