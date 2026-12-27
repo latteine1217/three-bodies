@@ -345,9 +345,10 @@ uniform sampler2D uRelief;            // 起伏的高度場（見 reliefTexture�
 uniform float uReliefG;
 
 // 地面用色（線性 RGB）。黃土高原秋冬的平原：乾黃土、一般褐黃土、較濕的暗褐土、灰白的乾泥（鹽鹼）
-const vec3 C_LOESS = vec3(0.33, 0.24, 0.135), C_TAN = vec3(0.22, 0.15, 0.082), C_DARK = vec3(0.13, 0.088, 0.052),
-           C_ASH = vec3(0.27, 0.235, 0.18), C_ROAD = vec3(0.47, 0.41, 0.32),   // 道路沿用原本的淺色：原著「幾十條白線」
-           C_STRAW = vec3(0.22, 0.17, 0.08), C_OLIVE = vec3(0.10, 0.095, 0.04);   // 枯草、仍帶綠的草（草叢自身的陰影，比裸土暗）
+// 飽和度壓低（黃土實景照片的飽和度約 0.25~0.35；色票直接用貼圖平均色時整片偏淡黃、像沙地）
+const vec3 C_LOESS = vec3(0.26, 0.215, 0.165), C_TAN = vec3(0.165, 0.132, 0.098), C_DARK = vec3(0.085, 0.068, 0.052),
+           C_ASH = vec3(0.25, 0.235, 0.21), C_ROAD = vec3(0.42, 0.38, 0.32),   // 道路沿用淺色：原著「幾十條白線」
+           C_STRAW = vec3(0.19, 0.16, 0.10), C_OLIVE = vec3(0.085, 0.085, 0.05);   // 枯草、仍帶綠的草（草叢自身的陰影，比裸土暗）
 
 // 大尺度雜訊：以貼圖取代逐像素的 fbm()。uv 1 = 基本八度的 8 個晶格，故 N(xz · f / 8) 的晶格間距 = 1/f 公尺。
 // N 固定取 mip 0（分支內、沒有像素足跡時用）；Nf 依像素足跡取 mip（高空看時 fBm 最細的八度小於一個像素，取 mip 0
@@ -479,7 +480,9 @@ void groundSurf(vec2 xz, vec2 dx, vec2 dy, out vec3 alb, out vec3 nW, out float 
   vec3 c = mix(C_TAN, C_LOESS, smoothstep(0.36, 0.64, field));
   c = mix(c, C_ASH, 0.55 * smoothstep(0.52, 0.72, big + 0.3 * (field - 0.5)));
   c = mix(c, C_DARK, 0.75 * smoothstep(0.5, 0.85, wet));
-  c *= mix(0.86, 1.1, fine) * mix(0.9, 1.06, mid);
+  // 明暗起伏拉大（空拍照片裡的平原斑駁）：25 m、110 m，加上 ~8 m 的斑點（城樓上看幾百公尺外仍有紋理）
+  float mott = Nf(xz, dx, dy, 0.12, rot2(2.6), 0.77).r;
+  c *= mix(0.78, 1.15, fine) * mix(0.82, 1.12, mid) * mix(0.8, 1.15, mott);
   rough = 0.93;
   // ---- 細節：細砂土為底，鬆土碎石一片一片（~8 m）、窪地是乾裂的泥
   vec3 det = vec3(1.0);
@@ -589,7 +592,7 @@ const TRACE = /* glsl */ `
 uniform vec3 uSunW;                // 指向太陽
 uniform float uPixAng;             // 每像素張角（rad）：距離 t 處的像素足跡 = t·uPixAng
 uniform float uLod;                // 剖析用：< 0 依距離自動；0..1 強制幾何／體積的比例
-uniform vec3 uPal[8];              // 遠景代理用色（戰袍見 uTunics、旗色見 cellLook）：腿、漆甲、腰帶、頸、臉、頭髮、白旗、黑旗
+uniform vec3 uPal[8];              // 遠景代理用色（戰袍見 uTunics、旗色見 cellLook）：腿、漆甲、腰帶、頸（代理不用）、臉、頭髮、白旗、黑旗
 uniform vec4 uFlagLo, uFlagHi;     // 旗面（前移 z, 下緣 y, 上緣 y, 寬）放下／舉起
 uniform vec4 uFlagLoB, uFlagHiB;   // 顯示陣列的大旗
 uniform vec4 uFlagBand;            // 所有旗面代理（任何舉起程度）的範圍：下緣 y 最小值、上緣 y 最大值、前移 z 的最小、最大值
@@ -604,15 +607,15 @@ float lodMix(float t, float rdy) {
   return max(smoothstep(0.1, 0.3, q), smoothstep(2.0, 0.8, uSp * abs(rdy) / fp) * smoothstep(0.02, 0.05, q));
 }
 
-// 身體依高度分段上色（與網格的部位對應）：腿、戰袍、甲裙、腰帶、胸甲、頸；文士是布袍與腰帶
+// 身體依高度分段上色（與網格的部位對應）：腿、戰袍、甲裙、腰帶、胸甲；文士是布袍與腰帶。
+// 圓柱頂（y 1.43~1.45 與頂面）是肩膀：士兵是漆甲、文士是布袍。頸（半徑 ~6 cm）不在代理圓柱內，不用膚色：
+// 舊版頂面用頸的膚色（反照率 0.5），掠射角看遠方時被照亮的頂面佔畫面大半，整片方陣變成粉白
 vec3 torsoAlbedo(ivec2 c, float y, Look L) {
   if (y < 0.5) return uPal[0];
   bool belt = y > 0.99 && y <= 1.04;
-  if (L.kind == 2) return y >= 1.43 ? uPal[3] : belt ? C_CORD : robeColor(c) * (y < 0.8 ? 1.0 : 0.85);
+  if (L.kind == 2) return belt ? C_CORD : robeColor(c) * (y < 0.8 ? 1.0 : 0.85);
   if (y < 0.8) return uTunics[tunicIdx(c, L.type)];
-  if (y < 0.99 || (y > 1.04 && y < 1.43)) return uPal[1];
-  if (belt) return uPal[2];
-  return uPal[3];
+  return belt ? uPal[2] : uPal[1];
 }
 // 第 s 面旗（0 左、1 右）的代理矩形：F =（前移 z, 下緣 y, 上緣 y, 寬），x0 = 左緣的世界 x；沒有這面旗時回傳 false。
 // 大旗的代理置中在格內（網格的大旗跨到東鄰格、與東鄰的大旗相接成一整面；代理不可跨格，DDA 一次只看一格）
@@ -783,7 +786,9 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
     pb = mixPrim(g, v, m);
     if (pb.a > 0.003) {
       float y = clamp(ro.y + rd.y * pb.t, 0.0, 1.44);
-      pb.c = torsoAlbedo(c, y, L); pb.r = (y > 0.8 && L.kind != 2) ? 0.4 : 0.85;
+      // 體積模式的粗糙度趨近 1：一個像素裡是許多朝向各異的圓柱，只用一條等效法線算鏡面反射的話，漆甲（0.4）的高光會
+      // 攤成整片（實測遠方方陣因此亮了近一倍、偏粉白）；法線分散等效於更粗糙的表面（Toksvig）
+      pb.c = torsoAlbedo(c, y, L); pb.r = mix((y > 0.8 && L.kind != 2) ? 0.4 : 0.85, 1.0, m);
     }
   }
   // 頭：球 r 0.115、中心 1.62 m；朝北（背面）與頂部是頭髮
@@ -806,9 +811,17 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
     Prim v = NONE;
     if (m > 0.001) {
       v = volCyl(ro, rd, tLo, tHi, 1.505, 1.735, 0.115);
-      // 從南邊看到臉、從北邊看到後腦；頂面是頭髮
-      float hair = mix(rd.z > 0.0 ? 0.8 : 0.3, 1.0, v.n.y);
-      v.c = mix(uPal[4], uPal[5], hair); v.r = 0.55;
+      // 與幾何模式相同的規則：球面法線 n.y > 0.35（y > 1.66 m）是頭髮，以下面向視線的一側是臉（從南邊看是臉、從北邊看
+      // 是後腦，側看各半）。視線在本格穿過頭部高度帶的那一段有多少在 1.66 m 以上，就有多少比例打到頭頂的頭髮：
+      // 掠射角時視線先擦過前排的頭頂，看到的多是頭髮。舊版固定 30% 頭髮，遠方方陣的臉多了 2.5 倍（實測），整片偏粉白
+      vec2 hs = bandSpan(ro, rd, tLo, tHi, 1.505, 1.735);
+      float hy0 = ro.y + rd.y * (hs.y - 0.5 * hs.x), hy1 = ro.y + rd.y * (hs.y + 0.5 * hs.x);
+      float top = clamp((max(hy0, hy1) - 1.66) / max(abs(hy1 - hy0), 1e-4), 0.0, 1.0);
+      float back = clamp(0.5 + 0.45 * rd.z / max(length(rd.xz), 1e-6), 0.0, 1.0);   // 側面看到後腦的比例
+      // 0.45：格陣是對齊的，順著行列看時後排的臉被正前方的頭擋住，露出的臉比體積模型假設的隨機分布少
+      // （以幀 100、1850 的幾何模式校準：同一區域的平均色差 < 3%）
+      float hair = 1.0 - 0.45 * (1.0 - mix(mix(back, 1.0, top), 1.0, v.n.y));
+      v.c = mix(uPal[4], uPal[5], hair); v.r = 1.0;   // 同身體：體積模式的等效粗糙度
     }
     ph = mixPrim(g, v, m);
   }
