@@ -15,6 +15,7 @@ import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
 import { createSky } from './sky_hc.js';
 import { createHorizon } from './horizon.js';
+import { createGroundDetail } from './ground_detail.js';
 
 const DIR = 'scenes/human_computer/';
 const FPS = 30;
@@ -77,13 +78,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // ---------------------------------------------------------------- 模型
   say('載入模型…');
   const aniso = renderer.capabilities.getMaxAnisotropy();
-  const ph = (id) => ({ diff: tex(id, 'diff', aniso), nor: tex(id, 'nor_gl', aniso), rough: tex(id, 'rough', aniso) });
-  const [dirt, grass, mud] = ['dirt', 'aerial_grass_rock', 'brown_mud_dry'].map(ph);
+  // 地面貼圖只取顏色與法線（粗糙度由 groundSurf 依地面種類決定）
+  const ph = (id) => ({ diff: tex(id, 'diff', aniso), nor: tex(id, 'nor_gl', aniso) });
+  const [dirt, grass, mud, crack] = ['dirt', 'aerial_grass_rock', 'brown_mud_dry', 'dry_ground_01'].map(ph);
   const gltf = new GLTFLoader();
   const [soldierGlb, platformGlb, cavalryGlb, clockGlb] = await Promise.all(
     ['soldier', 'platform', 'cavalry', 'clock'].map((k) => gltf.loadAsync(DIR + k + '.glb')));
-  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir });
-  scene.add(army.ground, army.near, army.far);
+  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir });
+  const groundDetail = createGroundDetail({ army });
+  scene.add(army.ground, army.near, army.far, groundDetail.group);
   const platformMeshes = [];
   const hooked = new Set();
   platformGlb.scene.traverse((o) => {
@@ -334,6 +337,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     updateZone(tNow);
     renderer.getDrawingBufferSize(dbs);
     army.update(camera, tNow, 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / dbs.y);
+    groundDetail.update(camera);
     // 陰影貼圖跟著鏡頭前方 30 m，中心對齊 texel 格線（移動時陰影邊緣不閃）
     camera.getWorldDirection(fwd);
     fwd.y = 0;
@@ -367,7 +371,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels,
+    debug: { scene, renderer, camera, THREE, composer, army, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }

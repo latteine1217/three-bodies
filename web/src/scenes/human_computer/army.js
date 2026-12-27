@@ -330,6 +330,260 @@ vec3 soldierWorld(inout vec3 n, out ivec2 c, out Look L) {
 }
 `;
 
+// ---------------------------------------------------------------- 地面
+// 地面網格（近景窗口與方陣外）、遠景 DDA 的射線打到地面處（方陣內其餘部分）與近處的草叢碎石（ground_detail.js）共用
+// 這一份 GLSL（接在 ARMY 之後）：近景窗口邊緣才不會有接縫，草叢也只長在地面畫成枯草的地方。
+// 顏色由程序化的多尺度色彩決定（空拍看到的土色斑塊、窪地較濕較暗），照片貼圖只提供細節的比值，故看不出貼圖重複；
+// 法線 = 三個尺度的起伏（低角度的太陽照出地形）＋貼圖細節＋車轍、蹄印。
+export const GROUND = /* glsl */ `
+uniform sampler2D uDirtD, uDirtN;     // 細砂土：dirt（2 m、6.2 m 兩種尺度）
+uniform sampler2D uMudD, uMudN;       // 鬆土與碎石：brown_mud_dry（主幹 1.3 m、平原 1.7 m 一張）
+uniform sampler2D uCrackD;            // 窪地的乾裂泥：dry_ground_01（3 m 一張，只取明暗）
+uniform sampler2D uGrassD, uGrassN;   // 平原的枯草：aerial_grass_rock（23 m、61 m 兩種尺度）
+uniform sampler2D uNoise;             // 四個通道各一張可無縫重複的 fBm（見 noiseTexture）
+uniform sampler2D uRelief;            // 起伏的高度場（見 reliefTexture）：rg = 梯度 / uReliefG、b = 高度
+uniform float uReliefG;
+
+// 地面用色（線性 RGB）。黃土高原秋冬的平原：乾黃土、一般褐黃土、較濕的暗褐土、灰白的乾泥（鹽鹼）
+const vec3 C_LOESS = vec3(0.33, 0.24, 0.135), C_TAN = vec3(0.22, 0.15, 0.082), C_DARK = vec3(0.13, 0.088, 0.052),
+           C_ASH = vec3(0.27, 0.235, 0.18), C_ROAD = vec3(0.47, 0.41, 0.32),   // 道路沿用原本的淺色：原著「幾十條白線」
+           C_STRAW = vec3(0.22, 0.17, 0.08), C_OLIVE = vec3(0.10, 0.095, 0.04);   // 枯草、仍帶綠的草（草叢自身的陰影，比裸土暗）
+
+// 大尺度雜訊：以貼圖取代逐像素的 fbm()。uv 1 = 基本八度的 8 個晶格，故 N(xz · f / 8) 的晶格間距 = 1/f 公尺。
+// N 固定取 mip 0（分支內、沒有像素足跡時用）；Nf 依像素足跡取 mip（高空看時 fBm 最細的八度小於一個像素，取 mip 0
+// 會閃成雜點），並可旋轉、平移取樣，打散 256 texel 一張的重複
+vec4 N(vec2 uv) { return textureLod(uNoise, uv, 0.0); }
+vec4 Nf(vec2 p, vec2 dx, vec2 dy, float f, mat2 R, float o) {
+  float s = f / 8.0;
+  return textureGrad(uNoise, R * p * s + o, R * dx * s, R * dy * s);
+}
+// 照片貼圖的細節比值（平均 ≈ 1）：貼圖 ÷ 它 1/16 張的模糊版本（mip 7）。貼圖本身的大塊明暗每張重複一次，遠看成格紋，
+// 故只留 1/16 張以下的細節；像素足跡大於 1/16 張時比值趨近 1（不閃爍）
+vec3 detailR(sampler2D t, vec2 uv, vec2 gx, vec2 gy) {
+  float l = max(7.0, log2(max(length(gx), length(gy)) * 2048.0));
+  return textureGrad(t, uv, gx, gy).rgb / max(textureLod(t, uv, l).rgb, 0.005);
+}
+// 法線貼圖 → 世界坡度 (dh/dx, dh/dz)。b = (x, −z) 經 R 旋轉後取樣（R = 單位矩陣時切線 x = 世界 x、y = 世界 −z），
+// 坡度旋轉回世界方向，低角度太陽下旋轉取樣的兩層受光才一致
+vec2 nSlope(sampler2D t, vec2 uv, vec2 gx, vec2 gy, mat2 R) {
+  vec3 n = textureGrad(t, uv, gx, gy).xyz * 2.0 - 1.0;
+  vec2 s = (-n.xy / max(n.z, 0.3)) * R;
+  return vec2(s.x, -s.y);
+}
+
+// 地表起伏：三個尺度（150 m、27 m、5.3 m 一張）的高度場，各自旋轉、平移取樣。回傳 (dh/dx, dh/dz, h)：坡度給法線，
+// h（約 −0.4..0.4，以大尺度為主）給顏色。依像素足跡取 mip：比像素小的起伏梯度平均後趨近 0，遠處法線不閃爍
+vec3 relief(vec2 p, vec2 dx, vec2 dy) {
+  const vec3 T = vec3(150.0, 27.0, 5.3);   // 一張的邊長（m）
+  const vec3 A = vec3(2.5, 0.8, 0.08);     // 高度振幅（m）：坡度 ∝ A / T
+  const vec3 H = vec3(0.6, 0.3, 0.1);      // 顏色用的權重
+  vec3 r = vec3(0.0);
+  for (int k = 0; k < 3; k++) {
+    mat2 R = rot2(1.9 * float(k) + 0.4);
+    vec4 t = textureGrad(uRelief, R * p / T[k] + 0.29 * float(k), R * dx / T[k], R * dy / T[k]);
+    r.xy += ((t.rg * 2.0 - 1.0) * (uReliefG * A[k] / T[k])) * R;   // uv 的梯度轉回世界方向（Rᵀ g）
+    r.z += (t.b * 2.0 - 1.0) * H[k];
+  }
+  return r;
+}
+
+// 補給道路（原著：「從主板各個邊緣，有幾十條白線在大地上輻射向各個方向，消失在遙遠的天邊」）：從方陣中心出發的
+// 射線（方位角均分 44 份、各自偏移），出了方陣後沿途緩慢蜿蜒，半寬 3~5 m；城樓所在的正南方 ±11° 不設路。
+// 回傳路面覆蓋率（以像素足跡 fw 做盒狀濾波，遠處細路自然變淡）；rut = 車轍（輪距 1.4 m）、rutS = 車轍凹槽的坡度
+float roadMask(vec2 xz, float fw, out float rut, out vec2 rutS) {
+  rut = 0.0; rutS = vec2(0.0);
+  float d = max(abs(xz.x), abs(xz.y)) - uHalf;
+  if (d < -2.0) return 0.0;
+  const float K = 44.0, TAU = 6.2831853;
+  float r = length(xz), th = atan(xz.x, xz.y);   // th = 0：正南（+Z，城樓方向）
+  float u = th / TAU * K, m = 0.0;
+  float sFade = 1.0 - smoothstep(0.04, 0.2, fw);   // 凹槽比像素窄時看不出受光
+  for (int dk = -1; dk <= 1; dk++) {
+    float k = floor(u) + float(dk), kk = mod(k, K);
+    float h1 = hash13(vec3(kk, 3.7, 1.3)), h2 = hash13(vec3(kk, 8.1, 2.9));
+    float thk = (k + 0.5 + (h1 - 0.5) * 0.7) * TAU / K;
+    if (abs(mod(thk + 3.14159265, TAU) - 3.14159265) < 0.19) continue;
+    float off = r * sin(th - thk) + 40.0 * (N(vec2(r * 0.0015 / 8.0, kk * 0.173)).g - 0.5) * smoothstep(0.0, 400.0, d);
+    float hw = 3.0 + 2.0 * h2;
+    m = max(m, clamp((hw + 0.5 * fw - abs(off)) / fw, 0.0, 1.0) * min(1.0, 2.0 * hw / fw));
+    float ro = abs(off) - 0.7;   // 到車轍中線的距離（外側為正）
+    float rc = clamp((0.15 + 0.5 * fw - abs(ro)) / fw, 0.0, 1.0) * min(1.0, 0.3 / fw);
+    if (rc > rut) {
+      rut = rc;
+      // 橫斷面：深 5 cm、寬 ~0.25 m 的高斯凹槽；off 的梯度 ≈ 道路的橫向 (cos θk, −sin θk)
+      rutS = (0.1 * ro / 0.0144 * exp(-ro * ro / 0.0144)) * sign(off) * vec2(cos(thk), -sin(thk)) * sFade;
+    }
+  }
+  return m * smoothstep(-2.0, 2.0, d);
+}
+
+// 蹄印：每 cell 公尺一格、density 比例的格子有一個馬蹄形（橢圓去掉後緣）的凹痕，方向隨機。回傳凹陷程度 0..1；
+// slope = 坑壁的坡度（朝坑外升高）。像素足跡大於 ~10 cm 時淡出（平均成整體較暗，由呼叫端的顏色處理）
+float hoofPrints(vec2 xz, float cell, float density, float fw, out vec2 slope) {
+  slope = vec2(0.0);
+  float fade = 1.0 - smoothstep(0.05, 0.15, fw);
+  if (fade <= 0.0) return 0.0;
+  vec2 hp = xz / cell, hc = floor(hp);
+  vec2 hr = hash22(hc + 31.0);
+  vec2 dw = (hp - hc - (hash22(hc) * 0.6 + 0.2)) * cell, dv = rot2(hr.x * 6.2832) * dw;
+  float e0 = length(dv / vec2(0.06, 0.07)), e1 = length((dv - vec2(0.0, 0.035)) / vec2(0.035, 0.05));
+  float dent = (1.0 - smoothstep(0.8, 1.0, e0)) * smoothstep(0.8, 1.0, e1) * step(hr.y, density) * fade;
+  slope = dent * 0.8 * dw / max(length(dw), 1e-3);
+  return dent;
+}
+
+// ~110 m 的明暗：兩個不同尺度與方向的取樣平均（避免單一取樣 890 m 的重複週期），再拉回對比
+float groundMid(vec2 xz, vec2 dx, vec2 dy) {
+  float m = 0.5 * (Nf(xz, dx, dy, 0.009, rot2(0.7), 0.0).g + Nf(xz, dx, dy, 0.0063, rot2(2.3), 0.31).b);
+  return clamp(0.5 + (m - 0.5) * 1.6, 0.0, 1.0);
+}
+// 方陣邊緣 30~90 m 內被踩實（d = 到方陣邊緣的距離，外側為正）：較暗、較平滑、沒有草
+float edgeBand(float d, float mid) { return 1.0 - smoothstep(30.0, 90.0, d + 40.0 * (mid - 0.5)); }
+// 方陣外的草（0..1）：數百公尺的草地分布＋處處稀疏的草，再以 ~3 m 的叢聚打散（草一叢一叢、中間露土）；
+// e = 邊緣踩實帶、road = 道路。近處的草叢模型（ground_detail.js）依同一函式分布
+float plainGrass(vec2 xz, vec2 dx, vec2 dy, float fine, float e, float road) {
+  float g = smoothstep(0.42, 0.66, Nf(xz, dx, dy, 0.0035, rot2(1.3), 0.57).r + 0.3 * (fine - 0.5));
+  float clump = Nf(xz, dx, dy, 0.33, rot2(0.9), 0.4).g;
+  g = max(0.75 * g, 0.14) * smoothstep(0.4, 0.62, clump + 0.3 * g);
+  return g * (1.0 - e) * (1.0 - road);
+}
+// 近處草叢碎石的分布用：x = 草的覆蓋率、y = 道路、z = 地面種類（0 方陣外、1 有人的格子、2 通道、3 總線主幹）
+vec3 groundZone(vec2 xz) {
+  float d = max(abs(xz.x), abs(xz.y)) - uHalf;
+  if (d <= 0.0) {
+    ivec2 c = cellAt(vec3(xz.x, 0.0, xz.y));
+    return vec3(0.0, 0.0, inTrunk(c) ? 3.0 : occupied(c) ? 1.0 : 2.0);
+  }
+  vec2 g0 = vec2(0.05, 0.0), g1 = vec2(0.0, 0.05);
+  float mid = groundMid(xz, g0, g1), fine = Nf(xz, g0, g1, 0.04, mat2(1.0), 0.0).a;
+  float rut; vec2 rutS;
+  float road = roadMask(xz, 0.05, rut, rutS);
+  return vec3(plainGrass(xz, g0, g1, fine, edgeBand(d, mid), road), road, 0.0);
+}
+
+// 地面的反照率、世界法線與粗糙度。dx、dy = 像素在地面上的足跡（m；地面網格用 dFdx，DDA 用解析值）
+void groundSurf(vec2 xz, vec2 dx, vec2 dy, out vec3 alb, out vec3 nW, out float rough) {
+  float fw = max(max(length(dx), length(dy)), 1e-3);   // 長軸（低角度時沿視線拉長），細路與車轍橫過畫面時才不會斷成虛線
+  bool near = min(length(dx), length(dy)) < 0.6;       // 貼圖細節還看得出來；之外 detailR 趨近 1，省下取樣
+  mat2 I = mat2(1.0);
+  vec2 b = vec2(xz.x, -xz.y), bx = vec2(dx.x, -dx.y), by = vec2(dy.x, -dy.y);   // 貼圖座標（切線 y = 世界 −z）
+  // ---- 大尺度的土色：空拍看到的斑塊（~220 m，扭曲成不規則形）、偏灰的區域（~900 m）、窪地較濕較暗、細部明暗
+  float big = Nf(xz, dx, dy, 0.0011, I, 0.0).r;
+  vec2 wq = Nf(xz, dx, dy, 0.003, I, 0.61).gb - 0.5;
+  float field = Nf(xz + wq * 300.0, dx, dy, 0.0045, rot2(0.5), 0.13).a;
+  float mid = groundMid(xz, dx, dy);
+  float fine = Nf(xz, dx, dy, 0.04, I, 0.0).a;    // ~25 m
+  vec3 rel = relief(xz, dx, dy);
+  vec2 S = rel.xy;                                // 坡度 (dh/dx, dh/dz)，最後轉成法線
+  float wet = clamp(0.45 - 1.2 * rel.z + 0.6 * (mid - 0.5) + 0.3 * (big - 0.5), 0.0, 1.0);
+  vec3 c = mix(C_TAN, C_LOESS, smoothstep(0.36, 0.64, field));
+  c = mix(c, C_ASH, 0.55 * smoothstep(0.52, 0.72, big + 0.3 * (field - 0.5)));
+  c = mix(c, C_DARK, 0.75 * smoothstep(0.5, 0.85, wet));
+  c *= mix(0.86, 1.1, fine) * mix(0.9, 1.06, mid);
+  rough = 0.93;
+  // ---- 細節：細砂土為底，鬆土碎石一片一片（~8 m）、窪地是乾裂的泥
+  vec3 det = vec3(1.0);
+  float crack = smoothstep(0.62, 0.82, wet);
+  if (near) {
+    mat2 R = rot2(1.1);
+    vec2 u2 = R * b / 6.2 + 0.43, h2x = R * bx / 6.2, h2y = R * by / 6.2;
+    float w2 = smoothstep(0.35, 0.65, Nf(xz, dx, dy, 0.06, I, 0.21).r);
+    det = mix(detailR(uDirtD, b * 0.5, bx * 0.5, by * 0.5), detailR(uDirtD, u2, h2x, h2y), w2);
+    S += 0.8 * mix(nSlope(uDirtN, b * 0.5, bx * 0.5, by * 0.5, I), nSlope(uDirtN, u2, h2x, h2y, R), w2);
+    float loose = smoothstep(0.56, 0.7, Nf(xz, dx, dy, 0.12, rot2(2.6), 0.77).b + 0.25 * (fine - 0.5));
+    if (loose > 0.01) {
+      mat2 Rm = rot2(0.35);
+      vec2 um = Rm * b / 1.7 + 0.19, hmx = Rm * bx / 1.7, hmy = Rm * by / 1.7;
+      det = mix(det, detailR(uMudD, um, hmx, hmy), loose);
+      S = mix(S, rel.xy + nSlope(uMudN, um, hmx, hmy, Rm), loose);
+    }
+    if (crack > 0.01) {
+      mat2 Rc = rot2(2.2);
+      float cr = dot(detailR(uCrackD, Rc * b / 3.0 + 0.7, Rc * bx / 3.0, Rc * by / 3.0), vec3(0.3, 0.5, 0.2));
+      det *= mix(1.0, cr, crack);
+    }
+  }
+  c = mix(c, C_ASH * 1.05, 0.45 * crack);   // 乾掉的積水：灰白
+  alb = c * det;
+  float d = max(abs(xz.x), abs(xz.y)) - uHalf;   // 到方陣邊緣的距離（外側為正）
+  if (d > 0.0) {
+    float e = edgeBand(d, mid);
+    float rut; vec2 rutS;
+    float road = roadMask(xz, fw, rut, rutS);
+    float g = plainGrass(xz, dx, dy, fine, e, road);
+    if (g > 0.01) {
+      // 草色：枯黃為主、窪地與部分草地仍帶綠，降低飽和度（秋冬的關中平原）
+      vec3 gc = mix(C_STRAW, C_OLIVE, clamp(0.3 * wet + 0.5 * smoothstep(0.5, 0.75, Nf(xz, dx, dy, 0.02, rot2(1.7), 0.5).g), 0.0, 1.0));
+      gc *= mix(0.85, 1.1, mid);
+      vec2 gS = rel.xy;
+      if (near) {
+        // aerial_grass_rock：23 m、61 m 兩種尺度與方向各取一次、依雜訊混合（消除 15 m 一張的重複），只取細節
+        float wm = smoothstep(0.3, 0.7, Nf(xz, dx, dy, 0.012, I, 0.77).b);
+        mat2 R1 = rot2(0.6), R2 = rot2(2.1);
+        vec2 u1 = R1 * b / 23.0, u2 = R2 * b / 61.0 + 0.37;
+        vec2 g1x = R1 * bx / 23.0, g1y = R1 * by / 23.0, g2x = R2 * bx / 61.0, g2y = R2 * by / 61.0;
+        vec3 gd = mix(detailR(uGrassD, u1, g1x, g1y), detailR(uGrassD, u2, g2x, g2y), wm);
+        gd = min(gd, vec3(1.25));   // 空拍貼圖裡的白色石塊近看是一團團亮斑，壓下來
+        // 空拍貼圖 1 cm 一個 texel，腳邊看會糊：疊上細砂土的細節（det，2 m 一張）
+        gc *= mix(vec3(dot(gd, vec3(0.3, 0.55, 0.15))), gd, 0.5) * mix(vec3(1.0), det, 0.6);
+        gS = mix(S, rel.xy, 0.5) + mix(nSlope(uGrassN, u1, g1x, g1y, R1), nSlope(uGrassN, u2, g2x, g2y, R2), wm);
+      }
+      alb = mix(alb, gc, g); S = mix(S, gS, g); rough = mix(rough, 0.96, g);
+    }
+    alb *= mix(1.0, 0.8, e);   // 邊緣踩實帶：較暗、較平滑
+    S = mix(S, rel.xy + (S - rel.xy) * 0.6, e);
+    rough = mix(rough, 0.85, e);
+    // 道路：淺色壓實土，較平滑；兩道較暗的車轍（凹槽）、中間牲口踩出的蹄印
+    vec2 hS;
+    float hoof = hoofPrints(xz, 0.6, 0.35, fw, hS) * (1.0 - smoothstep(0.3, 0.6, abs(rut)));
+    vec3 rc = C_ROAD * mix(0.9, 1.08, fine) * mix(vec3(1.0), det, 0.6) * (1.0 - 0.3 * rut) * (1.0 - 0.3 * hoof);
+    alb = mix(alb, rc, road);
+    S = mix(S, rel.xy * 0.7 + (S - rel.xy) * 0.3 + rutS + hS, road);
+    rough = mix(rough, 0.82, road);
+  } else {
+    ivec2 cc = cellAt(vec3(xz.x, 0.0, xz.y));
+    if (inTrunk(cc)) {
+      // 總線主幹（每線 12 m）：騎兵沿每線中線兩側 3 m 各跑一列，翻起兩道暗色的鬆土（蹄道），蹄道之間是踩實的淺色土
+      bool ns = inRect(cc, uTrunkA);
+      ivec4 tr = ns ? uTrunkA : uTrunkB;
+      float across = ns ? xz.x - (-uHalf + float(tr.x) * uSp) : (uHalf - float(tr.y) * uSp) - xz.y;
+      float along = ns ? xz.y : xz.x;
+      float lu = mod(across, 10.0 * uSp) - 5.0 * uSp;                       // 到該線中線的橫向距離（m）
+      // 蹄道的位置隨騎兵的抖動左右擺動、深淺沿途斷續（~40 m），邊緣柔和：空拍看是幾道不規則的暗帶，不是畫上去的線
+      vec4 nt = N(vec2(along * 0.025, across * 0.04) / 8.0 + 0.3);
+      float tk = 1.0 - smoothstep(0.3, 2.2, abs(abs(lu) - 3.0 + 1.6 * (nt.r - 0.5)));
+      tk *= mix(0.45, 1.0, smoothstep(0.3, 0.7, nt.b));
+      tk = mix(tk, 0.3, smoothstep(1.5, 6.0, fw));                          // 蹄道比像素窄時取平均
+      float streak = N((ns ? xz : xz.yx) * vec2(2.5, 0.12) / 8.0).g;        // 沿主幹方向翻起的土痕
+      vec3 packed = mix(C_TAN, C_LOESS, 0.55) * mix(0.95, 1.05, streak), churn = C_TAN * 0.8 * mix(0.85, 1.1, streak);
+      vec3 md = vec3(1.0);
+      vec2 mS = rel.xy;
+      if (near) {
+        vec2 um = b / 1.3, gmx = bx / 1.3, gmy = by / 1.3;
+        md = detailR(uMudD, um, gmx, gmy);
+        mS += 1.4 * nSlope(uMudN, um, gmx, gmy, I);
+      }
+      vec2 hS;
+      float dent = hoofPrints(xz, 0.45, 0.6, fw, hS) * tk;
+      alb = mix(packed * mix(vec3(1.0), det, 0.7), churn * md, tk) * mix(0.9, 1.06, mid) * (1.0 - 0.4 * dent);
+      S = mix(rel.xy + (S - rel.xy) * 0.5, mS, tk) + hS * tk;
+      rough = mix(0.86, 0.97, tk);
+    } else if (occupied(cc)) {
+      // 士兵站的格子：被踩實的土，揚起的浮土較淺、表面較平
+      alb *= 1.04;
+      S = rel.xy + (S - rel.xy) * 0.5;
+      rough = 0.88;
+    } else {
+      // 通道：人走出來的路，較淺、較平滑
+      alb *= 1.08;
+      S = rel.xy + (S - rel.xy) * 0.45;
+      rough = 0.85;
+    }
+  }
+  nW = normalize(vec3(-S.x, 1.0, -S.y));
+}
+`;
+
 // ---------------------------------------------------------------- 遠景：格子 DDA
 const TRACE = /* glsl */ `
 uniform vec3 uSunW;                // 指向太陽
@@ -339,19 +593,6 @@ uniform vec3 uPal[8];              // 遠景代理用色（戰袍見 uTunics、�
 uniform vec4 uFlagLo, uFlagHi;     // 旗面（前移 z, 下緣 y, 上緣 y, 寬）放下／舉起
 uniform vec4 uFlagLoB, uFlagHiB;   // 顯示陣列的大旗
 uniform vec4 uFlagBand;            // 所有旗面代理（任何舉起程度）的範圍：下緣 y 最小值、上緣 y 最大值、前移 z 的最小、最大值
-uniform sampler2D uDirtD, uDirtN, uDirtR;      // 地面基底：dirt（2 m 一張）
-uniform sampler2D uGrassD, uGrassN, uGrassR;   // 平原的草地：aerial_grass_rock
-uniform sampler2D uMudD, uMudN, uMudR;         // 總線主幹馬蹄翻起的土：brown_mud_dry（1.3 m）
-uniform sampler2D uNoise;                      // 四個通道各一張可無縫重複的 fBm（見 noiseTexture）
-// 大尺度雜訊：以貼圖取代逐像素的 fbm()（地面每像素原本要算 ~20 次 value noise）。uv 1 = 基本八度的 8 個晶格，
-// 故 N(xz · f / 8) 的晶格間距 = 1/f 公尺，與 fbm(xz · f) 相當；分支內呼叫，故固定取 mip 0
-vec4 N(vec2 uv) { return textureLod(uNoise, uv, 0.0); }
-// 2k 照片貼圖只留 1/16 張以下尺度的細節（除以 mip 7 的模糊版本、乘全圖平均色）：貼圖本身的大塊明暗每張重複一次，
-// 遠看成格紋；大尺度的變化交給 N()。像素足跡大於 1/16 張時比值趨近 1，只剩平均色（不閃爍）
-vec3 detailTex(sampler2D t, vec2 uv, vec2 gx, vec2 gy) {
-  float l = max(7.0, log2(max(length(gx), length(gy)) * 2048.0));
-  return textureLod(t, vec2(0.5), 11.0).rgb * textureGrad(t, uv, gx, gy).rgb / max(textureLod(t, uv, l).rgb, 0.01);
-}
 const float TOP = ${TOP.toFixed(2)};
 // 幾何 → 體積模式的比例（0 = 逐人求交、1 = 均勻介質）。兩個條件取大者：
 //   士兵在畫面上不到 ~3 px 寬（q = 像素足跡 / 格距 > 0.1~0.3）；
@@ -655,119 +896,8 @@ float sunShadow(vec3 p) {
   return 1.0;
 }
 
-// 補給道路（原著：「從主板各個邊緣，有幾十條白線在大地上輻射向各個方向，消失在遙遠的天邊」）：從方陣中心出發的
-// 射線（方位角均分 44 份、各自偏移），出了方陣後沿途緩慢蜿蜒，半寬 3~5 m；城樓所在的正南方 ±11° 不設路。
-// 回傳路面覆蓋率（以像素足跡 fw 做盒狀濾波，遠處細路自然變淡）；rut = 車轍（輪距 1.4 m）
-float roadMask(vec2 xz, float fw, out float rut) {
-  rut = 0.0;
-  float d = max(abs(xz.x), abs(xz.y)) - uHalf;
-  if (d < -2.0) return 0.0;
-  const float K = 44.0, TAU = 6.2831853;
-  float r = length(xz), th = atan(xz.x, xz.y);   // th = 0：正南（+Z，城樓方向）
-  float u = th / TAU * K, m = 0.0;
-  for (int dk = -1; dk <= 1; dk++) {
-    float k = floor(u) + float(dk), kk = mod(k, K);
-    float h1 = hash13(vec3(kk, 3.7, 1.3)), h2 = hash13(vec3(kk, 8.1, 2.9));
-    float thk = (k + 0.5 + (h1 - 0.5) * 0.7) * TAU / K;
-    if (abs(mod(thk + 3.14159265, TAU) - 3.14159265) < 0.19) continue;
-    float off = r * sin(th - thk) + 40.0 * (N(vec2(r * 0.0015 / 8.0, kk * 0.173)).g - 0.5) * smoothstep(0.0, 400.0, d);
-    float hw = 3.0 + 2.0 * h2;
-    m = max(m, clamp((hw + 0.5 * fw - abs(off)) / fw, 0.0, 1.0) * min(1.0, 2.0 * hw / fw));
-    float ro = abs(abs(off) - 0.7);
-    rut = max(rut, clamp((0.15 + 0.5 * fw - ro) / fw, 0.0, 1.0) * min(1.0, 0.3 / fw));
-  }
-  return m * smoothstep(-2.0, 2.0, d);
-}
-
-// 地面（與地面網格共用）：Poly Haven dirt（UV = Blender 世界 XY / 2 m），加上
-//   大尺度（數十到數百公尺）的色調、明暗與粗糙度變化；
-//   方陣外：草地與裸土交錯的平原、方陣邊緣被踩實的暗土、輻射狀的補給道路；
-//   方陣內：通道是踩實的土，總線主幹是馬蹄翻起的土（較暗、較粗糙、散布蹄印）
-void groundSurf(vec2 xz, vec2 dx, vec2 dy, out vec3 alb, out vec3 nW, out float rough) {
-  vec2 uv = vec2(xz.x, -xz.y) * 0.5;
-  vec2 gx = vec2(dx.x, -dx.y) * 0.5, gy = vec2(dy.x, -dy.y) * 0.5;
-  vec3 tn = vec3(0.0, 0.0, 1.0);
-  alb = textureLod(uDirtD, vec2(0.5), 11.0).rgb;
-  rough = textureLod(uDirtR, vec2(0.5), 11.0).g;
-  // 像素在兩個方向都超過 0.6 m（遠處）：貼圖細節已平均掉（detailTex 只剩平均色），省下 10 次取樣
-  if (min(length(dx), length(dy)) < 0.6) {
-    alb = detailTex(uDirtD, uv, gx, gy);
-    tn = textureGrad(uDirtN, uv, gx, gy).xyz * 2.0 - 1.0;
-    rough = textureGrad(uDirtR, uv, gx, gy).g;
-    // 同一張 dirt 以 3.1 倍尺度、旋轉 63° 再取一次，依雜訊混合：打散 2 m 一張的重複（低角度看平原時成格紋）
-    mat2 R = rot2(1.1);
-    vec2 u2 = R * uv / 3.1 + 0.43, h2x = R * gx / 3.1, h2y = R * gy / 3.1;
-    float w2 = smoothstep(0.35, 0.65, N(xz * (0.06 / 8.0) + 0.21).r);
-    alb = mix(alb, detailTex(uDirtD, u2, h2x, h2y), w2);
-    tn = mix(tn, textureGrad(uDirtN, u2, h2x, h2y).xyz * 2.0 - 1.0, w2);
-    rough = mix(rough, textureGrad(uDirtR, u2, h2x, h2y).g, w2);
-  }
-  // 像素足跡（m）：取長軸（低角度時沿視線方向拉長），細路與車轍橫過畫面時才不會斷成虛線
-  float fw = max(max(length(dx), length(dy)), 1e-3);
-  // 黃土與較濕的暗褐土交錯（~900 m）、明暗（~110 m，兩個不同尺度與方向的取樣平均，避免 890 m 的重複週期）、細部（~25 m）
-  float big = N(xz * (0.0011 / 8.0)).r, fine = N(xz * (0.04 / 8.0)).a;
-  float mid = 0.5 * (N(rot2(0.7) * xz * (0.009 / 8.0)).g + N(rot2(2.3) * xz * (0.0063 / 8.0) + 0.31).b);
-  mid = clamp(0.5 + (mid - 0.5) * 1.6, 0.0, 1.0);   // 兩個取樣平均後對比變小，拉回來
-  alb *= mix(vec3(1.1, 1.0, 0.84), vec3(0.84, 0.84, 0.86), big) * mix(0.78, 1.16, mid) * mix(0.9, 1.08, fine);
-  rough = clamp(rough * mix(0.8, 1.12, mid), 0.0, 1.0);
-  float d = max(abs(xz.x), abs(xz.y)) - uHalf;   // 到方陣邊緣的距離（外側為正）
-  if (d > 0.0) {
-    // 方陣邊緣 30~90 m 內被踩實：較暗、較平滑、沒有草
-    float e = 1.0 - smoothstep(30.0, 90.0, d + 40.0 * (mid - 0.5));
-    float rut;
-    float road = roadMask(xz, fw, rut);
-    // 草地：aerial_grass_rock（實景 15 m 一張，放大成 23 m、61 m 兩種尺度旋轉取樣，與裸土的紋理不同向）
-    float g = 0.85 * smoothstep(0.42, 0.66, N(rot2(1.3) * xz * (0.0035 / 8.0) + 0.57).r + 0.3 * (fine - 0.5)) * (1.0 - e) * (1.0 - road);
-    if (g > 0.01) {
-      // 兩種尺度與方向各取一次、依雜訊混合，消除 15 m 一張的重複格紋；降低飽和度（秋冬的關中平原）
-      float wm = smoothstep(0.3, 0.7, N(xz * (0.012 / 8.0) + 0.77).b);
-      mat2 R1 = rot2(0.6), R2 = rot2(2.1);
-      vec2 b = vec2(xz.x, -xz.y), u1 = R1 * b / 23.0, u2 = R2 * b / 61.0 + 0.37;
-      vec2 g1x = R1 * vec2(dx.x, -dx.y) / 23.0, g1y = R1 * vec2(dy.x, -dy.y) / 23.0;
-      vec2 g2x = R2 * vec2(dx.x, -dx.y) / 61.0, g2y = R2 * vec2(dy.x, -dy.y) / 61.0;
-      // 大尺度的草地分布交給雜訊 g，貼圖只取細節
-      vec3 ga = mix(detailTex(uGrassD, u1, g1x, g1y), detailTex(uGrassD, u2, g2x, g2y), wm);
-      ga = mix(vec3(dot(ga, vec3(0.3, 0.55, 0.15))), ga, 0.65) * mix(0.85, 1.1, mid);
-      vec3 gn = mix(textureGrad(uGrassN, u1, g1x, g1y).xyz, textureGrad(uGrassN, u2, g2x, g2y).xyz, wm) * 2.0 - 1.0;
-      float gr = mix(textureGrad(uGrassR, u1, g1x, g1y).g, textureGrad(uGrassR, u2, g2x, g2y).g, wm);
-      alb = mix(alb, ga, g); tn = mix(tn, gn, g); rough = mix(rough, gr, g);
-    }
-    alb *= mix(1.0, 0.72, e);
-    rough = mix(rough, rough * 0.85, e);
-    // 道路：淺色壓實土，較平滑；車轍較暗
-    alb = mix(alb, vec3(0.47, 0.41, 0.32) * mix(0.9, 1.08, fine) * (1.0 - 0.25 * rut), road);
-    tn = mix(tn, vec3(0.0, 0.0, 1.0), road * 0.7);
-    rough = mix(rough, 0.82, road);
-  } else {
-    ivec2 c = cellAt(vec3(xz.x, 0.0, xz.y));
-    if (inTrunk(c)) {
-      vec2 um = vec2(xz.x, -xz.y) / 1.3, gmx = vec2(dx.x, -dx.y) / 1.3, gmy = vec2(dy.x, -dy.y) / 1.3;
-      alb = textureGrad(uMudD, um, gmx, gmy).rgb * 0.82 * mix(0.85, 1.1, mid);
-      tn = textureGrad(uMudN, um, gmx, gmy).xyz * 2.0 - 1.0;
-      tn.xy *= 1.4;
-      rough = min(textureGrad(uMudR, um, gmx, gmy).g * 1.1, 1.0);
-      // 沿主幹方向翻起的土痕（南北主幹沿 z、東西主幹沿 x）
-      float along = N((inRect(c, uTrunkA) ? xz : xz.yx) * vec2(2.5, 0.12) / 8.0).g;
-      alb *= mix(0.82, 1.06, along);
-      // 蹄印：每 0.45 m 一格、六成的格子有一個馬蹄形（橢圓去掉後緣）的凹痕，方向隨機；
-      // 像素足跡大於 ~10 cm 時淡出（平均成整體較暗）
-      vec2 hp = xz / 0.45, hc = floor(hp);
-      vec2 hr = hash22(hc + 31.0);
-      vec2 dw = (hp - hc - (hash22(hc) * 0.6 + 0.2)) * 0.45, dv = rot2(hr.x * 6.2832) * dw;
-      float e0 = length(dv / vec2(0.06, 0.07)), e1 = length((dv - vec2(0.0, 0.035)) / vec2(0.035, 0.05));
-      float dent = (1.0 - smoothstep(0.8, 1.0, e0)) * smoothstep(0.8, 1.0, e1) * step(hr.y, 0.6)
-                 * (1.0 - smoothstep(0.05, 0.15, fw));
-      alb *= 1.0 - 0.4 * dent;
-      tn.xy += dent * 0.8 * vec2(-dw.x, dw.y) / max(length(dw), 1e-3);   // 坑壁的法線朝坑心（切線 y = 世界 −z）
-    } else if (!occupied(c)) {
-      alb *= 1.06;   // 通道：踩實的土，較平滑
-      rough *= 0.85;
-      tn = mix(tn, vec3(0.0, 0.0, 1.0), 0.35);
-    }
-  }
-  nW = normalize(vec3(tn.x, tn.z, -tn.y));
-}
-
+// 視線方向對螢幕 x、y 的導數（farMat 在呼叫 armyTrace 前、分支外以 dFdx 求得），給地面的像素足跡
+vec3 gRdDx = vec3(0.0), gRdDy = vec3(0.0);
 // 沿視線追蹤整個方陣；回傳 false 代表這個像素交給其他物件（地面網格、天空）
 bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out float shadow, out float ao,
                out vec3 hitW) {
@@ -808,10 +938,11 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
   float sG = 1.0;
   if (ground && !groundInWin && T > 0.02) {
     vec3 ga, gn; float gr;
-    // 貼圖梯度用解析的像素足跡（此處在分支內，dFdx 未定義）：沿視線方向拉長 1/|rd.y|
-    vec2 hd = normalize(rd.xz + vec2(1e-6, 0.0));
-    float fp = uPixAng * tGround;
-    groundSurf(gP.xz, hd * fp / max(-rd.y, 0.02), vec2(-hd.y, hd.x) * fp, ga, gn, gr);
+    // 像素在地面上的足跡（此處在分支內，dFdx 未定義）：地面點 P = ro − ro.y · rd / rd.y 對螢幕的導數，由視線方向的
+    // 導數 gRdDx、gRdDy（main 在分支外求得）算出，與地面網格的 dFdx(vWPos) 相同，近景窗口內外的貼圖 mip 才一致
+    vec2 gdx = (-ro.y * (gRdDx * rd.y - rd * gRdDx.y) / (rd.y * rd.y)).xz;
+    vec2 gdy = (-ro.y * (gRdDy * rd.y - rd * gRdDy.y) / (rd.y * rd.y)).xz;
+    groundSurf(gP.xz, gdx, gdy, ga, gn, gr);
     wG = T;
     A += wG * ga; N += wG * gn; R += wG * gr;
     bool gOcc = occupied(cellAt(gP));
@@ -857,40 +988,71 @@ export function fixHaze(shader) {
 }
 
 // ---------------------------------------------------------------- 建構
-// meta：public/scenes/human_computer/meta.json；zone：{ tex, rect: [i0, j0, w, h] }
-// 地面用的大尺度雜訊：256 × 256 RGBA，每個通道一張可無縫重複的 value-noise fBm（晶格週期 8、16、32、64，權重減半），
-// 平均 ~0.5。確定性（固定種子），每次載入相同
-function noiseTexture() {
-  const S = 256, data = new Uint8Array(S * S * 4);
-  let seed = 352143;
-  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+// 可無縫重複的 value-noise fBm：S × S，晶格週期 periods（權重逐個減半），回傳正規化到 ~[0, 1] 的高度（平均 ~0.5）
+function valueFbm(S, periods, rnd) {
   const sm = (t) => t * t * (3 - 2 * t);
-  for (let ch = 0; ch < 4; ch++) {
-    const acc = new Float32Array(S * S);
-    let amp = 1, tot = 0;
-    for (const P of [8, 16, 32, 64]) {
-      const lat = Float32Array.from({ length: P * P }, rnd), cell = S / P;
-      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-        const fx = x / cell, fy = y / cell, x0 = Math.floor(fx), y0 = Math.floor(fy);
-        const u = sm(fx - x0), v = sm(fy - y0), x1 = (x0 + 1) % P, y1 = (y0 + 1) % P;
-        const a = lat[y0 * P + x0] + (lat[y0 * P + x1] - lat[y0 * P + x0]) * u;
-        const b = lat[y1 * P + x0] + (lat[y1 * P + x1] - lat[y1 * P + x0]) * u;
-        acc[y * S + x] += amp * (a + (b - a) * v);
-      }
-      tot += amp; amp *= 0.5;
+  const acc = new Float32Array(S * S);
+  let amp = 1, tot = 0;
+  for (const P of periods) {
+    const lat = Float32Array.from({ length: P * P }, rnd), cell = S / P;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const fx = x / cell, fy = y / cell, x0 = Math.floor(fx), y0 = Math.floor(fy);
+      const u = sm(fx - x0), v = sm(fy - y0), x1 = (x0 + 1) % P, y1 = (y0 + 1) % P;
+      const a = lat[y0 * P + x0] + (lat[y0 * P + x1] - lat[y0 * P + x0]) * u;
+      const b = lat[y1 * P + x0] + (lat[y1 * P + x1] - lat[y1 * P + x0]) * u;
+      acc[y * S + x] += amp * (a + (b - a) * v);
     }
-    for (let k = 0; k < S * S; k++) data[k * 4 + ch] = Math.round(255 * acc[k] / tot);
+    tot += amp; amp *= 0.5;
   }
+  for (let k = 0; k < S * S; k++) acc[k] /= tot;
+  return acc;
+}
+const lcg = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+// 重複取樣的地面貼圖：有 mipmap 與各向異性過濾（GLSL 依像素足跡以 textureGrad 取樣，高空看時才不閃爍）
+function repeatTexture(data, S) {
   const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.magFilter = t.minFilter = THREE.LinearFilter;   // 只取 mip 0（見 GLSL 的 N()）
-  t.generateMipmaps = false;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 8;   // 低角度看地面時足跡沿視線拉長：等向過濾會把雜訊沿畫面水平方向抹糊
   t.needsUpdate = true;
   return t;
 }
+// 地面用的大尺度雜訊：256 × 256 RGBA，每個通道一張 fBm（晶格週期 8、16、32、64）。確定性（固定種子），每次載入相同
+function noiseTexture() {
+  const S = 256, data = new Uint8Array(S * S * 4), rnd = lcg(352143);
+  for (let ch = 0; ch < 4; ch++) {
+    const h = valueFbm(S, [8, 16, 32, 64], rnd);
+    for (let k = 0; k < S * S; k++) data[k * 4 + ch] = Math.round(255 * h[k]);
+  }
+  return repeatTexture(data, S);
+}
+// 地表起伏的高度場：256 × 256 fBm（晶格週期 4、8、16、32：一張有四個大起伏）。rg = 梯度 (dH/du, dH/dv)（每單位 uv，
+// 除以最大值 G 後編碼到 0..1；GLSL 乘回 uReliefG），b = 高度 H。梯度預先算好，每個尺度一次取樣即得法線
+function reliefTexture() {
+  const S = 256, data = new Uint8Array(S * S * 4);
+  const h = valueFbm(S, [4, 8, 16, 32], lcg(90127));
+  const g = new Float32Array(S * S * 2);
+  let G = 0;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const k = y * S + x;
+    g[2 * k] = (h[y * S + (x + 1) % S] - h[y * S + (x + S - 1) % S]) * S / 2;
+    g[2 * k + 1] = (h[((y + 1) % S) * S + x] - h[((y + S - 1) % S) * S + x]) * S / 2;
+    G = Math.max(G, Math.abs(g[2 * k]), Math.abs(g[2 * k + 1]));
+  }
+  for (let k = 0; k < S * S; k++) {
+    data[k * 4] = Math.round(255 * (0.5 + 0.5 * g[2 * k] / G));
+    data[k * 4 + 1] = Math.round(255 * (0.5 + 0.5 * g[2 * k + 1] / G));
+    data[k * 4 + 2] = Math.round(255 * h[k]);
+    data[k * 4 + 3] = 255;
+  }
+  return { tex: repeatTexture(data, S), G };
+}
 
-// dirt、grass、mud：地面貼圖 { diff, nor, rough }
-export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir }) {
+// meta：public/scenes/human_computer/meta.json；zone：{ tex, rect: [i0, j0, w, h] }
+// dirt、grass、mud、crack：地面貼圖 { diff, nor }
+export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir }) {
   if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
   const pal = (k) => new THREE.Color(...meta.palette[k].color);
   const ARMY = ARMY_SRC.replace('__N_SIDE__', String(meta.n_side)).replace('__AISLE__', String(meta.aisle));
@@ -902,6 +1064,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
   modTex.needsUpdate = true;
   const rect = ([i0, j0, i1, j1]) => new THREE.Vector4(i0, j0, i1 - i0, j1 - j0);
   if (BUS.trunks.length !== 2) throw new Error('army.js 只接受兩條總線主幹（uTrunkA、uTrunkB）');
+  const relief = reliefTexture();
   const U = {
     uSp: { value: meta.spacing }, uHalf: { value: meta.half },
     uTime: { value: 0 }, uStart: { value: 1e9 }, uStop: { value: 1e9 },
@@ -923,10 +1086,11 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
     uModMap: { value: modTex }, uTrunkA: { value: rect(BUS.trunks[0].rect) }, uTrunkB: { value: rect(BUS.trunks[1].rect) },
     uAlarm: { value: 1e9 },
     uSunW: { value: sunDir.clone() }, uPixAng: { value: 0.001 }, uLod: { value: -1 },
-    uDirtD: { value: dirt.diff }, uDirtN: { value: dirt.nor }, uDirtR: { value: dirt.rough },
-    uGrassD: { value: grass.diff }, uGrassN: { value: grass.nor }, uGrassR: { value: grass.rough },
-    uMudD: { value: mud.diff }, uMudN: { value: mud.nor }, uMudR: { value: mud.rough },
+    uDirtD: { value: dirt.diff }, uDirtN: { value: dirt.nor },
+    uGrassD: { value: grass.diff }, uGrassN: { value: grass.nor },
+    uMudD: { value: mud.diff }, uMudN: { value: mud.nor }, uCrackD: { value: crack.diff },
     uNoise: { value: noiseTexture() },
+    uRelief: { value: relief.tex }, uReliefG: { value: relief.G },
   };
   // 旗面代理：由與 vertex shader 相同的舉旗變換算出（放下：貼著身體；舉起：手前上方）。
   // 前移量上限 0.5 m、寬 0.55 m（大旗 1.1 m、置中），讓代理旗留在自己的格子內（DDA 一次只看一格）
@@ -1007,10 +1171,12 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
   const farMat = hook(new THREE.MeshStandardMaterial({ side: THREE.BackSide }), null, (shader) => {
     Object.assign(shader.uniforms, U);
     shader.fragmentShader = shader.fragmentShader
-      .replace('//__MAT_DECL__', 'uniform mat4 projectionMatrix;\n' + ARMY + TRACE)   // three 只在 vertex shader 預先宣告
+      .replace('//__MAT_DECL__', 'uniform mat4 projectionMatrix;\n' + ARMY + GROUND + TRACE)   // three 只在 vertex shader 預先宣告
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         vec3 ddaAlb, ddaNW, ddaWPos; float ddaRough, ddaShadow, ddaAO;
-        if (!armyTrace(cameraPosition, normalize(vWPos - cameraPosition), ddaAlb, ddaNW, ddaRough, ddaShadow, ddaAO, ddaWPos))
+        vec3 ddaRd = normalize(vWPos - cameraPosition);
+        gRdDx = dFdx(ddaRd); gRdDy = dFdy(ddaRd);   // 同一條視線上任一點的方向都相同，跨過盒子的面也連續
+        if (!armyTrace(cameraPosition, ddaRd, ddaAlb, ddaNW, ddaRough, ddaShadow, ddaAO, ddaWPos))
           discard;
         vec3 ddaView = -(viewMatrix * vec4(ddaWPos, 1.0)).xyz;
         { vec4 clip = projectionMatrix * viewMatrix * vec4(ddaWPos, 1.0); gl_FragDepth = clip.z / clip.w * 0.5 + 0.5; }
@@ -1036,7 +1202,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
   const groundMat = hook(new THREE.MeshStandardMaterial(), null, (shader) => {
     Object.assign(shader.uniforms, U);
     shader.fragmentShader = shader.fragmentShader
-      .replace('//__MAT_DECL__', ARMY + TRACE)
+      .replace('//__MAT_DECL__', ARMY + GROUND)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         if (abs(vWPos.x) < uHalf && abs(vWPos.z) < uHalf && !(uWin.w > 0 && inRect(cellAt(vWPos), ivec4(uWin.xy, uWin.zz))))
           discard;`)
@@ -1114,7 +1280,8 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
     });
   }
 
-  return { near, far, ground, U, update, alarm, probe };
+  // groundGlsl：近處草叢碎石（ground_detail.js）的 vertex shader 用
+  return { near, far, ground, U, update, alarm, probe, groundGlsl: ARMY + GROUND };
 }
 
 // ---------------------------------------------------------------- JS 端的格子查詢（碰撞、點選士兵）
