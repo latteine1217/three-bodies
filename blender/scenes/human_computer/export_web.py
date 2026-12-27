@@ -4,7 +4,8 @@
   blender --background renders/human_computer.blend --python blender/scenes/human_computer/export_web.py
 輸出：
   soldier.glb   SoldierBody_L0/L1、SoldierArmW_L0/L1、SoldierArmB_L0/L1（靜止姿勢、無材質；頂點屬性 _part、_seg）
-  platform.glb  觀陣台（Principled + 照片貼圖，由 glTF 匯出器原樣輸出材質）
+  platform.glb  觀陣台城樓與台上人物（tower.py；每種材質一個網格。照片貼圖＋Multiply 加色匯出成 baseColorFactor，
+                人物與青銅以頂點顏色 COLOR_0 上色，皆由 glTF 匯出器原樣輸出）
   meta.json     方陣尺寸、配色表、舉旗動作參數、太陽方向、鏡頭預設位置（three.js 座標）
 """
 
