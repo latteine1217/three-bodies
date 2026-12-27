@@ -96,13 +96,23 @@ export const isTrunk = (i, j) => BUS.trunks.some(({ rect: [i0, j0, i1, j1] }) =>
 // 時鐘：主幹交叉口（36 × 36 m）中央的鼓樓，鼓聲為全陣的時脈
 export const CLOCK = { i: 2705, j: 2705, zh: '時鐘（鼓樓）', en: 'Clock' };
 
-// 標籤錨點：每個部件取最大的一塊分區的中心（格座標，浮點）
+// 標籤錨點：每個部件取離「所有所屬部件中心的平均」最近、且屬於該部件的部件中心（格座標，浮點）。
+// 不能取分區矩形的中心：內存、快取是環狀分區，矩形中心落在 CPU 上。
+// 跨越中線的大分區（內存、快取、顯示、控制器類、硬碟）另指定偏離中線的部件（LABEL_AT，部件座標），
+// 否則它們的標籤都排在中線上，從城樓或高空看會疊成一欄
+const LABEL_AT = { ram: [4, 12], cache: [11, 11], display: [3, 0], dispctl: [5, 2], diskctl: [12, 15], disk: [5, 16] };
 export function labelAnchors() {
-  const best = new Map();
-  for (const [key, x0, y0, x1, y1] of REGIONS) {
-    const area = (x1 - x0 + 1) * (y1 - y0 + 1);
-    if (!best.has(key) || best.get(key).area < area)
-      best.set(key, { area, i: ((x0 + x1 + 1) / 2) * PERIOD, j: ((y0 + y1 + 1) / 2) * PERIOD });
+  const cells = new Map();
+  for (let my = 0; my < GRID; my++) for (let mx = 0; mx < GRID; mx++) {
+    const id = MODULE_MAP[my * GRID + mx];
+    if (!cells.has(id)) cells.set(id, []);
+    cells.get(id).push([mx + 0.5, my + 0.5]);
   }
-  return [...best].map(([key, { i, j }]) => ({ ...COMPONENTS[ID[key]], i, j }));
+  return [...cells].map(([id, list]) => {
+    const cx = list.reduce((a, c) => a + c[0], 0) / list.length, cy = list.reduce((a, c) => a + c[1], 0) / list.length;
+    const at = LABEL_AT[COMPONENTS[id].key];
+    const [x, y] = at ? [at[0] + 0.5, at[1] + 0.5]
+      : list.reduce((b, c) => (Math.hypot(c[0] - cx, c[1] - cy) < Math.hypot(b[0] - cx, b[1] - cy) ? c : b));
+    return { ...COMPONENTS[id], i: x * PERIOD, j: y * PERIOD };
+  });
 }
