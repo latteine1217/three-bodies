@@ -200,7 +200,10 @@
   - 再審查 rv-review-hc-r3-fix（agy）：前次 11 項全部 fixed；新 2 項已修（w-hc-fix-post）：post.js 停用 bloom 時仍疊加
     凍結的 tBloom（加 uBloom）；陰影貼圖光空間 x 軸幾乎沿著看方陣的視線，長影在 ~70 m 一刀切 → 改 8192×4096、±80×±40 m
     （texel 仍 1.95 cm），方陣內最外 6.25% 淡出到 DDA 的解析地面陰影。合併後 bench 10.5~30.0 ms。
-  - 進行中：依鏡頭高度前推陰影中心（高空鏡頭的城樓、鼓樓缺影），之後錄 v5、刪 v4。
+  - fitShadow（366183c）：陰影中心移到「剛好蓋住視錐內 500 m 內的城樓、鼓樓、近景窗口」離預設中心最近處（取樣用每 2 m
+    體素的光空間極值頂點）。依高度的公式不可行：開場外觀鏡頭與城樓近景都在 30 m 高。全片缺影像素 32564 → 2565，近景 0 px 變化。
+  - test_hc_interact「沿格線走道前進 3 s」依幀率，GPU 忙或 vite 剛 HMR 重載時會失敗；重跑即過。
+  - 進行中：錄 v5（renders/web_hc_frames_v5）；審查 rv-review-hc-r3-post（agy）等使用者登入 t111。v5 確認後刪 v4 mp4 與 v5 PNG。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v4 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
