@@ -1,0 +1,22 @@
+{
+ "file": "sky_photo.jpg",
+ "decode": "L = t / (1 - t) * scale；t = 貼圖的線性值（sRGB 解碼後）",
+ "scale": 0.27524438584078603,
+ "sun_elev_photo": 43.01,
+ "sun_elev_scene": 21.999,
+ "e_sky": [
+  0.58761,
+  0.64071,
+  0.65076
+ ],
+ "ground": [
+  0.11952,
+  0.11397,
+  0.10425
+ ],
+ "source": "https://polyhaven.com/a/sunflowers_puresky",
+ "source_file": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/8k/sunflowers_puresky_8k.hdr",
+ "source_md5": "de2d355070dddeeaba71517433e1642c",
+ "license": "CC0 1.0",
+ "authors": "Sergej Majboroda (original), Jarod Guest (sky edits)"
+}
