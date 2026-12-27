@@ -162,6 +162,14 @@
   - 部件巡覽鏡頭在 1300 m 高時空氣透視讓部件幾乎分不出來，改為 650 m。
   - 自由視角走階梯：`Player.blocked` 的擋路射線在腳上 0.5 m，兩階合計須 < 0.5 m 才走得上去（城樓踏步 0.245 m）。
   - 尚未接上：鏡頭腳本沒有呼叫 `army.alarm`（目前只有開始時間、沒有結束）。
+  - 效能（w-hc-perf，148093f）：部件外觀讓遠景 DDA 變慢（幀 600／3300 達 35／36 ms）。剖析：寫 gl_FragDepth 使 early-z 失效（幀 600
+    約 7 ms 花在被城樓地板遮住的像素）、Prim 陣列插入排序 3~4 ms、陰影 DDA 4~7 ms、待命時視線在頭頂上方空走二三十格。
+    修法：格網參數改編譯期常數、碰不到身體／頭／旗面的格子整格跳過、旗面碰得到才算圖樣、四個 Prim 以名次選取合成、陰影依射線高度剔除。
+    參考幀 PSNR 67 dB~inf。GPU 空閒時八幀（120 330 600 1100 1850 2400 2850 3300）11.0~27.8 ms。
+  - 第二輪 review（agy，`~/.local/state/agent-team/runs/review-hc-round2-agy/`；codex 額度用完改用 agy）六項：extras.py 呼叫已刪除的
+    build.battered（合併後鼓樓無法重建）、騎兵停啟後瞬移 13 m 與步態相位凍結（Float32 存 1e9 s 里程）、鼓樓未接碰撞且台階 0.30 m
+    爬不上、小旗相位 t·(7+8g) 加速時頻閃、勾選框搶走 C 鍵焦點、顯示陣列 T = 24 s 單幀突變。均已修並各有回歸測試（舊碼 5 FAILED）。
+    小旗頻閃以推算驗證（全速每幀 1.07 rad < π），沒有自動測試。
 
 ## 已知陷阱
 - Sky 節點 sun_rotation：0 → +Y，90° → +X（EXR 實測；sun_direction 屬性不隨之更新，不可用來推算）。
@@ -169,9 +177,10 @@
 - Geometry Nodes 產生的幾何不沿用物件材質，須在節點內 Set Material（否則軌跡為黑色並遮住太陽）。
 
 ## 下一步
-- 人列計算機第二輪：三個 worker 已合併（df1147d），電影鏡頭重編為 115 s（e21e80f），worktree 已清理。進行中：
-  w-hc-perf（遠景 DDA 降回 < 31 ms：GPU 空閒時幀 600 為 34.5~36.0 ms、幀 3300 為 36.1 ms，其餘 12~29 ms）與
-  rv-review-hc-round2（codex 審查 deb4c81^..e21e80f）。之後：修正 review 問題 → 重錄 `renders/web_human_computer.mp4`。
+- 人列計算機第二輪：已完成並合併（worker 三個＋效能一個），review 六項已修（c7aa628）。正在錄 `renders/web_hc_frames_v2/` →
+  `renders/web_human_computer_v2.mp4`（1080p30，115 s；舊版 v1 檔保留）。修正的再審查 rv-review-hc-round2-fix（agy）待使用者登入後送出任務。
+  可再提升：人物仍為風格化低多邊形；鏡頭腳本未用 `army.alarm`；遠景盒寫 gl_FragDepth 使 early-z 失效（城樓地板後的像素仍跑 DDA，
+  要救回需 composer 開 stencil，改 engine/post.js）。
 - 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
   幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
   v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
