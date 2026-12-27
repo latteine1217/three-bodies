@@ -190,6 +190,111 @@ const s3 = await walk(['KeyA'], 2000);
 const minNear = Math.min(...[...s1, ...s2, ...s3].map((s) => s.near));
 check(minNear > 0.3, `行走全程與最近士兵中心的距離 ≥ ${minNear.toFixed(2)} m（碰撞半徑 0.38 m）`);
 
+console.log('=== 部件分區與總線（hc-zones）===');
+// 分區配置的唯一來源是 components.js；這裡直接載入它比對 army.js 的結果。旗色以 army.probe（在 GPU 上跑與算圖相同的
+// cellLook 與 occupied）取樣，不另寫一份 JS 版本
+const zones = await page.evaluate(async () => {
+  const d = window.trisolaris.debug, T = d.THREE;
+  const C = await import('/src/scenes/human_computer/components.js');
+  const out = {};
+  // 總線主幹：沿每條主幹取三處、橫跨整個寬度的格子，以及主幹兩側緊鄰的部件格
+  const trunk = [], beside = [];
+  for (const { rect: [i0, j0, i1, j1], axis } of C.BUS.trunks) {
+    for (const f of [0.2, 0.35, 0.8]) {   // 避開兩條主幹的交叉口
+      if (axis === 'j') {
+        const j = Math.floor(j0 + (j1 - j0) * f);
+        for (let i = i0; i < i1; i++) trunk.push([i, j]);
+        beside.push([i0 - 1, j], [i1, j]);
+      } else {
+        const i = Math.floor(i0 + (i1 - i0) * f);
+        for (let j = j0; j < j1; j++) trunk.push([i, j]);
+        beside.push([i, j0 - 1], [i, j1]);
+      }
+    }
+  }
+  out.trunkN = trunk.length; out.besideN = beside.length;
+  out.jsTrunk = trunk.filter(([i, j]) => d.grid.occupied(i, j)).length;
+  out.jsBeside = beside.filter(([i, j]) => d.grid.occupied(i, j)).length;
+  if (!d.army.probe) { out.err = 'army.probe 不存在'; return out; }
+  const pr = d.army.probe(d.renderer, [...trunk, ...beside]);
+  out.glTrunk = pr.slice(0, trunk.length).filter((x) => x.occ).length;
+  out.glBeside = pr.slice(trunk.length).filter((x) => x.occ).length;
+
+  // 部件貼圖：以 texelFetch 讀回 GPU 上的內容，與 components.js 的 MODULE_MAP 逐格比對
+  const tex = d.army.U.uModMap?.value;
+  if (tex) {
+    const mat = new T.ShaderMaterial({ uniforms: { m: { value: tex } },
+      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: 'uniform sampler2D m; void main() { gl_FragColor = vec4(texelFetch(m, ivec2(gl_FragCoord.xy), 0).r, 0.0, 0.0, 1.0); }' });
+    const quad = new T.Mesh(new T.PlaneGeometry(2, 2), mat);
+    quad.frustumCulled = false;
+    const rt = new T.WebGLRenderTarget(C.GRID, C.GRID);
+    d.renderer.setRenderTarget(rt);
+    d.renderer.render(quad, new T.OrthographicCamera());
+    const px = new Uint8Array(C.GRID * C.GRID * 4);
+    d.renderer.readRenderTargetPixels(rt, 0, 0, C.GRID, C.GRID, px);
+    d.renderer.setRenderTarget(null);
+    out.modMismatch = [...C.MODULE_MAP].filter((v, k) => px[k * 4] !== v).length;
+  }
+
+  // 各部件的士兵：在該部件第一塊分區內以固定步距取有人的格子
+  const cellsOf = (key, n) => {
+    const [, x0, y0, x1, y1] = C.REGIONS.find((r) => r[0] === key);
+    const cells = [];
+    for (let k = 0; cells.length < n && k < 20 * n; k++) {
+      const i = x0 * 300 + 20 + ((k * 7919) % ((x1 - x0 + 1) * 300 - 40)), j = y0 * 300 + 20 + ((k * 104729) % ((y1 - y0 + 1) * 300 - 40));
+      if (d.grid.occupied(i, j) && C.componentAt(i, j) === C.ID[key]) cells.push([i, j]);
+    }
+    return cells;
+  };
+  const look = (key, n, at) => d.army.probe(d.renderer, cellsOf(key, n), at);
+  const RUN = { time: 100, start: 40 };   // 啟動後 60 s（啟動波 ~12 s 內走遍全陣）
+  const raised = (x) => Math.max(...x.fl) > 0.95;
+  const flagColor = (x) => (x.fl[0] > x.fl[1] ? x.c0 : x.c1).map((v) => v.toFixed(2)).join(',');
+  const ram = look('ram', 200, RUN);
+  out.ramColors = new Set(ram.filter(raised).map(flagColor)).size;
+  out.ramRaised = ram.filter(raised).length;
+  out.ramStandby = Math.max(...look('ram', 50, { time: 100, start: 1e9 }).map((x) => Math.max(...x.fl)));
+  const disk = look('disk', 50, RUN);
+  out.diskScribes = disk.filter((x) => x.kind === 2 && Math.max(...x.fl) === 0 && x.act > 0).length;
+  out.diskN = disk.length;
+  out.spareMax = Math.max(...look('spare', 50, RUN).map((x) => Math.max(...x.fl)));
+  // 顯示陣列：啟動後 17 s，進度條走到一半（西半部舉綠旗、東半部放下）
+  const disp = look('display', 200, { time: 57, start: 40 });
+  const xf = (k) => cellsOf('display', 200)[k][0] / 5400;
+  const green = (c) => c[1] > 2 * c[0] && c[1] > 2 * c[2];
+  out.dispWest = disp.filter((x, k) => xf(k) < 0.4);
+  out.dispWestOk = out.dispWest.filter((x) => x.kind === 1 && x.fl[0] > 0.95 && green(x.c0)).length;
+  out.dispEast = disp.filter((x, k) => xf(k) > 0.6);
+  out.dispEastOk = out.dispEast.filter((x) => x.fl[0] < 0.05).length;
+  out.dispWest = out.dispWest.length; out.dispEast = out.dispEast.length;
+  // 警報：0.3 s 後全體舉紅旗
+  const alarm = look('display', 100, { ...RUN, alarm: RUN.time - 0.3 });
+  out.alarmOk = alarm.filter((x) => x.fl[0] > 0.9 && x.c0[0] > 4 * x.c0[1] && x.c0[0] > 4 * x.c0[2]).length;
+  out.alarmN = alarm.length;
+  // 差分插件：舉起的 0 旗是黃色；唯讀記憶體：啟動後圖樣固定
+  const diff = look('plugin_diff', 100, RUN).filter((x) => x.fl[0] > 0.95);
+  out.diffYellow = diff.filter((x) => x.c0[0] > 4 * x.c0[2] && x.c0[1] > 4 * x.c0[2]).length;
+  out.diffN = diff.length;
+  const rom0 = look('rom', 100, RUN), rom1 = look('rom', 100, { time: 130, start: 40 });
+  out.romSame = rom0.filter((x, k) => x.fl.join() === rom1[k].fl.join() && raised(x)).length;
+  return out;
+});
+check(zones.jsTrunk === 0 && zones.glTrunk === 0,
+  `總線主幹 ${zones.trunkN} 格沒有步兵（JS grid.occupied 有人 ${zones.jsTrunk}、GLSL occupied 有人 ${zones.glTrunk ?? zones.err}）`);
+check(zones.jsBeside === zones.besideN && zones.glBeside === zones.besideN,
+  `主幹兩側 ${zones.besideN} 個部件格有人（JS ${zones.jsBeside}、GLSL ${zones.glBeside ?? zones.err}）`);
+check(zones.modMismatch === 0, `部件貼圖讀回與 components.js 的 MODULE_MAP 一致（不符 ${zones.modMismatch ?? '貼圖不存在'} / 324 格）`);
+check(zones.ramColors >= 5 && zones.ramRaised > 150, `內存舉旗 ${zones.ramRaised}/200 人、${zones.ramColors} 種旗色（至少 5 種）`);
+check(zones.ramStandby === 0, `全陣啟動前內存的旗子全部放下（最大舉起程度 ${zones.ramStandby}）`);
+check(zones.diskN === 50 && zones.diskScribes === 50, `硬碟 ${zones.diskScribes}/${zones.diskN} 人是不持旗、在寫字的文士`);
+check(zones.spareMax === 0, `備用擴展槽啟動後仍待命（最大舉起程度 ${zones.spareMax}）`);
+check(zones.dispWest > 20 && zones.dispWestOk === zones.dispWest && zones.dispEast > 20 && zones.dispEastOk === zones.dispEast,
+  `顯示陣列啟動後 17 s：西側 ${zones.dispWestOk}/${zones.dispWest} 舉綠色大旗、東側 ${zones.dispEastOk}/${zones.dispEast} 放下`);
+check(zones.alarmN === 100 && zones.alarmOk === 100, `警報時顯示陣列 ${zones.alarmOk}/${zones.alarmN} 舉紅旗`);
+check(zones.diffN > 20 && zones.diffYellow === zones.diffN, `差分插件舉起的 0 旗 ${zones.diffYellow}/${zones.diffN} 為黃色`);
+check(zones.romSame > 90, `唯讀記憶體在啟動後 60 s 與 90 s 的圖樣相同（${zones.romSame}/100）`);
+
 console.log('=== 主控台 ===');
 check(errors.length === 0, `沒有錯誤訊息${errors.length ? '：\n  ' + [...new Set(errors)].slice(0, 8).join('\n  ') : ''}`);
 await b.close();

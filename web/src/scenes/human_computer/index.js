@@ -72,10 +72,11 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   // ---------------------------------------------------------------- 模型
   say('載入模型…');
   const aniso = renderer.capabilities.getMaxAnisotropy();
-  const dirt = { diff: tex('dirt', 'diff', aniso), nor: tex('dirt', 'nor_gl', aniso), rough: tex('dirt', 'rough', aniso) };
+  const ph = (id) => ({ diff: tex(id, 'diff', aniso), nor: tex(id, 'nor_gl', aniso), rough: tex(id, 'rough', aniso) });
+  const [dirt, grass, mud] = ['dirt', 'aerial_grass_rock', 'brown_mud_dry'].map(ph);
   const gltf = new GLTFLoader();
   const [soldierGlb, platformGlb] = await Promise.all([gltf.loadAsync(DIR + 'soldier.glb'), gltf.loadAsync(DIR + 'platform.glb')]);
-  const army = createArmy({ meta, soldierGlb, zone, dirt, sunDir });
+  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir });
   scene.add(army.ground, army.near, army.far);
   const platformMeshes = [];
   const hooked = new Set();
