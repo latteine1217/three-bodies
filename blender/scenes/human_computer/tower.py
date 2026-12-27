@@ -14,6 +14,7 @@ import math
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 
 from common.nodes import NodeKit
@@ -122,12 +123,15 @@ def make_materials():
                               normal_strength=0.3),
         "Roof": tex_material("RoofTiles", "grey_roof_tiles_02", 3.0, tint=(0.62, 0.64, 0.66)),
         "Bronze": vcol_material("Bronze", 0.42, metallic=0.85),
-        "Figures": vcol_material("Figures", 0.78),
+        "Figures": vcol_material("Figures", 0.82),  # 人物的布料（麻、絲）
+        "FigSkin": vcol_material("FigSkin", 0.5),  # 皮膚、頭髮、眼睛
+        "FigLacquer": vcol_material("FigLacquer", 0.45),  # 漆甲、漆鞘：半光澤（0.3 在較亮的天空下反出整片白光）
+        "FigSilk": vcol_material("FigSilk", 0.42),  # 冕服的絲：玄衣在逆光下靠光澤顯出衣褶
         "Banner": vcol_material("Banner", 0.9),
     }
 
 
-VCOL = {"Bronze", "Figures", "Banner"}
+VCOL = {"Bronze", "Figures", "FigSkin", "FigLacquer", "FigSilk", "Banner"}
 
 
 # ---------------------------------------------------------------- 依材質累積的網格
@@ -166,9 +170,11 @@ class Acc:
         bm, uvl, col = self._bm(mat)
         vs = [bm.verts.new(self.M @ Vector(p)) for p in pts]
         if col is not None:
-            c = (*color, 1.0)
-            for v in vs:
-                v[col] = c
+            # color 可為函數 f(局部座標) → rgb：同一形體內依位置上色（綁腿的斜紋、衣緣、唇色）；
+            # 或與 pts 等長的 list（逐頂點，形體由程式逐點生成時用：袂的下緣、垂簷的金邊）
+            for k, (v, p) in enumerate(zip(vs, pts)):
+                c = color(p) if callable(color) else color[k] if isinstance(color, list) else color
+                v[col] = (*c, 1.0)
         for f in faces:
             face = bm.faces.new([vs[i] for i in f])
             face.smooth = smooth
@@ -262,13 +268,16 @@ def cyl(acc, mat, p0, p1, r0, r1, n=8, caps=True, sx=1.0, **kw):
 def lathe(acc, mat, profile, n=16, c=(0, 0), sx=1.0, sy=1.0, cap_top=True, cap_bottom=True, warp=None, fold=None,
           **kw):
     """繞 Z 軸旋轉的形體：profile = [(r, z)]（由下往上）。warp(x, y, z) → (x, y, z) 可再變形（衣擺拖地）；
-    fold = (k, amp, z_top)：z_top 以下加 k 道縱褶，越往下越深（衣擺的垂墜）。"""
+    fold = (k, amp, z_top)：z_top 以下加 k 道縱褶，越往下越深（衣擺的垂墜）；或函數 fold(a, z) → 半徑倍率
+    （a = 方位角，sin a < 0 為背後；見 robe_fold）。"""
     pts = []
     for r, z in profile:
         for i in range(n):
             a = 2 * math.pi * i / n
             rr = r
-            if fold and z < fold[2]:
+            if callable(fold):
+                rr *= fold(a, z)
+            elif fold and z < fold[2]:
                 rr *= 1 + fold[1] * (fold[2] - z) / fold[2] * math.sin(fold[0] * a)
             p = (c[0] + math.cos(a) * rr * sx, c[1] + math.sin(a) * rr * sy, z)
             pts.append(warp(*p) if warp else p)
@@ -713,13 +722,296 @@ def gnomon(acc, x, y, z, length=6.0):
     bronze_add(acc, box, (x, y - 0.15, z + 0.25), (0.5, 0.5, 0.5))
 
 
-# ---------------------------------------------------------------- 人物（風格化，比例約 1.75 m）
-# 人物的局部座標：腳底在原點、面向 +Y、右手在 +X。頂點顏色是線性值（glTF COLOR_0 與 three.js 都當線性讀）
-DARK = (0.008, 0.006, 0.006)  # 眼睛
-LIP = (0.20, 0.06, 0.045)
+# ---------------------------------------------------------------- 人物（寫實比例約 1.75 m，參考秦俑服制）
+# 人物的局部座標：腳底在原點、面向 +Y、右手在 +X。頂點顏色是線性值（glTF COLOR_0 與 three.js 都當線性讀）。
+# 材質依表面分三種（皆以頂點顏色上色、粗糙度不同）：Figures（布）、FigSkin（皮膚、頭髮、眼睛）、FigLacquer（漆甲、漆鞘）。
+# 頭部以 SDF 描述（顱、上下頷、顴骨、眉弓、鼻、唇的平滑聯集，再減去眼窩與口縫），從頭心沿非均勻的方向網格找最外層的
+# 表面點建網格：五官連成一體，沒有多個球體相交的折痕。build.py 的近景士兵也用這裡的頭與手（以顏色編碼部位，見 head_pal）。
+CLOTH, SKIN_M, LAC = "Figures", "FigSkin", "FigLacquer"
+LIP = (0.33, 0.13, 0.08)  # 唇：只比膚色略紅（頂點色在臉上內插，太紅會像塗了一塊）
+SCLERA = (0.42, 0.37, 0.32)  # 眼白：比白布暗，避免在陰影中的臉上發亮
+IRIS = (0.035, 0.02, 0.012)
+RIVET = (0.30, 0.22, 0.12)  # 甲釘（青銅）
+WRAP = (0.16, 0.14, 0.12)  # 綁腿（行縢）
+SOLE = (0.05, 0.04, 0.035)
+SHOE = (0.1, 0.08, 0.07)  # 方口履（深褐）
 FIG_TRI_MAX, FIG_TRI_TOTAL = 40000, 300000  # 三角形預算：每個主要人物、全部人物（不含傳令兵）
 
 
+def head_pal(skin=None, hair=HAIR, cord=CORD):
+    """頭部各部位的（材質, 顏色）。vary = True 時皮膚依位置加深（眼窩、鼻下、口縫的假 AO）與頰紅、頭髮加梳紋；
+    build.py 以部位編碼色呼叫時設 vary = False（顏色必須原樣保留才能解碼）。"""
+    return {"skin": (SKIN_M, skin or SKIN), "hair": (SKIN_M, hair), "lip": (SKIN_M, LIP), "sclera": (SKIN_M, SCLERA),
+            "iris": (SKIN_M, IRIS), "cord": (CLOTH, cord), "vary": True}
+
+
+# ---- 頭部 SDF（頭心在原點、公尺）：numpy 向量化，一次求所有方向
+def _sd_ell(p, c, r):
+    """橢球的近似距離（零等值面精確）：k0·(k0 − 1) / k1。"""
+    r = np.asarray(r)
+    q = (p - np.asarray(c)) / r
+    k0 = np.linalg.norm(q, axis=-1)
+    k1 = np.linalg.norm(q / r, axis=-1)
+    return k0 * (k0 - 1.0) / np.maximum(k1, 1e-9)
+
+
+def _sd_cone(p, a, b, ra, rb):
+    a, b = np.asarray(a), np.asarray(b)
+    pa, ba = p - a, b - a
+    h = np.clip((pa @ ba) / (ba @ ba), 0.0, 1.0)
+    return np.linalg.norm(pa - h[..., None] * ba, axis=-1) - (ra + (rb - ra) * h)
+
+
+def _smin(a, b, k):
+    h = np.clip(0.5 + 0.5 * (b - a) / k, 0.0, 1.0)
+    return b + (a - b) * h - k * h * (1.0 - h)
+
+
+def _smax(a, b, k):
+    return -_smin(-a, -b, k)
+
+
+# (中心, 半徑, 平滑寬度)：顱以外的聯集成分。比例取成年男性（頭高 0.23 m、寬 0.15 m、長 0.19 m），眼在頭高一半
+HEAD_PARTS = [
+    ((0, 0.03, -0.03), (0.062, 0.06, 0.06), 0.02),  # 上頷
+    ((0, 0.022, -0.07), (0.054, 0.058, 0.046), 0.02),  # 下頷
+    ((0, 0.062, -0.097), (0.024, 0.02, 0.02), 0.012),  # 下巴
+    ((0.046, 0.046, -0.012), (0.026, 0.03, 0.022), 0.014),  # 顴骨
+    ((-0.046, 0.046, -0.012), (0.026, 0.03, 0.022), 0.014),
+    ((0, 0.066, 0.03), (0.058, 0.022, 0.013), 0.012),  # 眉弓
+    ((0, 0.081, -0.054), (0.023, 0.012, 0.008), 0.006),  # 上唇
+    ((0, 0.078, -0.069), (0.019, 0.012, 0.0075), 0.006),  # 下唇
+    ((0, 0.099, -0.03), (0.012, 0.012, 0.011), 0.006),  # 鼻頭
+    ((0.0135, 0.088, -0.034), (0.009, 0.009, 0.008), 0.005),  # 鼻翼
+    ((-0.0135, 0.088, -0.034), (0.009, 0.009, 0.008), 0.005),
+]
+LIPS = [((0, 0.081, -0.054), (0.022, 0.012, 0.008)), ((0, 0.078, -0.069), (0.018, 0.012, 0.0075))]
+SOCKET_R = (0.019, 0.016, 0.012)
+EYE = (0.031, 0.008)  # 眼心的 |x|、z
+
+
+def head_sdf(p, sockets=True):
+    d = _sd_ell(p, (0, -0.012, 0.02), (0.075, 0.096, 0.098))  # 顱
+    for c, r, k in HEAD_PARTS:
+        d = _smin(d, _sd_ell(p, c, r), k)
+    d = _smin(d, _sd_cone(p, (0, 0.08, 0.022), (0, 0.098, -0.024), 0.008, 0.011), 0.006)  # 鼻樑
+    if sockets:
+        for sx in (1, -1):
+            d = _smax(d, -_sd_ell(p, (sx * EYE[0], 0.088, EYE[1]), SOCKET_R), 0.008)
+    return _smax(d, -_sd_ell(p, (0, 0.092, -0.0625), (0.022, 0.012, 0.0012)), 0.002)  # 口縫
+
+
+def _march(dirs, sdf, r_max=0.2, step=0.0015):
+    """沿方向 dirs（自原點）找最外層的表面距離：由外往內取樣到第一個在內部的點，再二分 14 次。"""
+    rs = np.arange(r_max, 0.0, -step)
+    d = sdf((dirs[:, None, :] * rs[None, :, None]).reshape(-1, 3)).reshape(len(dirs), len(rs))
+    inside = d < 0
+    if not inside.any(axis=1).all():
+        raise RuntimeError("頭部 SDF：有方向沒有碰到表面")
+    k = np.argmax(inside, axis=1)
+    lo, hi = rs[k], rs[np.maximum(k - 1, 0)]
+    for _ in range(14):
+        mid = 0.5 * (lo + hi)
+        ins = sdf(dirs * mid[:, None]) < 0
+        lo, hi = np.where(ins, mid, lo), np.where(ins, hi, mid)
+    return 0.5 * (lo + hi)
+
+
+def _front_y(x, z, sdf=head_sdf):
+    """臉前表面在 (x, z) 處的 y（沿 −Y 方向由外往內找）：放眉毛、鬍鬚與眼球用。"""
+    x, z = np.atleast_1d(np.asarray(x, float)), np.atleast_1d(np.asarray(z, float))
+    ys = np.arange(0.16, -0.02, -0.0008)
+    P = np.stack(np.broadcast_arrays(x[:, None], ys[None, :], z[:, None]), axis=-1)
+    inside = sdf(P.reshape(-1, 3)).reshape(len(x), len(ys)) < 0
+    return ys[np.argmax(inside, axis=1)]
+
+
+# 髮際線高度（頭心座標的 z）對方位角 |a|（0 = 正前、π = 正後）：額頭、太陽穴、耳前鬢角、耳上、耳後、後頸
+_HAIRLINE = [(0.0, 0.062), (0.35, 0.058), (0.7, 0.046), (1.0, 0.03), (1.22, -0.002), (1.38, -0.012), (1.5, 0.03),
+             (1.78, 0.03), (2.1, -0.02), (2.6, -0.072), (math.pi, -0.082)]
+
+
+def _interp(table, x):
+    return np.interp(x, [a for a, _ in table], [b for _, b in table])
+
+
+def _grid_faces(rows, cols, ccw=False):
+    """rows（由下往上）× cols（環繞）頂點格網的四邊形，法線朝外。ccw：環上的順序由上往下看是逆時針
+    （lathe 的慣例）；頭部的方位角由正前往 +X 走，由上往下看是順時針。"""
+    faces = []
+    for k in range(rows - 1):
+        for i in range(cols):
+            j = (i + 1) % cols
+            a, b, c, d = k * cols + i, k * cols + j, (k + 1) * cols + j, (k + 1) * cols + i
+            faces.append((a, b, c, d) if ccw else (a, d, c, b))
+    return faces
+
+
+_HEAD_CACHE = {}
+
+
+def _head_geom(na, ne):
+    """頭與髮帽的頂點（依解析度快取：SDF 取樣是主要成本）。回傳 (dirs, 臉的半徑, 無眼窩的半徑, 方位角, 仰角)。"""
+    if (na, ne) not in _HEAD_CACHE:
+        s = np.linspace(-1, 1, na, endpoint=False)
+        az = math.pi * (0.5 * s + 0.5 * s ** 3)  # 正面的取樣密度是背面的 4 倍
+        t = np.linspace(-1, 1, ne)
+        el = -0.3 + np.where(t > 0, 1.82, 1.15) * (0.6 * t + 0.4 * t ** 3)  # 眼到下巴之間最密
+        A, E = np.meshgrid(az, el)
+        dirs = np.stack([np.sin(A) * np.cos(E), np.cos(A) * np.cos(E), np.sin(E)], axis=-1).reshape(-1, 3)
+        up = np.array([[0.0, 0.0, 1.0]])
+        r = _march(np.vstack([dirs, up]), head_sdf)
+        r0 = _march(np.vstack([dirs, up]), lambda p: head_sdf(p, sockets=False))
+        _HEAD_CACHE[(na, ne)] = (np.vstack([dirs, up]), r, r0, A.ravel(), E.ravel())
+    return _HEAD_CACHE[(na, ne)]
+
+
+def _skin_shade(p, base):
+    """皮膚的位置色：眼窩、鼻下、口縫、鼻孔加深（假 AO），兩頰微紅。"""
+    x, y, z = p
+    q = np.array([p])
+    ao = 1.0
+    for sx in (1, -1):
+        e = float(_sd_ell(q, (sx * EYE[0], 0.084, EYE[1] + 0.004), (0.022, 0.02, 0.016))[0])
+        ao *= 1.0 - 0.3 * max(0.0, min(1.0, -e / 0.004))
+        n = math.exp(-((x - sx * 0.0075) ** 2 + (z + 0.039) ** 2) / 0.004 ** 2) * (y > 0.08)
+        ao *= 1.0 - 0.6 * n  # 鼻孔
+    ao *= 1.0 - 0.25 * math.exp(-(x ** 2 / 0.012 ** 2 + (z + 0.043) ** 2 / 0.005 ** 2)) * (y > 0.07)  # 鼻下
+    ao *= 1.0 - 0.45 * math.exp(-(x ** 2 / 0.02 ** 2 + (z + 0.0625) ** 2 / 0.002 ** 2)) * (y > 0.07)  # 口縫
+    blush = math.exp(-((abs(x) - 0.042) ** 2 + (y - 0.06) ** 2 + (z + 0.025) ** 2) / 0.02 ** 2)
+    return (base[0] * ao * (1 + 0.12 * blush), base[1] * ao * (1 - 0.04 * blush), base[2] * ao * (1 - 0.04 * blush))
+
+
+def _shell(acc, mat, c, R, fwd, az0, az1, el0, el1, nu, nv, color):
+    """球殼的一塊（中心 c、半徑 R、朝 fwd 的經緯範圍）：眼瞼。"""
+    f = Vector(fwd).normalized()
+    side = f.cross(Vector((0, 0, 1))).normalized()
+    up = side.cross(f)
+    pts = []
+    for j in range(nv + 1):
+        e = el0 + (el1 - el0) * j / nv
+        for i in range(nu + 1):
+            a = az0 + (az1 - az0) * i / nu
+            d = f * (math.cos(a) * math.cos(e)) + side * (math.sin(a) * math.cos(e)) + up * math.sin(e)
+            pts.append(Vector(c) + d * R)
+    faces = [(j * (nu + 1) + i + 1, j * (nu + 1) + i, (j + 1) * (nu + 1) + i, (j + 1) * (nu + 1) + i + 1)
+             for j in range(nv) for i in range(nu)]
+    acc.add(mat, pts, faces, smooth=True, color=color)
+
+
+def eye(acc, z, sx, pal, res):
+    """眼球（眼白、虹膜、瞳孔依與視線的夾角上色；網格的極點朝前，虹膜邊緣有一圈頂點）＋上下眼瞼（貼著眼球的球殼，
+    留出杏仁形的眼裂）。"""
+    x = sx * EYE[0]
+    y_s = float(_front_y(x, EYE[1])[0])
+    R = 0.0115
+    c = Vector((x, y_s + 0.0022 - R, z + EYE[1]))
+    f = Vector((sx * 0.12, 1.0, -0.05)).normalized()
+    mat, sclera = pal["sclera"]
+    iris = pal["iris"][1]
+    n = 12 if res > 1 else 8
+    th = [math.radians(t) for t in (170, 130, 95, 65, 42, 27, 22, 10, 0)]
+
+    def col(p):
+        k = p[2] / R
+        if pal["vary"] and k > 0.983:
+            return (0.004, 0.003, 0.003)  # 瞳孔
+        return iris if k > 0.9 else sclera
+
+    with acc.at(Matrix.Translation(c) @ f.to_track_quat("Z", "Y").to_matrix().to_4x4()):
+        lathe(acc, mat, [(R * math.sin(t), R * math.cos(t)) for t in th], n=n, cap_top=False, color=col)
+    skin_mat, skin = pal["skin"]
+    _shell(acc, skin_mat, c, R + 0.0012, f, -1.45, 1.45, 0.4, 1.3, n, 4, skin)  # 上眼瞼：眼裂高約 9 mm
+    _shell(acc, skin_mat, c, R + 0.0010, f, -1.4, 1.4, -1.3, -0.42, n, 3, skin)  # 下眼瞼
+
+
+def head(acc, z, hair=HAIR, bun="top", mustache=False, beard=0.0, skin=None, pal=None, res=2, braid=False):
+    """寫實的頭：SDF 頭殼（五官一體）、眼球與眼瞼、眉、耳、頸；髮帽（髮際線依方位角）、髮髻（top 頭頂、side 秦俑式
+    右側髻）、braid 後腦辮（秦俑：髮辮由頸後上梳至髻）；mustache 秦俑式上翹八字鬍、beard = 長鬚長度（公尺）。
+    z 為頭心（眼的高度）；res 2 = 城樓人物、1 = 近景士兵（三角形約 1/3）。"""
+    pal = pal or head_pal(skin=skin, hair=hair)
+    vary = pal["vary"]
+    na, ne = (60, 40) if res > 1 else (36, 24)
+    dirs, r, r0, A, E = _head_geom(na, ne)
+    skin_mat, skin_c = pal["skin"]
+    hair_mat, hair_c = pal["hair"]
+    lip_c = pal["lip"][1]
+    P = dirs * r[:, None]
+    n_ring = na * ne
+
+    def skin_col(p):
+        if min(float(_sd_ell(np.array([p]), c, rr)[0]) for c, rr in LIPS) < 0:
+            return lip_c
+        return _skin_shade(p, skin_c) if vary else skin_c
+
+    with acc.at(Matrix.Translation((0, 0, z))):
+        pts = [tuple(p) for p in P]
+        faces = _grid_faces(ne, na) + [(n_ring, (ne - 1) * na + (i + 1) % na, (ne - 1) * na + i) for i in range(na)]
+        acc.add(skin_mat, pts, faces, smooth=True, color=skin_col)
+        for sx in (1, -1):
+            eye(acc, 0.0, sx, pal, res)
+            # 眉：沿眉弓表面的弧，內粗外細
+            xs = np.linspace(0.011, 0.054, 7)
+            zs = 0.027 + 0.007 * np.sin(np.pi * (xs - 0.011) / 0.05) - 0.004 * (xs > 0.045) * (xs - 0.045) / 0.009
+            ys = _front_y(sx * xs, zs) + 0.0012
+            sweep(acc, hair_mat, [(sx * a, b, c) for a, b, c in zip(xs, ys, zs)], [0.0018] * 7,
+                  list(np.linspace(0.0034, 0.0016, 7)), n=6, color=hair_c)
+            # 耳：扁橢球＋內側耳甲（略暗）
+            ellipsoid(acc, skin_mat, (sx * 0.071, -0.012, -0.006), (0.01, 0.017, 0.027), u=10, v=7, color=skin_c)
+            ellipsoid(acc, skin_mat, (sx * 0.077, -0.009, -0.009), (0.004, 0.009, 0.014), u=8, v=5,
+                      color=tuple(0.7 * v for v in skin_c) if vary else skin_c)
+        cyl(acc, skin_mat, (0, -0.012, -0.21), (0, -0.004, -0.07), 0.052, 0.05, n=14, caps=False, color=skin_c)  # 頸
+        # 髮帽：無眼窩的頭殼外推 2~11 mm（髮際處最薄），只留髮際線以上的面
+        hz = r0 * dirs[:, 2]
+        haz = np.abs(np.append(A, 0.0))
+        line = _interp(_HAIRLINE, haz)
+        top = np.clip((hz - line) / 0.03, 0, 1)
+        off = 0.0018 + top * (0.004 + 0.005 * np.clip((0.1 - dirs[:, 1]) / 0.2, 0, 1))
+        Ph = dirs * (r0 + off)[:, None]
+        ok = hz > line - 0.003
+        hfaces = [f for f in faces if all(ok[i] for i in f)]
+
+        def hair_col(p):
+            if not vary:
+                return hair_c
+            a = math.atan2(p[0], p[1])
+            g = 0.82 + 0.3 * (0.5 + 0.5 * math.sin(na * 0.45 * a + 9.0 * p[2]))  # 梳紋
+            return tuple(v * g for v in hair_c)
+
+        acc.add(hair_mat, [tuple(p) for p in Ph], hfaces, smooth=True, color=hair_col)
+        cord_mat, cord_c = pal["cord"]
+        if bun == "top":
+            ellipsoid(acc, hair_mat, (0, -0.02, 0.122), (0.04, 0.04, 0.034), u=14, v=8, color=hair_c)
+            cyl(acc, cord_mat, (0, -0.02, 0.1), (0, -0.02, 0.112), 0.03, 0.03, n=12, color=cord_c)  # 束髮帶
+        elif bun == "side":  # 秦俑常見的右側髮髻：髻＋朱色髮帶
+            ellipsoid(acc, hair_mat, (0.048, -0.03, 0.098), (0.034, 0.036, 0.03), u=14, v=8, color=hair_c)
+            cyl(acc, cord_mat, (0.03, -0.026, 0.078), (0.042, -0.028, 0.092), 0.024, 0.024, n=10, color=cord_c)
+        if braid:  # 後腦的髮辮：沿後腦表面由頸後往右上斜梳到髻
+            k = 9
+            ts = np.linspace(0, 1, k)
+            pa = np.stack([0.042 * ts, -0.06 - 0.03 * np.sin(np.pi * ts * 0.8), -0.07 + 0.155 * ts], axis=-1)
+            d = pa / np.linalg.norm(pa, axis=1)[:, None]
+            rr = _march(d, lambda p: head_sdf(p, sockets=False)) + 0.009
+            path = [tuple(v) for v in d * rr[:, None]]
+            bulge = [0.009 + 0.003 * abs(math.sin(math.pi * 3.5 * t)) for t in ts]  # 一節一節的辮股
+            sweep(acc, hair_mat, path, bulge, [b * 0.6 for b in bulge], n=8, color=hair_c)
+        if mustache:  # 秦俑式八字鬍：自人中向兩側、末端上翹
+            for sx in (1, -1):
+                xs = np.array([0.003, 0.013, 0.024, 0.033, 0.039])
+                zs = np.array([-0.045, -0.047, -0.05, -0.048, -0.042])
+                ys = _front_y(sx * xs, zs) + 0.003
+                sweep(acc, hair_mat, [(sx * a, b, c) for a, b, c in zip(xs, ys, zs)],
+                      [0.004, 0.0045, 0.004, 0.003, 0.001], [0.0055, 0.006, 0.0048, 0.003, 0.001], n=6,
+                      color=hair_c)
+        if beard:  # 長鬚：自下巴向下略前
+            y0 = float(_front_y(0.0, -0.095)[0])
+            path = [(0, y0 - 0.006, -0.088), (0, y0 + 0.004, -0.1 - beard * 0.3), (0, y0 + 0.006, -0.1 - beard * 0.7),
+                    (0, y0, -0.1 - beard)]
+            sweep(acc, hair_mat, path, [0.022, 0.016, 0.008, 0.0015], [0.008, 0.009, 0.006, 0.0015], n=12,
+                  color=hair_c)
+
+
+# ---- 身體
 def sweep(acc, mat, path, rw, rh, drop=None, n=12, cap=True, cap_color=None, color=WHITE):
     """沿 path 掃出管狀體：斷面為水平半寬 rw、垂直半高 rh 的橢圓，中心再往下垂 drop（寬袖的袂）。"""
     path = [Vector(p) for p in path]
@@ -752,8 +1044,8 @@ def bend(a, b, c, k=10):
     return [(1 - t) ** 2 * a + 2 * t * (1 - t) * ctrl + t * t * c for t in (i / (k - 1) for i in range(k))]
 
 
-def hand(acc, wrist, fwd, dorsal, thumb, color=None):
-    """手：手掌、微彎的四指與拇指。fwd = 指尖方向、dorsal = 手背朝向；右手 thumb = -1、左手 +1。"""
+def hand(acc, wrist, fwd, dorsal, thumb, color=None, mat=SKIN_M):
+    """手：手掌、三節微彎的四指（指節略粗）與拇指。fwd = 指尖方向、dorsal = 手背朝向；右手 thumb = -1、左手 +1。"""
     y = Vector(fwd).normalized()
     z = Vector(dorsal)
     z = (z - y * z.dot(y)).normalized()
@@ -762,87 +1054,198 @@ def hand(acc, wrist, fwd, dorsal, thumb, color=None):
     M = Matrix(((x.x, y.x, z.x, w.x), (x.y, y.y, z.y, w.y), (x.z, y.z, z.z, w.z), (0, 0, 0, 1)))
     c = color or SKIN
     with acc.at(M):
-        ellipsoid(acc, "Figures", (0, 0.045, 0), (0.036, 0.05, 0.015), u=12, v=7, color=c)
-        for xi, L in ((-0.024, 0.062), (-0.008, 0.075), (0.008, 0.08), (0.024, 0.07)):  # 小指 → 食指
-            p0 = Vector((xi, 0.082, 0.0))
-            p1 = p0 + Vector((0, L * 0.55, -0.012))
-            p2 = p1 + Vector((0, L * 0.38, -0.028))
-            cyl(acc, "Figures", p0, p1, 0.0085, 0.008, n=6, caps=False, color=c)
-            cyl(acc, "Figures", p1, p2, 0.008, 0.0065, n=6, color=c)
-        p0, p1, p2 = Vector((0.026, 0.018, -0.006)), Vector((0.05, 0.05, -0.016)), Vector((0.058, 0.078, -0.026))
-        cyl(acc, "Figures", p0, p1, 0.012, 0.01, n=6, caps=False, color=c)
-        cyl(acc, "Figures", p1, p2, 0.01, 0.008, n=6, color=c)
+        ellipsoid(acc, mat, (0, 0.045, 0.002), (0.037, 0.052, 0.016), u=12, v=7, color=c)
+        for xi, L in ((-0.025, 0.06), (-0.0085, 0.074), (0.0085, 0.08), (0.025, 0.07)):  # 小指 → 食指
+            p0 = Vector((xi, 0.086, 0.002))
+            p1 = p0 + Vector((0, L * 0.45, -0.008))
+            p2 = p1 + Vector((0, L * 0.3, -0.02))
+            p3 = p2 + Vector((0, L * 0.2, -0.022))
+            cyl(acc, mat, p0, p1, 0.0092, 0.0085, n=6, caps=False, color=c)
+            cyl(acc, mat, p1, p2, 0.0085, 0.0078, n=6, caps=False, color=c)
+            cyl(acc, mat, p2, p3, 0.0078, 0.0065, n=6, color=c)
+        p0, p1, p2 = Vector((0.028, 0.018, -0.006)), Vector((0.052, 0.05, -0.016)), Vector((0.06, 0.08, -0.026))
+        cyl(acc, mat, p0, p1, 0.013, 0.011, n=6, caps=False, color=c)
+        cyl(acc, mat, p1, p2, 0.011, 0.0085, n=6, color=c)
 
 
-def arm(acc, shoulder, elbow, wrist, r, color, fwd, dorsal, cuff=None, wide=0.0, hand_color=None):
-    """手臂：肩→肘→腕的平滑曲線掃出袖管。wide > 0 為寬袖：前臂段袖口張開、袂往下垂，袖口內側取袖緣色的暗部；cuff 為袖緣色。
-    手接在腕上（略縮進袖口）。右手在 +X：依肩的 x 正負決定拇指側。"""
-    path = bend(shoulder, elbow, wrist)
+def fist(acc, c, side, color=None, mat=SKIN_M, n=8):
+    """握住直立桿子（軸心 c、半徑約 0.017 m）的拳：手背朝外（side·X）、四指由前方繞過桿子、拇指壓在食指上。"""
+    c = Vector(c)
+    col = color or SKIN
+    ellipsoid(acc, mat, c + Vector((side * 0.028, 0.004, 0.0)), (0.017, 0.037, 0.047), u=10, v=6, color=col)
+    for k, dz in enumerate((-0.03, -0.01, 0.01, 0.03)):  # 小指（下）→ 食指（上）
+        path = []
+        for i in range(6):  # 從手背外側繞過前方到內側（約 220°）
+            a = math.radians(-20 + 44 * i)
+            path.append(c + Vector((side * 0.026 * math.cos(a), -0.026 * math.sin(a), dz)))
+        r = 0.0085 if 0 < k < 3 else 0.0078
+        sweep(acc, mat, path, [r] * 6, [r] * 6, n=6, color=col)
+    sweep(acc, mat, [c + Vector((side * 0.03, -0.012, 0.035)), c + Vector((side * 0.012, -0.03, 0.046)),
+                     c + Vector((-side * 0.004, -0.028, 0.043))], [0.01, 0.009, 0.008], [0.01, 0.009, 0.008], n=6,
+          color=col)
+
+
+def arm(acc, shoulder, elbow, wrist, r, color, fwd, dorsal, cuff=None, wide=0.0, hand_color=None, mat=CLOTH):
+    """手臂：肩→肘→腕的平滑曲線掃出袖管（肘彎處略收、前臂略細）。wide > 0 為寬袖：前臂段袖口張開、袂往下垂，
+    袖口內側取袖緣色的暗部；cuff 為袖緣色。手接在腕上（略縮進袖口）。右手在 +X：依肩的 x 正負決定拇指側。"""
+    path = bend(shoulder, elbow, wrist, k=12)
     m = len(path)
     g = [max(0.0, (k / (m - 1) - 0.45) / 0.55) ** 1.4 for k in range(m)]
-    rw = [r + wide * 0.35 * a for a in g]
-    rh = [r + wide * 0.85 * a for a in g]
+    # 布料在肘部堆出兩道皺（半徑小幅起伏），前臂比上臂細 15%
+    ripple = [1.0 + 0.06 * math.sin(math.pi * 5.0 * k / (m - 1)) * math.exp(-((k / (m - 1) - 0.5) / 0.2) ** 2)
+              for k in range(m)]
+    taper = [1.0 - 0.15 * k / (m - 1) for k in range(m)]
+    rw = [(r * t + wide * 0.35 * a) * q for a, t, q in zip(g, taper, ripple)]
+    rh = [(r * t + wide * 0.85 * a) * q for a, t, q in zip(g, taper, ripple)]
     drop = [wide * 0.6 * a for a in g]
     lining = tuple(0.35 * v for v in (cuff or color))  # 寬袖口內側：袖緣色的暗部
-    sweep(acc, "Figures", path, rw, rh, drop, n=16, cap_color=lining if wide else color, color=color)
+    sweep(acc, mat, path, rw, rh, drop, n=18, cap_color=lining if wide else color, color=color)
     if cuff:
         d = (path[-1] - path[-2]).normalized()
         band = [path[-1] - d * 0.05, path[-1] + d * 0.004]
-        sweep(acc, "Figures", band, [rw[-1] + 0.006] * 2, [rh[-1] + 0.006] * 2, [drop[-1]] * 2, n=16, cap=False,
+        sweep(acc, mat, band, [rw[-1] + 0.006] * 2, [rh[-1] + 0.006] * 2, [drop[-1]] * 2, n=18, cap=False,
               color=cuff)
     side = 1 if shoulder[0] > 0 else -1
     w = Vector(wrist) - Vector(fwd).normalized() * (0.03 if wide else 0.0)
     hand(acc, w, fwd, dorsal, -side, hand_color)
 
 
-def head(acc, z, hair=HAIR, bun="top", mustache=False, beard=0.0, skin=None):
-    """頭：顱、下顎、眉弓、眉毛、深色眼睛、鼻、嘴、耳、頸；髮帽與髮髻（top 頭頂、side 秦俑式右側髻）；
-    mustache 八字鬍、beard = 長鬚長度（公尺）。z 為頭心高度。"""
-    s = skin or SKIN
-    F = "Figures"
-    cyl(acc, F, (0, -0.005, z - 0.21), (0, 0.0, z - 0.07), 0.05, 0.047, n=12, color=s)
-    ellipsoid(acc, F, (0, 0, z), (0.086, 0.098, 0.112), u=24, v=14, color=s)
-    ellipsoid(acc, F, (0, 0.018, z - 0.055), (0.066, 0.078, 0.06), u=20, v=10, color=s)
-    ellipsoid(acc, F, (0, 0.078, z + 0.03), (0.066, 0.022, 0.016), u=14, v=6, color=s)  # 眉弓
-    for sx in (1, -1):
-        ellipsoid(acc, F, (sx * 0.031, 0.088, z + 0.008), (0.013, 0.007, 0.0075), u=10, v=6, color=DARK)
-        beam(acc, F, (sx * 0.012, 0.099, z + 0.031), (sx * 0.05, 0.081, z + 0.035), 0.009, 0.004, up=(0, 1, 0),
-             color=hair or HAIR)
-        ellipsoid(acc, F, (sx * 0.085, -0.004, z - 0.005), (0.012, 0.022, 0.032), u=10, v=6, color=s)  # 耳
-    cyl(acc, F, (0, 0.097, z + 0.015), (0, 0.112, z - 0.026), 0.008, 0.012, n=8, sx=1.4, color=s)  # 鼻樑
-    ellipsoid(acc, F, (0, 0.107, z - 0.03), (0.016, 0.012, 0.011), u=10, v=6, color=s)  # 鼻頭
-    beam(acc, F, (-0.019, 0.094, z - 0.064), (0.019, 0.094, z - 0.064), 0.005, 0.006, up=(0, 1, 0), color=LIP)
-    if hair:
-        ellipsoid(acc, F, (0, -0.012, z + 0.022), (0.091, 0.1, 0.108), u=24, v=14, color=hair)
-        if bun == "top":
-            ellipsoid(acc, F, (0, -0.01, z + 0.12), (0.042, 0.042, 0.036), u=12, v=7, color=hair)
-            cyl(acc, F, (0, -0.01, z + 0.095), (0, -0.01, z + 0.11), 0.03, 0.03, n=12, color=CORD)  # 束髮帶
-        elif bun == "side":  # 秦俑常見的右側髮髻
-            ellipsoid(acc, F, (0.045, -0.025, z + 0.105), (0.036, 0.036, 0.032), u=12, v=7, color=hair)
-            cyl(acc, F, (0.03, -0.02, z + 0.08), (0.04, -0.023, z + 0.096), 0.022, 0.022, n=10, color=CORD)
-    if mustache:  # 八字鬍：自人中向兩側斜下
-        for sx in (1, -1):
-            path = [(sx * 0.004, 0.104, z - 0.046), (sx * 0.028, 0.1, z - 0.056), (sx * 0.046, 0.088, z - 0.078)]
-            sweep(acc, F, path, [0.006, 0.006, 0.0015], [0.004, 0.004, 0.0015], n=8, color=hair or HAIR)
-    if beard:  # 長鬚：下巴向下、略向前
-        path = [(0, 0.083, z - 0.09), (0, 0.095, z - 0.09 - beard * 0.45), (0, 0.09, z - 0.09 - beard)]
-        sweep(acc, F, path, [0.04, 0.026, 0.004], [0.02, 0.016, 0.003], n=12, color=hair or HAIR)
+def drape_arm(acc, mat, shoulder, elbow, wrist, r, color, fwd, dorsal, depth, mouth=0.09, cuff=None,
+              hand_color=None, folds=3.5):
+    """寬袖（深衣「袂圜以應規」）：上臂是略放寬的袖管；前臂下方的袖身（袂）自然下垂成圓弧的袋狀，最深 depth
+    （公尺，自前臂往下，約在前臂 60% 處），到腕部收成高 mouth 的袖口（袪）。垂布有沿前臂起伏的縱褶，下緣與袖口
+    鑲 cuff 色的緣，袖口內側是緣色的暗部。前臂近水平（拱手、執笏）時用：斷面的上下取世界 Z，垂布才會鉛直下垂。
+    取代 arm(wide=...)：那是把整條袖管吹大，拱手時兩袖在正面圍成一個圓環。"""
+    path = bend(shoulder, elbow, wrist, k=25)
+    mid = 12  # bend 在 t = 0.5 通過肘
+    upper = path[:mid + 2]
+    mu = len(upper)
+    ru = [r * (1 + 0.25 * k / (mu - 1)) for k in range(mu)]
+    sweep(acc, mat, upper, ru, ru, n=16, cap=False, color=color)
+    fore = path[mid:]
+    mf, n = len(fore), 20
+    trim = cuff or color
+    top, rw = r * 1.2, r * 1.3
+
+    def drop(t):
+        if t <= 0.7:
+            u = min(1.0, t / 0.6)
+            return top + (depth - top) * u * u * (3 - 2 * u)
+        u = (t - 0.7) / 0.3
+        return mouth + (drop(0.7) - mouth) * math.sqrt(max(0.0, 1 - u * u))
+
+    pts, cols = [], []
+    for k, p in enumerate(fore):
+        t = k / (mf - 1)
+        tg = fore[min(k + 1, mf - 1)] - fore[max(k - 1, 0)]
+        side = Vector((tg.y, -tg.x, 0.0)).normalized()  # 水平、垂直於前臂（同 sweep 的 side）
+        L, g = drop(t), min(1.0, t / 0.5)
+        for i in range(n):
+            a = 2 * math.pi * i / n
+            sa, ca = math.sin(a), math.cos(a)
+            if sa >= 0:  # 上半貼著前臂
+                z, w = top * sa, rw * ca
+            else:  # 下半拉長成垂布，越往下褶越深
+                z = L * sa
+                w = rw * ca * (1 + 0.5 * -sa * g * math.sin(2 * math.pi * folds * t + 0.8))
+            pts.append(p + side * w + Vector((0.0, 0.0, z)))
+            cols.append(trim if cuff and (sa < -0.93 or t > 0.96) else color)
+    acc.add(mat, pts, _grid_faces(mf, n, ccw=True), smooth=True, color=cols)
+    acc.add(mat, pts[-n:], [tuple(range(n))], smooth=True, color=tuple(0.35 * v for v in trim))  # 袖口內側
+    side = 1 if shoulder[0] > 0 else -1
+    hand(acc, Vector(wrist) - Vector(fwd).normalized() * 0.03, fwd, dorsal, -side, hand_color)
 
 
-def shoes(acc, color, y=0.05, x=0.1, size=(0.05, 0.13, 0.042)):
+def robe_fold(z_top, amp=0.075, seed=0.0):
+    """長衣下擺的縱褶（lathe 的 fold 函數）：三個頻率疊加成不規則的褶，越往下越深；背後（sin a < 0）的褶較深，
+    背中央再一道內摺（背縫下的箱褶）。只用單一頻率時，背面看起來是規則的星形斷面，整體像圓錐。"""
+    def f(a, z):
+        if z >= z_top:
+            return 1.0
+        d = (z_top - z) / z_top
+        back = max(0.0, -math.sin(a))
+        w = 0.55 * math.sin(7 * a + 0.4 + seed) + 0.3 * math.sin(12 * a + 1.3 + 2 * seed) + 0.15 * math.sin(19 * a + 2.1)
+        pleat = -0.7 * math.exp(-((a - 1.5 * math.pi) / 0.07) ** 2)
+        return 1 + amp * d * ((0.6 + 0.9 * back) * w + back * pleat)
+    return f
+
+
+def belt(acc, color, z0, z1, width=1.25, r=0.205):
+    """腰帶：貼著長衣的腰身（x 半徑 r·width、y 半徑 r·0.88），蓋住上衣與下裳的接縫，前後不再浮出衣身。"""
+    lathe(acc, CLOTH, [(r, z0), (r, z1)], n=48, sx=width, sy=0.88, color=color)
+
+
+def shoes(acc, color, y=0.05, x=0.1, size=(0.048, 0.13, 0.042), mat=CLOTH, sole=SOLE):
+    """方口履：方頭、鞋頭微翹，深色鞋底 sole。size = (半寬, 半長, 高)。"""
+    hw, hl, h = size
     for s in (1, -1):
-        ellipsoid(acc, "Figures", (s * x, y, size[2]), size, u=12, v=6, color=color)
+        rows = []
+        for z, k in ((0.0, 1.0), (0.012, 1.0), (h * 0.55, 0.96), (h, 0.7)):
+            ring = []
+            for i in range(16):  # 超橢圓斷面（指數 4）：方頭
+                a = 2 * math.pi * i / 16
+                ca, sa = math.cos(a), math.sin(a)
+                ex, ey = abs(ca) ** 0.5 * math.copysign(1, ca), abs(sa) ** 0.5 * math.copysign(1, sa)
+                yy = ey * hl * k
+                lift = 0.012 * max(0.0, yy / hl - 0.7) / 0.3  # 鞋頭微翹
+                ring.append((s * x + ex * hw * k * (0.85 if yy < 0 else 1.0), y + yy, z + lift))
+            rows += ring
+        acc.add(mat, rows, _grid_faces(4, 16, ccw=True), smooth=True,
+                color=lambda p: sole if p[2] < 0.013 + 0.012 else color)
+        acc.add(mat, rows[-16:], [tuple(range(16))], smooth=True, color=color)
+        acc.add(mat, rows[:16], [tuple(reversed(range(16)))], smooth=True, color=sole)
 
 
-def legs(acc, color, shoe, z_top=0.95):
+def legs(acc, color, shoe, z_top=0.95, wrap=None, vary=True):
+    """腿（小腿肚、膝）＋方口履；wrap 給定時小腿纏行縢：斜纏的布帶（半徑起伏＋明暗相間）。
+    vary = False 時不加明暗、鞋底同鞋色（build.py 以部位編碼色呼叫）。"""
+    prof = [(0.042, 0.06), (0.044, 0.1), (0.052, 0.17), (0.062, 0.26), (0.064, 0.33), (0.058, 0.42), (0.054, 0.47),
+            (0.058, 0.53), (0.07, 0.62), (0.08, 0.75), (0.085, 0.95)]
+    prof = [p for p in prof if p[1] < z_top - 0.01] + [(0.085 if z_top > 0.75 else 0.07, z_top)]
     for s in (1, -1):
-        lathe(acc, "Figures", [(0.055, 0.06), (0.06, 0.25), (0.07, 0.45), (0.08, 0.7), (0.085, z_top)], n=12,
-              c=(s * 0.1, 0), color=color)
-    shoes(acc, shoe)
+        if wrap:
+            zs = np.linspace(0.06, 0.47, 30)
+            rr = np.interp(zs, [z for _, z in prof], [r for r, _ in prof])
+            n = 14
+            pts = []
+            for z, r in zip(zs, rr):
+                for i in range(n):
+                    a = 2 * math.pi * i / n
+                    band = (z / 0.045 + s * a / (2 * math.pi)) % 1.0
+                    rr2 = r + 0.006 + 0.0025 * math.sin(2 * math.pi * band)
+                    pts.append((s * 0.1 + math.cos(a) * rr2, math.sin(a) * rr2, z))
+
+            def wcol(p, s=s):
+                if not vary:
+                    return wrap
+                a = math.atan2(p[1], p[0] - s * 0.1)
+                band = (p[2] / 0.045 + s * a / (2 * math.pi)) % 1.0
+                return tuple(v * (0.75 + 0.35 * band) for v in wrap)
+
+            acc.add(CLOTH, pts, _grid_faces(len(zs), n, ccw=True), smooth=True, color=wcol)
+        lathe(acc, CLOTH, prof, n=14, c=(s * 0.1, 0), color=color)
+    shoes(acc, shoe, sole=SOLE if vary else shoe)
 
 
-def robe(acc, body, skirt, waist=1.0, shoulder=1.42, width=1.25, train=0.0, shoe=VERMILION):
-    """長袍：下裳（腰到地，下擺外擴、有縱褶）與上衣（腰到肩）；train > 0 時後擺沿地面向後拖出 train 公尺。"""
+def robe_top(waist=1.0, shoulder=1.42):
+    """長袍上衣（腰到肩）的 lathe 外形 [(r, z)]（robe 與 collar 共用）。"""
+    return [(0.19, waist - 0.05), (0.2, 1.1), (0.21, 1.25), (0.205, shoulder - 0.06), (0.17, shoulder - 0.01),
+            (0.12, shoulder + 0.03), (0.06, shoulder + 0.06)]
+
+
+SKIRT = [(0.36, 0.015), (0.355, 0.05), (0.352, 0.072), (0.348, 0.08), (0.33, 0.2), (0.3, 0.45), (0.255, 0.72),
+         (0.215, 0.92)]  # 長袍下裳的外形（腰帶處另接）：自臀部近乎直落、近下擺才略外擴（直線外擴到 0.41 m 時背影像圓錐）
+
+
+def skirt_r(z):
+    """下裳在高度 z 的半徑（未乘 sy、未加褶）：掛在下裳外的紳、綬用來貼著衣面。"""
+    return float(np.interp(z, [q for _, q in SKIRT], [r for r, _ in SKIRT]))
+
+
+def robe(acc, body, skirt, waist=1.0, shoulder=1.42, width=1.25, train=0.0, shoe=VERMILION, border=None, mat=CLOTH,
+         seed=0.0):
+    """長袍：下裳（腰到地，下擺外擴、有不規則縱褶，背後較深）與上衣（腰到肩，腰帶上方的衣身微微鼓出）；
+    train > 0 時後擺沿地面向後拖出 train 公尺；border 為下擺的衣緣色（秦漢深衣的緣）；seed 讓每人的褶不同。"""
     def warp(x, y, z):
         if train and y < 0 and z < 0.35:
             f = (0.35 - z) / 0.35
@@ -850,72 +1253,161 @@ def robe(acc, body, skirt, waist=1.0, shoulder=1.42, width=1.25, train=0.0, shoe
             return (x * (1 + 0.3 * f * back), y - train * f * f * back, max(0.01, z - 0.02 * f))
         return (x, y, z)
 
+    def hem(p):
+        return border if border and p[2] < 0.075 else skirt
+
     shoes(acc, shoe, y=0.24, x=0.09, size=(0.045, 0.09, 0.035))  # 鞋尖（舄）露出衣擺
-    lathe(acc, "Figures", [(0.41, 0.015), (0.405, 0.05), (0.37, 0.2), (0.32, 0.45), (0.26, 0.72), (0.215, 0.92),
-                           (0.19, waist + 0.06)], n=40, sy=0.86, warp=warp, fold=(9, 0.06, 0.8), color=skirt)
-    lathe(acc, "Figures", [(0.19, waist - 0.05), (0.2, 1.1), (0.21, 1.25), (0.205, shoulder - 0.06),
-                           (0.17, shoulder - 0.01), (0.12, shoulder + 0.03), (0.06, shoulder + 0.06)],
-          n=32, sx=width, sy=0.74, color=body)
+    lathe(acc, mat, SKIRT + [(0.19, waist + 0.06)], n=80, sy=0.86, warp=warp, fold=robe_fold(0.85, 0.1, seed=seed),
+          color=hem)
+    lathe(acc, mat, robe_top(waist, shoulder), n=40, sx=width, sy=0.74, fold=(13, 0.025, waist + 0.25), color=body)
+    lathe(acc, mat, [(0.196, waist + 0.05), (0.206, waist + 0.1), (0.2, waist + 0.17)], n=40, sx=width, sy=0.8,
+          fold=(11, 0.05, waist + 0.2), cap_top=False, cap_bottom=False, color=body)  # 束帶處上衣微鼓
 
 
-def collar(acc, color, z=1.42):
-    """交領右衽：兩條斜帶在胸前交叉成 V。"""
-    beam(acc, "Figures", (-0.1, 0.12, z + 0.02), (0.07, 0.155, z - 0.26), 0.05, 0.015, up=(0, 1, 0), color=color)
-    beam(acc, "Figures", (0.1, 0.12, z + 0.02), (-0.02, 0.152, z - 0.2), 0.05, 0.015, up=(0, 1, 0), color=color)
+def collar(acc, color, z=1.42, width=1.25, depth=0.74, prof=None):
+    """交領右衽：左襟壓右襟，領緣自頸後左側繞過胸前斜下到右腋前；右襟的領緣只露出頸前一小段。
+    領緣貼著上衣外形（prof = lathe 外形，預設 robe_top；sx = width、sy = depth）外 5 mm。"""
+    prof = prof or robe_top(shoulder=z)
+    zs, rs = [q for _, q in prof], [r for r, _ in prof]
+
+    def surf(a, dz):
+        zz = z + dz
+        r = float(np.interp(zz, zs, rs)) * 1.03 + 0.005
+        return (math.cos(a) * r * width, math.sin(a) * r * depth, zz)
+
+    h = math.pi / 2  # 正前
+    left = [surf(h + 1.25, 0.035), surf(h + 0.7, 0.012), surf(h + 0.2, -0.06), surf(h - 0.3, -0.16),
+            surf(h - 0.75, -0.25)]
+    right = [surf(h - 1.15, 0.035), surf(h - 0.55, 0.005), surf(h - 0.15, -0.06)]
+    sweep(acc, CLOTH, right, [0.005] * 3, [0.016] * 3, n=8, color=color)
+    sweep(acc, CLOTH, left, [0.006] * 5, [0.018] * 5, n=8, color=color)
+
+
+def lamellar(acc, prof, z0, z1, rows, cols, sx=1.0, sy=1.0, c=(0.0, 0.0), a0=0.0, a1=2 * math.pi, color=LACQUER,
+             rivet=RIVET, mat=LAC):
+    """秦俑式札甲：沿 lathe 外形（prof = [(r, z)]、sx、sy、中心 c）鋪 rows × cols 片長方甲片，上排壓下排，
+    每片下緣外翻 7 mm（露出一階厚度）、上緣兩角各一枚甲釘；片間留 8% 縫隙讓底下的朱色綴繩露出。"""
+    zs, rs = [z for _, z in prof], [r for r, _ in prof]
+    h = (z1 - z0) / rows
+    rng = 7
+
+    def at(a, z, out):
+        r = float(np.interp(z, zs, rs)) + out
+        return Vector((c[0] + math.cos(a) * r * sx, c[1] + math.sin(a) * r * sy, z))
+
+    for i in range(rows):
+        zt = z1 - i * h
+        zb = zt - h * 1.18
+        for j in range(cols):
+            rng = (rng * 1103515245 + 12345) % 2147483648
+            jit = 0.85 + 0.3 * rng / 2147483648
+            col = tuple(v * jit for v in color)
+            da = (a1 - a0) / cols
+            aa, ab = a0 + (j + 0.04) * da, a0 + (j + 0.96) * da
+            p = [at(aa, zb, 0.009), at(ab, zb, 0.009), at(ab, zt, 0.003), at(aa, zt, 0.003)]
+            q = [at(aa, zb, 0.002), at(ab, zb, 0.002)]
+            acc.add(mat, [*p, *q], [(0, 1, 2, 3), (4, 5, 1, 0)], color=col)
+            for t in (0.22, 0.78):  # 甲釘：四角錐
+                a = aa + (ab - aa) * t
+                b = at(a, zt - h * 0.22, 0.0045)
+                n = (b - at(a, zt - h * 0.22, 0.0)).normalized()
+                u = Vector((0, 0, 0.0035))
+                v = n.cross(u)
+                acc.add(mat, [b + u, b + v, b - u, b - v, b + n * 0.003],
+                        [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)], color=rivet)
+
+
+def pauldron(acc, sx, color=LACQUER):
+    """披膊：肩頭三層甲片環（上層壓下層），罩住上臂上段。"""
+    for k in range(3):
+        z1 = 1.43 - 0.065 * k
+        prof = [(0.085 + 0.008 * k, z1 - 0.085), (0.078 + 0.008 * k, z1)]
+        lathe(acc, LAC, [(r + 0.002, z) for r, z in prof], n=14, c=(sx * 0.255, 0.0), cap_top=False,
+              cap_bottom=False, color=tuple(0.45 * v for v in CORD))
+        lamellar(acc, prof, z1 - 0.075, z1, 1, 9, c=(sx * 0.255, 0.0), color=color)
+    ellipsoid(acc, LAC, (sx * 0.25, 0.0, 1.42), (0.085, 0.08, 0.045), u=14, v=6, color=color)
 
 
 def emperor(acc):
-    """秦始皇：冕服（玄衣纁裳）、冕冠前後十二旒、拱手於胸前（寬袖下垂）、八字鬍與長鬚、左腰長劍（鞘尾與後擺拖地）。"""
-    robe(acc, BLACK_ROBE, RED_SKIRT, train=0.85)
+    """秦始皇：冕服（玄衣纁裳）——玄衣肩上日、月二章與背上星辰，朱緣；纁裳朱色蔽膝、大帶、綬帶與玉佩；冕冠前後十二旒、
+    朱纓結於頷下；拱手於胸前（寬袖下垂）、八字鬍與長鬚、左腰長劍（鞘尾與後擺拖地）。"""
+    robe(acc, BLACK_ROBE, RED_SKIRT, train=0.85, border=(0.16, 0.035, 0.015), mat="FigSilk")
     collar(acc, VERMILION)
-    cyl(acc, "Figures", (0, 0, 0.98), (0, 0, 1.07), 0.222, 0.217, n=32, sx=1.08, color=SILK)  # 大帶
-    beam(acc, "Figures", (0.05, 0.2, 0.98), (0.06, 0.25, 0.45), 0.06, 0.012, up=(0, 1, 0), color=SILK)  # 紳
-    beam(acc, "Figures", (0, 0.2, 0.96), (0, 0.27, 0.4), 0.3, 0.02, up=(0, 1, 0), color=VERMILION)  # 蔽膝
-    for s in (1, -1):  # 拱手：兩手在胸前相疊，指尖朝內，拇指朝上
-        arm(acc, (s * 0.23, 0, 1.38), (s * 0.29, 0.1, 1.13), (s * 0.1, 0.27, 1.09), 0.072, BLACK_ROBE,
-            fwd=(-s, 0.35, 0.12), dorsal=(0, 1, 0.1), cuff=VERMILION, wide=0.13)
-    head(acc, 1.6, bun=None, mustache=True, beard=0.2)
-    # 冕：冠卷、綖板（前低後高）、笄、前後各十二旒、兩側充耳
-    cyl(acc, "Figures", (0, -0.012, 1.66), (0, -0.012, 1.79), 0.083, 0.078, n=20, color=HAIR)
+    belt(acc, SILK, 0.98, 1.07, r=0.207)  # 大帶
+    beam(acc, CLOTH, (0.05, 0.2, 0.98), (0.06, 0.25, 0.45), 0.06, 0.012, up=(0, 1, 0), color=SILK)  # 紳
+    # 蔽膝：朱色，上窄下寬，緣與中央一道金色紋帶
+    hexa(acc, CLOTH, [(-0.13, 0.25, 0.42), (0.13, 0.25, 0.42), (0.13, 0.27, 0.42), (-0.13, 0.27, 0.42)],
+         [(-0.11, 0.2, 0.96), (0.11, 0.2, 0.96), (0.11, 0.22, 0.96), (-0.11, 0.22, 0.96)], color=VERMILION)
+    for zz in (0.5, 0.62, 0.74):
+        box(acc, CLOTH, (0, 0.268 - (zz - 0.42) * 0.09, zz), (0.2, 0.006, 0.018), color=GOLD)
+    for s in (1, -1):  # 綬：大帶兩側垂到膝下，末端各掛一枚玉璧
+        p0, p1 = Vector((s * 0.2, 0.13, 0.99)), Vector((s * 0.24, 0.2, 0.42))
+        beam(acc, CLOTH, p0, p1, 0.05, 0.008, up=(s, 0.3, 0), color=(0.30, 0.12, 0.05))
+        with acc.at(Matrix.Translation(p1 + Vector((0, 0.012, -0.05))) @ Matrix.Rotation(math.pi / 2, 4, "X")):
+            torus(acc, SKIN_M, 0.03, 0.012, n=16, m=6, color=JADE)
+    # 日、月二章（左肩日、右肩月），背上三星
+    for x, colr in ((-0.2, (0.62, 0.12, 0.03)), (0.2, (0.72, 0.68, 0.55))):
+        with acc.at(Matrix.Translation((x, 0.03, 1.39)) @ Matrix.Rotation(-0.35, 4, "X")):
+            cyl(acc, CLOTH, (0, 0, 0.0), (0, 0, 0.006), 0.035, 0.035, n=14, color=colr)
+    for x, zz in ((-0.07, 1.3), (0.0, 1.22), (0.07, 1.3)):
+        cyl(acc, CLOTH, (x, -0.155, zz), (x, -0.163, zz), 0.016, 0.016, n=10, color=GOLD)
+    for s in (1, -1):  # 拱手：兩手在胸前相疊，指尖朝內，拇指朝上；袂垂到膝上
+        drape_arm(acc, "FigSilk", (s * 0.23, 0, 1.38), (s * 0.29, 0.1, 1.13), (s * 0.1, 0.27, 1.09), 0.07,
+                  BLACK_ROBE, fwd=(-s, 0.35, 0.12), dorsal=(0, 1, 0.1), depth=0.44, mouth=0.1, cuff=VERMILION,
+                  folds=3.0 + 0.5 * s)
+    head(acc, 1.6, bun=None, mustache=True, beard=0.15)
+    # 冕：冠卷、綖板（前低後高、上玄下朱）、笄、前後各十二旒（玉珠與朱珠相間）、兩側充耳、朱纓
+    cyl(acc, CLOTH, (0, -0.012, 1.66), (0, -0.012, 1.79), 0.083, 0.078, n=24, color=HAIR)
     with acc.at(Matrix.Translation((0, 0, 1.82)) @ Matrix.Rotation(math.radians(-4), 4, "X")):
-        box(acc, "Figures", (0, 0, 0), (0.25, 0.5, 0.025), color=BLACK_ROBE)
-        box(acc, "Figures", (0, 0, -0.016), (0.24, 0.48, 0.01), color=VERMILION)
+        box(acc, LAC, (0, 0, 0), (0.25, 0.5, 0.025), color=BLACK_ROBE)
+        box(acc, CLOTH, (0, 0, -0.016), (0.24, 0.48, 0.01), color=VERMILION)
         for yy in (0.245, -0.245):
             for i in range(12):
                 x = -0.11 + 0.02 * i
-                cyl(acc, "Figures", (x, yy, -0.01), (x, yy, -0.2), 0.003, 0.003, n=3, caps=False, color=SILK)
-                for j in range(4):
-                    ellipsoid(acc, "Figures", (x, yy, -0.05 - 0.045 * j), (0.008, 0.008, 0.008), u=6, v=4,
+                cyl(acc, CLOTH, (x, yy, -0.01), (x, yy, -0.2), 0.002, 0.002, n=3, caps=False, color=SILK)
+                for j in range(6):
+                    ellipsoid(acc, SKIN_M, (x, yy, -0.04 - 0.03 * j), (0.0065, 0.0065, 0.0065), u=6, v=4,
                               color=JADE if j % 2 == 0 else VERMILION)
-    cyl(acc, "Figures", (-0.16, -0.012, 1.74), (0.16, -0.012, 1.74), 0.008, 0.008, n=8, color=GOLD)
+    bronze_add(acc, cyl, (-0.16, -0.012, 1.74), (0.16, -0.012, 1.74), 0.008, 0.008, n=8)  # 笄（金）
     for s in (1, -1):
-        cyl(acc, "Figures", (s * 0.12, 0.0, 1.8), (s * 0.12, 0.0, 1.62), 0.003, 0.003, n=3, caps=False, color=SILK)
-        ellipsoid(acc, "Figures", (s * 0.12, 0.0, 1.6), (0.016, 0.016, 0.022), u=8, v=5, color=JADE)
+        cyl(acc, CLOTH, (s * 0.12, 0.0, 1.8), (s * 0.12, 0.0, 1.62), 0.002, 0.002, n=3, caps=False, color=SILK)
+        ellipsoid(acc, SKIN_M, (s * 0.12, 0.0, 1.6), (0.014, 0.014, 0.02), u=8, v=5, color=JADE)
+        sweep(acc, CLOTH, [(s * 0.13, -0.01, 1.74), (s * 0.088, 0.0, 1.6), (s * 0.062, 0.028, 1.5),
+                           (s * 0.02, 0.05, 1.468), (0.0, 0.052, 1.466)], [0.003] * 5, [0.003] * 5, n=5,
+              color=VERMILION)  # 纓：沿兩頰外側繫於頷下
     # 長劍：佩於左腰，劍首向前上，劍鞘斜向後下，鞘尾拖在地上
     guard = Vector((-0.25, 0.1, 0.98))
     tip = Vector((-0.33, -0.78, 0.03))
     d = (tip - guard).normalized()
-    beam(acc, "Figures", guard, tip, 0.075, 0.03, up=(1, 0, 0), color=LACQUER)  # 漆鞘
+    beam(acc, LAC, guard, tip, 0.075, 0.03, up=(1, 0, 0), color=LACQUER)  # 漆鞘
     bronze_add(acc, beam, tip - d * 0.1, tip, 0.085, 0.04, up=(1, 0, 0))  # 鞘尾銅飾
     bronze_add(acc, box, tuple(guard - d * 0.01), (0.1, 0.04, 0.04))  # 劍格
     hilt = guard - d * 0.26
-    cyl(acc, "Figures", guard - d * 0.02, hilt, 0.016, 0.016, n=8, color=CORD)
+    cyl(acc, CLOTH, guard - d * 0.02, hilt, 0.016, 0.016, n=8, color=CORD)
     bronze_add(acc, cyl, hilt, hilt - d * 0.015, 0.035, 0.035, n=12)  # 劍首
 
 
+ARMOR = [(0.262, 0.78), (0.26, 0.9), (0.228, 0.99), (0.216, 1.06), (0.222, 1.18), (0.236, 1.3), (0.236, 1.37),
+         (0.19, 1.43), (0.1, 1.47)]  # 甲衣外形（sx 1.15、sy 0.8）
+
+
 def armored(acc, tunic):
-    """甲士的身體：綁腿、戰袍下擺（外擴、有褶）、漆甲與綴繩、披膊、右側髮髻與八字鬍。"""
-    legs(acc, (0.16, 0.14, 0.12), (0.1, 0.08, 0.07), z_top=0.62)
-    lathe(acc, "Figures", [(0.3, 0.44), (0.28, 0.55), (0.25, 0.75), (0.21, 1.0)], n=32, sy=0.85,
-          fold=(8, 0.05, 0.75), color=tunic)  # 戰袍下擺
-    lathe(acc, "Figures", [(0.26, 0.78), (0.255, 0.95), (0.21, 1.02), (0.215, 1.25), (0.235, 1.38), (0.17, 1.44),
-                           (0.08, 1.47)], n=32, sx=1.15, sy=0.8, color=LACQUER)  # 甲衣
-    for z in (0.86, 0.98, 1.12, 1.26):  # 甲片綴繩
-        cyl(acc, "Figures", (0, 0, z), (0, 0, z + 0.014), 0.24, 0.24, n=32, sx=1.12 * (1 if z > 1 else 1.04),
-            caps=False, color=CORD)
+    """甲士的身體（秦俑服制）：行縢綁腿與方口履、交領長襦的下擺（外擴、有褶）、札甲（朱色綴繩、甲片、甲釘）與披膊、
+    皮帶與銅帶鉤、盆領、右側髮髻與後腦髮辮、八字鬍。"""
+    legs(acc, WRAP, SHOE, z_top=0.62, wrap=WRAP)
+    lathe(acc, CLOTH, [(0.3, 0.44), (0.29, 0.5), (0.275, 0.6), (0.25, 0.75), (0.21, 1.0)], n=48, sy=0.85,
+          fold=(9, 0.07, 0.75), color=tunic)  # 長襦下擺
+    lathe(acc, LAC, ARMOR, n=40, sx=1.15, sy=0.8, color=tuple(0.45 * v for v in CORD))  # 甲片底下的朱色綴繩（襯）
+    lamellar(acc, ARMOR, 0.8, 1.38, 9, 22, sx=1.15, sy=0.8)
+    lathe(acc, LAC, [(0.237, 1.37), (0.19, 1.43), (0.1, 1.47)], n=32, sx=1.155, sy=0.805, cap_bottom=False,
+          color=LACQUER)  # 肩上的整片護肩
+    lathe(acc, CLOTH, [(0.238, 0.99), (0.236, 1.035)], n=40, sx=1.15, sy=0.8, color=(0.12, 0.08, 0.05))  # 皮帶
+    bronze_add(acc, box, (0.0, 0.195, 1.012), (0.05, 0.012, 0.028))  # 帶鉤
+    lathe(acc, CLOTH, [(0.07, 1.41), (0.085, 1.44), (0.075, 1.48), (0.06, 1.49)], n=20, sy=0.95,
+          color=tuple(0.8 * v for v in tunic))  # 盆領
     for s in (1, -1):
-        ellipsoid(acc, "Figures", (s * 0.25, 0, 1.36), (0.1, 0.1, 0.08), u=14, v=8, color=LACQUER)  # 披膊
-    head(acc, 1.6, bun="side", mustache=True)
+        pauldron(acc, s)
+    head(acc, 1.62, bun="side", mustache=True, braid=True)
 
 
 def guard_soldier(acc, tunic):
@@ -925,51 +1417,120 @@ def guard_soldier(acc, tunic):
     arm(acc, (-0.25, 0, 1.36), (-0.3, -0.01, 1.1), (-0.29, 0.03, 0.88), 0.058, tunic, fwd=(0, 0.1, -1),
         dorsal=(-1, 0, 0))
     base, top = Vector((0.3, 0.13, 0.02)), Vector((0.3, 0.13, 3.0))
-    cyl(acc, "Figures", base, top, 0.018, 0.016, n=8, color=(0.18, 0.11, 0.06))
+    cyl(acc, LAC, base, top, 0.018, 0.016, n=8, color=(0.18, 0.11, 0.06))
     bronze_add(acc, cyl, top, top + Vector((0, 0, 0.3)), 0.03, 0.002, n=8)  # 刺
     bronze_add(acc, beam, top - Vector((0, 0, 0.12)), top + Vector((0, 0.32, -0.08)), 0.012, 0.05)  # 戈
     bronze_add(acc, box, tuple(top - Vector((0, 0, 0.2))), (0.05, 0.05, 0.12))
 
 
-def official(acc, color, beard):
-    """文官：深衣、進賢冠（冠梁前傾），雙手執笏於胸前，八字鬍與長鬚。"""
-    robe(acc, color, color, shoe=HAIR)
+def official(acc, color, beard, seed=0.0):
+    """文官：深衣（白緣、背後有褶）、寬袖下垂成袂，雙手執笏於胸前；腹前垂紳、腰後垂綬；
+    長冠（劉氏冠，秦文官俑的板狀冠：前低後高、尾端向後下彎），朱纓繫於頷下；八字鬍與長鬚。"""
+    robe(acc, color, color, shoe=HAIR, border=SILK, seed=seed)
     collar(acc, SILK)
-    cyl(acc, "Figures", (0, 0, 1.0), (0, 0, 1.06), 0.212, 0.207, n=32, sx=1.08, color=HAIR)
+    belt(acc, HAIR, 1.0, 1.06)
     for s in (1, -1):
-        arm(acc, (s * 0.23, 0, 1.38), (s * 0.27, 0.1, 1.13), (s * 0.06, 0.25, 1.13), 0.066, color,
-            fwd=(-s * 0.5, 0.45, 0.75), dorsal=(s, 0.6, -0.2), cuff=SILK, wide=0.1)
-    beam(acc, "Figures", (0, 0.31, 1.08), (0, 0.33, 1.44), 0.07, 0.012, up=(0, 1, 0), color=(0.78, 0.74, 0.6))  # 笏
+        drape_arm(acc, CLOTH, (s * 0.23, 0, 1.38), (s * 0.27, 0.1, 1.13), (s * 0.06, 0.25, 1.13), 0.064, color,
+                  fwd=(-s * 0.5, 0.45, 0.75), dorsal=(s, 0.6, -0.2), depth=0.36, mouth=0.09, cuff=SILK,
+                  folds=3.0 + 0.5 * s + seed)
+    beam(acc, LAC, (0, 0.31, 1.08), (0, 0.33, 1.44), 0.07, 0.012, up=(0, 1, 0), color=(0.78, 0.74, 0.6))  # 笏
+    # 紳：大帶在腹前打結後垂下的兩條帶頭；後綬：腰後垂下的寬綬帶，貼著下裳（深度取下裳外形 × 褶的最大外凸）
+    for dx in (-0.035, 0.03):
+        path = [(dx, skirt_r(z) * 0.86 * 1.1 + 0.012, z) for z in (1.02, 0.85, 0.68, 0.55)]
+        sweep(acc, CLOTH, path, [0.02, 0.021, 0.022, 0.022], [0.004] * 4, n=6, color=HAIR)
+    path = [(0.012 * (1.03 - z), -(skirt_r(z) * 0.86 * 1.17 + 0.012), z) for z in (1.03, 0.9, 0.75, 0.6, 0.47)]
+    sweep(acc, CLOTH, path, [0.034, 0.037, 0.04, 0.042, 0.042], [0.004] * 5, n=6, color=(0.11, 0.05, 0.08))
     head(acc, 1.58, bun="top", mustache=True, beard=beard)
-    cyl(acc, "Figures", (0, -0.012, 1.67), (0, -0.016, 1.73), 0.075, 0.07, n=16, color=HAIR)  # 冠卷
-    beam(acc, "Figures", (0, -0.07, 1.71), (0, 0.08, 1.85), 0.11, 0.02, up=(0, 1, 0), color=HAIR)  # 冠梁
+    cyl(acc, LAC, (0, -0.012, 1.67), (0, -0.016, 1.72), 0.072, 0.066, n=20, color=HAIR)  # 冠卷（束髻）
+    crown = [(0, 0.06, 1.715), (0, 0.0, 1.735), (0, -0.06, 1.775), (0, -0.11, 1.825), (0, -0.15, 1.855),
+             (0, -0.185, 1.85), (0, -0.205, 1.82)]
+    sweep(acc, LAC, crown, [0.03, 0.036, 0.04, 0.042, 0.042, 0.04, 0.035], [0.007] * 7, n=8, color=HAIR)  # 長冠
+    for s in (1, -1):  # 冠纓：自冠卷兩側沿頰外繫於頷下
+        sweep(acc, CLOTH, [(s * 0.07, -0.01, 1.7), (s * 0.088, 0.0, 1.58), (s * 0.062, 0.028, 1.48),
+                           (s * 0.02, 0.05, 1.448), (0.0, 0.052, 1.446)], [0.003] * 5, [0.003] * 5, n=5,
+              color=VERMILION)
 
 
 def canopy_bearer(acc, robe_c, top_world_local):
     """華蓋侍從：雙手斜握長柄，傘蓋撐在皇帝頭頂（top_world_local = 傘頂在本人座標系的位置）。"""
-    legs(acc, (0.16, 0.14, 0.12), HAIR, z_top=0.62)
-    lathe(acc, "Figures", [(0.3, 0.4), (0.27, 0.55), (0.24, 0.75), (0.2, 1.0)], n=32, sy=0.85, fold=(8, 0.05, 0.75),
-          color=robe_c)
-    lathe(acc, "Figures", [(0.2, 0.95), (0.21, 1.25), (0.2, 1.38), (0.14, 1.44), (0.06, 1.48)], n=32, sx=1.2,
-          sy=0.76, color=robe_c)
-    cyl(acc, "Figures", (0, 0, 0.98), (0, 0, 1.04), 0.212, 0.207, n=32, color=HAIR)
+    legs(acc, WRAP, SHOE, z_top=0.62, wrap=WRAP)
+    lathe(acc, CLOTH, [(0.3, 0.4), (0.285, 0.48), (0.27, 0.55), (0.24, 0.75), (0.2, 1.0)], n=72, sy=0.85,
+          fold=robe_fold(0.85, 0.09, seed=1.7), color=robe_c)
+    lathe(acc, CLOTH, [(0.2, 0.95), (0.21, 1.25), (0.2, 1.38), (0.14, 1.44), (0.06, 1.48)], n=40, sx=1.2,
+          sy=0.76, fold=(11, 0.025, 1.2), color=robe_c)
+    lathe(acc, CLOTH, [(0.198, 1.03), (0.21, 1.08), (0.205, 1.14)], n=40, sx=1.2, sy=0.8, fold=(11, 0.05, 1.2),
+          cap_top=False, cap_bottom=False, color=robe_c)  # 束帶處上衣微鼓
+    collar(acc, tuple(0.6 * v for v in robe_c), z=1.43, width=1.2, depth=0.76,
+           prof=[(0.2, 0.95), (0.21, 1.25), (0.2, 1.38), (0.14, 1.44), (0.06, 1.48)])
+    belt(acc, HAIR, 0.98, 1.04, width=1.2)
+    for da, L in ((0.0, 0.32), (0.12, 0.26)):  # 帶結垂下的兩條帶頭（右後側），貼著下裳（外形 × 褶的最大外凸）
+        a = math.radians(-60) + da
+        path = []
+        for k in range(4):
+            z = 0.99 - L * k / 3
+            r = float(np.interp(z, [0.4, 0.48, 0.55, 0.75, 1.0], [0.3, 0.285, 0.27, 0.24, 0.2])) * 1.12 + 0.01
+            path.append((math.cos(a) * r, math.sin(a) * r * 0.85, z))
+        sweep(acc, CLOTH, path, [0.018] * 4, [0.004] * 4, n=6, color=HAIR)
     top = Vector(top_world_local)
     low = Vector((0.12, 0.25, 0.55))
     d = (top - low).normalized()
-    cyl(acc, "Figures", low, top, 0.022, 0.02, n=8, color=(0.25, 0.04, 0.02))
+    cyl(acc, LAC, low, top, 0.022, 0.02, n=8, color=(0.25, 0.04, 0.02))
     h1, h2 = low + d * 0.55, low + d * 0.95
-    arm(acc, (0.23, 0, 1.38), (0.32, 0.08, 1.12), tuple(h1 - Vector((0, 0.07, 0))), 0.06, robe_c,
-        fwd=(0, 1, 0), dorsal=(1, 0, 0))
-    arm(acc, (-0.23, 0, 1.38), (-0.14, 0.12, 1.28), tuple(h2 - Vector((0, 0.07, 0))), 0.06, robe_c,
-        fwd=(0, 1, 0), dorsal=(-1, 0, 0))
-    head(acc, 1.58, bun="top")
-    # 華蓋：黑頂、朱緣垂幔
-    c = (top.x, top.y)
-    lathe(acc, "Banner", [(1.3, top.z - 0.32), (0.9, top.z - 0.18), (0.25, top.z - 0.03), (0.0, top.z)],
-          n=32, c=c, cap_bottom=False, color=(0.03, 0.025, 0.025))
-    lathe(acc, "Banner", [(1.3, top.z - 0.62), (1.31, top.z - 0.32)], n=32, c=c, cap_top=False, cap_bottom=False,
-          color=VERMILION)
-    lathe(acc, "Banner", [(0.06, top.z), (0.04, top.z + 0.15), (0.0, top.z + 0.2)], n=10, c=c, color=GOLD)
+    # 袖子：有厚度的布（比手臂粗）、前臂段略往下垂
+    arm(acc, (0.23, 0, 1.38), (0.32, 0.08, 1.12), tuple(h1 - Vector((0, 0.07, 0))), 0.068, robe_c,
+        fwd=(0, 1, 0), dorsal=(1, 0, 0), cuff=tuple(0.6 * v for v in robe_c), wide=0.05)
+    arm(acc, (-0.23, 0, 1.38), (-0.14, 0.12, 1.28), tuple(h2 - Vector((0, 0.07, 0))), 0.068, robe_c,
+        fwd=(0, 1, 0), dorsal=(-1, 0, 0), cuff=tuple(0.6 * v for v in robe_c), wide=0.05)
+    head(acc, 1.6, bun="top")
+    canopy(acc, top, d)
+
+
+def canopy(acc, top, pole, R=1.3, ribs=16):
+    """華蓋（top = 頂心、pole = 柄的方向）：黑色蓋面由頂向外下斜，傘骨（ribs 根）之間的布略往下凹、外緣在骨間略內縮
+    成波狀；骨下有撐桿接到柄上的滑套；朱色垂簷（縱褶、上下鑲金邊、下緣在骨間下垂成弧）；每根骨尖垂一束流蘇
+    （繩、金結、朱穗）；頂上金色寶頂。"""
+    cx, cy, zt = top.x, top.y, top.z
+    zr = zt - 0.32  # 蓋緣高度
+    prof = [(R, zr), (0.95, zt - 0.2), (0.6, zt - 0.11), (0.25, zt - 0.03), (0.0, zt)]
+    pr, pz = [r for r, _ in reversed(prof)], [z for _, z in reversed(prof)]
+
+    def sag(x, y, z):
+        dx, dy = x - cx, y - cy
+        rr = math.hypot(dx, dy)
+        if rr < 1e-6:
+            return (x, y, z)
+        f = (math.atan2(dy, dx) * ribs / (2 * math.pi)) % 1.0
+        s = math.sin(math.pi * f) * rr / R
+        k = 1 - 0.035 * s * (rr / R) ** 2
+        return (cx + dx * k, cy + dy * k, z - 0.045 * s)
+
+    lathe(acc, "Banner", prof, n=ribs * 4, c=(cx, cy), cap_bottom=False, warp=sag, color=(0.03, 0.025, 0.025))
+    runner = top - pole * 0.6
+    for j in range(ribs):
+        a = 2 * math.pi * j / ribs
+        ca, sa = math.cos(a), math.sin(a)
+        rib = [Vector((cx + ca * r, cy + sa * r, float(np.interp(r, pr, pz)) - 0.012)) for r in (0.05, 0.3, 0.6, 0.95)]
+        rib += [Vector((cx + ca * R, cy + sa * R, zr - 0.01)), Vector((cx + ca * (R + 0.06), cy + sa * (R + 0.06), zr))]
+        sweep(acc, LAC, rib, [0.008] * 6, [0.008] * 6, n=4, color=(0.25, 0.04, 0.02))  # 傘骨（朱漆）
+        cyl(acc, LAC, runner, rib[2], 0.005, 0.005, n=4, caps=False, color=(0.25, 0.04, 0.02))  # 撐桿
+        tip = rib[-1]
+        cyl(acc, CLOTH, tip, tip - Vector((0, 0, 0.11)), 0.003, 0.003, n=4, caps=False, color=VERMILION)  # 流蘇
+        ellipsoid(acc, CLOTH, tip - Vector((0, 0, 0.125)), (0.014, 0.014, 0.018), u=6, v=4, color=GOLD)
+        cyl(acc, CLOTH, tip - Vector((0, 0, 0.14)), tip - Vector((0, 0, 0.3)), 0.01, 0.022, n=8, color=VERMILION)
+    # 垂簷：由蓋緣往下 0.285 m，下緣在骨間多垂 4.5 cm；32 道縱褶越往下越深
+    # 自蓋緣往下的距離（由下往上排）；金邊兩側各多一排，頂點色內插的漸層才不會拖長
+    rows = [0.285, 0.27, 0.255, 0.24, 0.232, 0.17, 0.09, 0.038, 0.03, 0.02, 0.0]
+    M = ribs * 8
+    pts, cols = [], []
+    for v in rows:
+        for i in range(M):
+            a = 2 * math.pi * i / M
+            hang = 0.045 * math.sin(math.pi * (i % 8) / 8) * v / 0.285
+            r = (R + 0.006 + 0.03 * v) * (1 + 0.025 * v / 0.285 * math.sin(32 * a))
+            pts.append((cx + math.cos(a) * r, cy + math.sin(a) * r, zr - v - hang))
+            cols.append(GOLD if v < 0.03 or 0.24 <= v <= 0.27 else VERMILION)
+    acc.add("Banner", pts, _grid_faces(len(rows), M, ccw=True), smooth=True, color=cols)
+    lathe(acc, "Banner", [(0.06, zt), (0.04, zt + 0.15), (0.0, zt + 0.2)], n=10, c=(cx, cy), color=GOLD)  # 寶頂
 
 
 def signal_officer(acc):
@@ -982,7 +1543,7 @@ def signal_officer(acc):
         dorsal=(-1, 0, 0))
     g = wrist + Vector((0, 0.07, 0.03))
     base, top = g - Vector((0, 0, 0.7)), g + Vector((0, 0, 2.2))
-    cyl(acc, "Figures", base, top, 0.018, 0.015, n=8, color=(0.18, 0.11, 0.06))
+    cyl(acc, LAC, base, top, 0.018, 0.015, n=8, color=(0.18, 0.11, 0.06))
     cloth(acc, "Banner", top - Vector((0, 0, 0.05)), (0.0, 1.25, 0.0), (0, 0, -0.85), 8, 4, 0.12,
           color=(0.55, 0.07, 0.03))
 
@@ -991,16 +1552,16 @@ def newton(acc):
     """牛頓（原著：也在台上）：及膝外套（justaucorps）、背心、馬褲、白長襪、及肩長捲假髮、白領巾；不留鬍。"""
     coat = (0.09, 0.055, 0.035)
     for s in (1, -1):
-        lathe(acc, "Figures", [(0.05, 0.06), (0.055, 0.25), (0.065, 0.5)], n=12, c=(s * 0.1, 0),
-              color=(0.72, 0.7, 0.64))
-        lathe(acc, "Figures", [(0.07, 0.46), (0.08, 0.62)], n=12, c=(s * 0.1, 0), color=coat)
+        lathe(acc, CLOTH, [(0.042, 0.06), (0.05, 0.17), (0.062, 0.3), (0.058, 0.42), (0.065, 0.5)], n=14,
+              c=(s * 0.1, 0), color=(0.72, 0.7, 0.64))
+        lathe(acc, CLOTH, [(0.07, 0.46), (0.08, 0.62)], n=14, c=(s * 0.1, 0), color=coat)
     shoes(acc, HAIR)
-    lathe(acc, "Figures", [(0.3, 0.5), (0.27, 0.62), (0.235, 0.78), (0.19, 0.98), (0.2, 1.22), (0.205, 1.36),
-                           (0.15, 1.42), (0.06, 1.48)], n=32, sx=1.15, sy=0.8, fold=(7, 0.05, 0.8), color=coat)
-    box(acc, "Figures", (0, 0.16, 1.05), (0.16, 0.03, 0.36), color=(0.25, 0.17, 0.08))  # 背心
+    lathe(acc, CLOTH, [(0.3, 0.5), (0.27, 0.62), (0.235, 0.78), (0.19, 0.98), (0.2, 1.22), (0.205, 1.36),
+                       (0.15, 1.42), (0.06, 1.48)], n=48, sx=1.15, sy=0.8, fold=(7, 0.05, 0.8), color=coat)
+    box(acc, CLOTH, (0, 0.16, 1.05), (0.16, 0.03, 0.36), color=(0.25, 0.17, 0.08))  # 背心
     for k in range(5):  # 鈕扣
-        ellipsoid(acc, "Figures", (0.1, 0.165, 0.9 + 0.08 * k), (0.011, 0.008, 0.011), u=8, v=4, color=GOLD)
-    box(acc, "Figures", (0, 0.13, 1.4), (0.08, 0.04, 0.1), color=(0.85, 0.84, 0.8))  # 領巾
+        bronze_add(acc, ellipsoid, (0.1, 0.165, 0.9 + 0.08 * k), (0.011, 0.008, 0.011), u=8, v=4)
+    box(acc, CLOTH, (0, 0.13, 1.4), (0.08, 0.04, 0.1), color=(0.85, 0.84, 0.8))  # 領巾
     arm(acc, (0.22, 0, 1.36), (0.29, 0.06, 1.1), (0.2, 0.2, 1.02), 0.06, coat, fwd=(-0.2, 1, 0.1),
         dorsal=(0, 0, 1), cuff=(0.75, 0.73, 0.68), wide=0.03)
     arm(acc, (-0.22, 0, 1.36), (-0.27, -0.01, 1.1), (-0.27, 0.03, 0.86), 0.06, coat, fwd=(0, 0.1, -1),
@@ -1009,23 +1570,23 @@ def newton(acc):
     head(acc, 1.58, hair=wig, bun=None)
     for s in (1, -1):  # 及肩長捲：兩側各一串捲
         for k in range(4):
-            ellipsoid(acc, "Figures", (s * 0.095, -0.03 + 0.005 * k, 1.55 - 0.055 * k), (0.045, 0.06, 0.04),
+            ellipsoid(acc, SKIN_M, (s * 0.095, -0.03 + 0.005 * k, 1.55 - 0.055 * k), (0.045, 0.06, 0.04),
                       u=12, v=7, color=wig)
     for k in range(3):
-        ellipsoid(acc, "Figures", (0, -0.085, 1.52 - 0.05 * k), (0.09, 0.05, 0.045), u=12, v=7, color=wig)
+        ellipsoid(acc, SKIN_M, (0, -0.085, 1.52 - 0.05 * k), (0.09, 0.05, 0.045), u=12, v=7, color=wig)
 
 
 def von_neumann(acc):
     """馮·諾伊曼：1950 年代深灰西裝、白襯衫、深色領帶、往後梳的短髮；不留鬍。右手抬起比劃。"""
     suit = (0.11, 0.11, 0.12)
     for s in (1, -1):
-        lathe(acc, "Figures", [(0.075, 0.06), (0.078, 0.4), (0.088, 0.75), (0.092, 0.92)], n=12, c=(s * 0.1, 0),
+        lathe(acc, CLOTH, [(0.075, 0.06), (0.078, 0.4), (0.088, 0.75), (0.092, 0.92)], n=14, c=(s * 0.1, 0),
               color=suit)
     shoes(acc, HAIR)
-    lathe(acc, "Figures", [(0.22, 0.72), (0.225, 0.9), (0.23, 1.15), (0.22, 1.36), (0.15, 1.42), (0.06, 1.47)],
-          n=32, sx=1.15, sy=0.85, color=suit)
-    beam(acc, "Figures", (0, 0.17, 1.42), (0, 0.205, 1.12), 0.1, 0.01, up=(0, 1, 0), color=(0.8, 0.8, 0.78))
-    beam(acc, "Figures", (0, 0.21, 1.4), (0, 0.215, 1.08), 0.04, 0.01, up=(0, 1, 0), color=(0.12, 0.03, 0.03))
+    lathe(acc, CLOTH, [(0.22, 0.72), (0.225, 0.9), (0.23, 1.15), (0.22, 1.36), (0.15, 1.42), (0.06, 1.47)],
+          n=40, sx=1.15, sy=0.85, color=suit)
+    beam(acc, CLOTH, (0, 0.17, 1.42), (0, 0.205, 1.12), 0.1, 0.01, up=(0, 1, 0), color=(0.8, 0.8, 0.78))
+    beam(acc, CLOTH, (0, 0.21, 1.4), (0, 0.215, 1.08), 0.04, 0.01, up=(0, 1, 0), color=(0.12, 0.03, 0.03))
     arm(acc, (0.23, 0, 1.36), (0.29, 0.06, 1.12), (0.19, 0.24, 1.14), 0.065, suit, fwd=(-0.3, 1, 0.35),
         dorsal=(0.3, -0.2, 1), cuff=(0.8, 0.8, 0.78), wide=0.005)
     arm(acc, (-0.23, 0, 1.36), (-0.27, -0.01, 1.1), (-0.26, 0.03, 0.85), 0.065, suit, fwd=(0, 0.1, -1),
@@ -1034,7 +1595,7 @@ def von_neumann(acc):
 
 
 def _fig_tris(acc):
-    return sum(len(f.verts) - 2 for m in ("Figures", "Bronze", "Banner") if m in acc.parts
+    return sum(len(f.verts) - 2 for m in ("Figures", "FigSkin", "FigLacquer", "FigSilk", "Bronze", "Banner") if m in acc.parts
                for f in acc.parts[m][0].faces)
 
 
@@ -1072,7 +1633,7 @@ def build_figures(acc):
                                                     ((0.20, 0.05, 0.03), (0.05, 0.07, 0.15), (0.08, 0.14, 0.09)),
                                                     (0.24, 0.12, 0.18))):
         with acc.at(place(x, y, z, rot)):
-            official(acc, c, beard)
+            official(acc, c, beard, seed=0.9 * k)
         done(f"official{k}")
     with acc.at(place(4.3, ey + 0.4, z, math.radians(-25))):
         signal_officer(acc)

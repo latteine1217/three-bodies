@@ -39,15 +39,20 @@ PLATFORM = {"center": (0.0, ORIGIN_Y + (_FY0 + _FY1) / 2), "size": (_FX1 - _FX0,
 
 # 部位編號 → (顏色, 粗糙度)。戰袍顏色依士兵隨機取 TUNICS 之一（秦俑出土彩繪的常見色）
 PALETTE = {
-    0: ((0.50, 0.33, 0.24), 0.6),   # 皮膚
+    0: ((0.46, 0.25, 0.14), 0.6),   # 皮膚（同城樓人物 tower.SKIN；原 0.50/0.33/0.24 在較亮的天空下像石膏）
     1: ((0.45, 0.10, 0.07), 0.85),  # 戰袍（實際顏色見 TUNICS）
-    2: ((0.035, 0.03, 0.028), 0.35),  # 漆皮甲
+    2: ((0.035, 0.03, 0.028), 0.5),  # 漆皮甲（半光澤；0.35 在較亮的天空下反出整片白光）
     3: ((0.30, 0.20, 0.11), 0.6),   # 旗桿
     4: ((0.82, 0.80, 0.74), 0.9),   # 白旗
     5: ((0.018, 0.018, 0.02), 0.9),  # 黑旗
     6: ((0.02, 0.016, 0.014), 0.5),  # 髮髻
     7: ((0.16, 0.14, 0.12), 0.9),   # 綁腿與鞋
     8: ((0.42, 0.07, 0.05), 0.7),   # 甲片綴繩與腰帶（朱紅）
+    # 以下只在近景高細節士兵（SoldierBody_H 等）出現，面積小，遠景代理不畫
+    9: ((0.035, 0.02, 0.012), 0.3),  # 虹膜
+    10: ((0.38, 0.18, 0.12), 0.5),  # 唇（只比膚色略紅）
+    11: ((0.42, 0.37, 0.32), 0.3),  # 眼白
+    12: ((0.40, 0.28, 0.14), 0.45),  # 青銅帶鉤
 }
 TUNICS = [(0.40, 0.12, 0.08), (0.14, 0.24, 0.14), (0.22, 0.12, 0.22), (0.12, 0.17, 0.28)]
 
@@ -118,6 +123,22 @@ class Builder:
                                   @ Matrix.Diagonal((x1 - x0, z1 - z0, 1.0, 1.0)))
         self._tag(g["verts"], part, 1, False)
 
+    def add_acc(self, acc, seg):
+        """併入 tower.Acc 建的網格：頂點顏色是 part_code() 的部位編碼色，解碼成 _part，標上 _seg。"""
+        for bm, _, col in acc.parts.values():
+            vmap = {}
+            for v in bm.verts:
+                r, g, b, _ = v[col]
+                if abs(g - CODE_GB[0]) > 1e-4 or abs(b - CODE_GB[1]) > 1e-4:
+                    raise RuntimeError(f"頂點顏色 {tuple(v[col])} 不是部位編碼色（tower 的函式漏傳了 part_code？）")
+                nv = self.bm.verts.new(v.co)
+                nv[self.part], nv[self.seg] = float(round(r * 100)), float(seg)
+                vmap[v] = nv
+            for f in bm.faces:
+                self.bm.faces.new([vmap[v] for v in f.verts]).smooth = f.smooth
+            bm.free()
+        acc.parts = {}
+
     def mesh(self, name):
         me = bpy.data.meshes.new(name)
         self.bm.to_mesh(me)
@@ -147,6 +168,69 @@ def soldier_body(lod):
     if hi:
         b.sphere((-0.055, 0.02, 1.735), 0.045, 6, u=8, v=5)  # 右側髮髻（秦俑式）
     return b.mesh(f"SoldierBody_L{lod}")
+
+
+CODE_GB = (0.123, 0.456)
+
+
+def part_code(pid):
+    """部位編號 → 編碼色（r = 編號 / 100，g、b 固定）：讓 tower.py 以顏色為參數的建模函式直接產生帶部位的網格。"""
+    return (pid / 100.0, *CODE_GB)
+
+
+def soldier_body_hi():
+    """近景高細節士兵（鏡頭周圍 WIN_HI × WIN_HI 格，見 army.js）：與 LOD0 同輪廓、同部位分區（遠景代理依高度上色：
+    腿 < 0.5 m、戰袍 0.5~0.8、甲 0.8~1.43、腰帶 0.99~1.04、以上皮膚；頭心 1.61 m），細節換成寫實的秦俑服制：
+    方口履、有褶的長襦下擺、甲裙與胸甲（甲片、甲釘由網頁端 shader 依局部座標畫）、層疊的披膊、腰帶與青銅帶鉤、
+    盆領、tower.head 的寫實頭部（右側髮髻、後腦髮辮、八字鬍）。以 tower 慣例（面向 +Y）建好後轉 180°。"""
+    acc = tower.Acc()
+    P = part_code
+    with acc.at(Matrix.Rotation(math.pi, 4, "Z")):
+        tower.legs(acc, P(7), P(7), z_top=0.62, vary=False)  # 行縢的斜紋由網頁端 shader 畫（省 1.7k 三角形）
+        tower.lathe(acc, tower.CLOTH, [(0.275, 0.45), (0.272, 0.5), (0.258, 0.62), (0.24, 0.75), (0.2, 1.0)], n=40,
+                    fold=(11, 0.07, 0.72), color=P(1))  # 長襦下擺
+        tower.lathe(acc, tower.CLOTH, [(0.258, 0.8), (0.252, 0.88), (0.236, 0.96), (0.226, 1.02)], n=36,
+                    color=P(2))  # 甲裙
+        tower.lathe(acc, tower.CLOTH, [(0.21, 0.98), (0.205, 1.04), (0.213, 1.12), (0.228, 1.24), (0.236, 1.33),
+                                       (0.232, 1.39), (0.2, 1.425), (0.13, 1.452)], n=36, sx=1.3, sy=0.95,
+                    color=P(2))  # 胸甲
+        tower.lathe(acc, tower.CLOTH, [(0.213, 0.99), (0.212, 1.04)], n=36, sx=1.3, sy=0.95, color=P(8))  # 腰帶
+        tower.box(acc, tower.CLOTH, (0.0, 0.205, 1.015), (0.05, 0.012, 0.03), color=P(12))  # 帶鉤
+        for s in (1, -1):  # 披膊：三層向下外擴的甲環，罩住上臂上段
+            for k in range(3):
+                z1 = 1.44 - 0.06 * k
+                tower.lathe(acc, tower.CLOTH, [(0.084 + 0.008 * k, z1 - 0.075), (0.072 + 0.008 * k, z1)], n=14,
+                            c=(s * 0.262, 0.0), cap_top=False, color=P(2))
+            tower.ellipsoid(acc, tower.CLOTH, (s * 0.255, 0.0, 1.425), (0.08, 0.075, 0.04), u=14, v=5, color=P(2))
+        tower.lathe(acc, tower.CLOTH, [(0.07, 1.41), (0.085, 1.435), (0.074, 1.47), (0.058, 1.48)], n=18,
+                    color=P(1))  # 盆領
+        pal = {"skin": (tower.SKIN_M, P(0)), "hair": (tower.SKIN_M, P(6)), "lip": (tower.SKIN_M, P(10)),
+               "sclera": (tower.SKIN_M, P(11)), "iris": (tower.SKIN_M, P(9)), "cord": (tower.CLOTH, P(8)),
+               "vary": False}
+        tower.head(acc, 1.61, bun="side", mustache=True, braid=True, pal=pal, res=1)
+    b = Builder()
+    b.add_acc(acc, 0)
+    return b.mesh("SoldierBody_H")
+
+
+def soldier_arm_hi(side):
+    """近景高細節的手臂（與 soldier_arm 同肩、同手的位置與旗桿、旗面）：袖管在肘部有皺、袖口、手腕，握住旗桿的拳。"""
+    acc = tower.Acc()
+    P = part_code
+    sx, hx = side * SHOULDER_X, side * HAND[0]
+    path = tower.bend((sx, 0.0, SHOULDER_Z), (side * 0.292, 0.008, 1.08), (hx, 0.0, HAND[2] + 0.07), k=12)
+    m = len(path)
+    rr = [(0.064 - 0.016 * k / (m - 1)) * (1 + 0.07 * math.sin(math.pi * 5 * k / (m - 1))
+                                          * math.exp(-((k / (m - 1) - 0.5) / 0.2) ** 2)) for k in range(m)]
+    tower.sweep(acc, tower.CLOTH, path, rr, rr, n=12, color=P(1))
+    tower.cyl(acc, tower.SKIN_M, (hx, 0.0, HAND[2] + 0.08), (hx, 0.0, HAND[2] + 0.03), 0.028, 0.027, n=10,
+              caps=False, color=P(0))  # 手腕
+    tower.fist(acc, (hx, 0.0, HAND[2]), side, color=P(0), mat=tower.SKIN_M)
+    b = Builder()
+    b.add_acc(acc, 0)
+    b.cyl((hx, 0, 0.15), (hx, 0, 2.32), 0.018, 0.016, 3, seg=1, n=8)  # 旗桿
+    b.flag(hx + FLAG["x0"], hx + FLAG["x1"], FLAG["z0"], FLAG["z1"], 4 if side > 0 else 5)
+    return b.mesh(f"SoldierArm{'W' if side > 0 else 'B'}_H")
 
 
 def soldier_arm(side, lod):
@@ -391,10 +475,11 @@ def main():
     soldier_material()
     bodies = [soldier_body(lod) for lod in (0, 1)]
     arms = {"W": [soldier_arm(1, lod) for lod in (0, 1)], "B": [soldier_arm(-1, lod) for lod in (0, 1)]}
+    hi = [soldier_body_hi(), soldier_arm_hi(1), soldier_arm_hi(-1)]
     # 匯出用的原件（不參與算圖）：放進隱藏的集合
     parts = bpy.data.collections.new("SoldierParts")
     scene.collection.children.link(parts)
-    for me in bodies + arms["W"] + arms["B"]:
+    for me in bodies + arms["W"] + arms["B"] + hi:
         o = bpy.data.objects.new(me.name, me)
         o.data.materials.append(bpy.data.materials["Soldier"])
         parts.objects.link(o)
