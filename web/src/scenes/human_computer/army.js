@@ -346,6 +346,16 @@ float hiBlend(ivec2 c) {
   const float XW = ${XFADE.toFixed(2)};
   return clamp((w - hashc(c, 47) * (1.0 - XW)) / XW, 0.0, 1.0);
 }
+// 以格心上方 1.8 m、半徑 2.6 m 的球包住一名士兵的所有姿勢（大旗外緣距球心 ≤ 2.4 m、腳 ≤ 1.9 m），判斷是否整個在
+// 投影的左、右、上、下平面之外（平面法線長度由投影矩陣的列求得，透視與正交投影皆適用；前後不剔除，交給裁切）
+bool soldierCulled(vec3 C) {
+  const float RS = 2.6;
+  vec4 q = projectionMatrix * (viewMatrix * vec4(C.x, 1.8, C.z, 1.0));
+  mat4 P = projectionMatrix;
+  vec3 r0 = vec3(P[0][0], P[1][0], P[2][0]), r1 = vec3(P[0][1], P[1][1], P[2][1]), r3 = vec3(P[0][3], P[1][3], P[2][3]);
+  float mx = RS * max(length(r0 - r3), length(r0 + r3)), my = RS * max(length(r1 - r3), length(r1 + r3));
+  return q.x - q.w > mx || -q.x - q.w > mx || q.y - q.w > my || -q.y - q.w > my;
+}
 // 第 gl_InstanceID 名士兵：窗口內的格子 → 世界座標與法線；格子沒人時整個士兵縮到地底一點（退化三角形不會被畫出），
 // 不持有的旗桿、旗面同樣整塊縮到地底
 // HI：高細節網格，實例對應 uWinHi 的格子，畫 b > 0 的人；XFADE：LOD0 網格對應 uWinHi，畫漸變中（0 < b < 1）的人；
@@ -369,6 +379,8 @@ vec3 soldierWorld(inout vec3 n, out ivec2 c, out Look L) {
   bool skip = gBlend > 0.0;
 #endif
 #endif
+  // 整名士兵（含舉起的大旗）都在視錐（陰影貼圖的 draw 則是陰影相機的視錐）左右上下四面之外：不算外觀與姿勢
+  if (soldierCulled(cellCenter(c))) { L = Look(vec2(0.0), uWhite, uBlack, 0, 0, -1.0); return vec3(0.0, -1.0e4, 0.0); }
   L = cellLook(c);
   vec3 p = position;
   bool vis = poseLocal(p, n, L, hashc(c, 5) * 6.283);
@@ -1223,6 +1235,21 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
 }
 `;
 
+// 遠景盒子的正面模式（鏡頭在盒外）：DDA 的交點一定在盒子正面之後，寫入的深度 ≥ 光柵化的深度（depth_greater），
+// GPU 仍可在執行著色器前以光柵化的深度做深度測試，被城樓、近景士兵等擋住的像素不必走 DDA。
+// 寫 gl_FragDepth 而不宣告的話一律延後到著色器之後測試（每個被擋住的像素也付全額）
+const CD_EXT = '#extension GL_EXT_conservative_depth : require\n';
+const FRONT_DEPTH = CD_EXT + 'layout (depth_greater) out highp float gl_FragDepth;\n';
+// 啟用 EXT_conservative_depth；回傳是否可用。three 把材質的 GLSL 接在自己的前言（precision 等）之後，而 ESSL 3 的
+// #extension 必須在第一個非前處理器符號之前：送進 WebGL 前把它移到 #version 之後（只動含這一行的著色器）
+export function enableConservativeDepth(renderer) {
+  if (!renderer.extensions.has('EXT_conservative_depth')) return false;
+  const gl = renderer.getContext(), shaderSource = gl.shaderSource.bind(gl), V = '#version 300 es\n';
+  gl.shaderSource = (sh, code) => shaderSource(sh, code.includes(CD_EXT) && code.startsWith(V)
+    ? V + CD_EXT + code.slice(V.length).replace(CD_EXT, '') : code);
+  return true;
+}
+
 // 空氣透視取天空色的方向：壓到地平線以上（引擎的 FOG 直接取視線方向，鏡頭在高空時遠方地面會融入地平線以下的暗藍）
 const HAZE = /* glsl */ `
 vec3 hazeDir(vec3 v) { v = normalize(v); v.y = max(v.y, 0.03); return normalize(v); }
@@ -1298,7 +1325,8 @@ function reliefTexture() {
 
 // meta：public/scenes/human_computer/meta.json；zone：{ tex, rect: [i0, j0, w, h] }
 // dirt、grass、mud、crack：地面貼圖 { diff, nor }
-export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir }) {
+// conservativeDepth：可用 EXT_conservative_depth（見 FRONT_DEPTH）
+export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir, conservativeDepth = false }) {
   if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
   const pal = (k) => new THREE.Color(...meta.palette[k].color);
   const ARMY = ARMY_SRC.replace('__N_SIDE__', String(meta.n_side)).replace('__AISLE__', String(meta.aisle));
@@ -1454,12 +1482,12 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
   const near = new THREE.Group();   // 近景各層：bench_hc 以 near.visible 一次切換
   near.add(makeNear('L0', WIN * WIN, 'L0'), nearHi, nearXf);
 
-  // 遠景盒子：只畫背面（鏡頭在盒內也有片段），實際表面由 armyTrace 決定
+  // 遠景盒子：鏡頭在盒內時畫背面（才有片段），盒外時畫正面（見 FRONT_DEPTH）；實際表面由 armyTrace 決定
   const box = new THREE.BoxGeometry(2 * meta.half, TOP, 2 * meta.half);
   box.translate(0, TOP / 2, 0);
-  const farMat = hook(new THREE.MeshStandardMaterial({ side: THREE.BackSide }), null, (shader) => {
+  const makeFar = (front) => hook(new THREE.MeshStandardMaterial({ side: front ? THREE.FrontSide : THREE.BackSide }), null, (shader) => {
     Object.assign(shader.uniforms, U);
-    shader.fragmentShader = shader.fragmentShader
+    shader.fragmentShader = (front ? FRONT_DEPTH : '') + shader.fragmentShader
       .replace('//__MAT_DECL__', 'uniform mat4 projectionMatrix;\n' + ARMY + GROUND + TRACE)   // three 只在 vertex shader 預先宣告
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         vec3 ddaAlb, ddaNW, ddaWPos; float ddaRough, ddaShadow, ddaAO;
@@ -1468,7 +1496,11 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
         if (!armyTrace(cameraPosition, ddaRd, ddaAlb, ddaNW, ddaRough, ddaShadow, ddaAO, ddaWPos))
           discard;
         vec3 ddaView = -(viewMatrix * vec4(ddaWPos, 1.0)).xyz;
-        { vec4 clip = projectionMatrix * viewMatrix * vec4(ddaWPos, 1.0); gl_FragDepth = clip.z / clip.w * 0.5 + 0.5; }
+        { vec4 clip = projectionMatrix * viewMatrix * vec4(ddaWPos, 1.0); gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
+          #ifdef FAR_FRONT
+          gl_FragDepth = max(gl_FragDepth, gl_FragCoord.z);
+          #endif
+        }
         #define vViewPosition ddaView
         #define vWPos ddaWPos`)
       .replace('#include <color_fragment>', 'diffuseColor.rgb = ddaAlb;')
@@ -1481,9 +1513,12 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
         reflectedLight.indirectDiffuse *= ddaAO; reflectedLight.indirectSpecular *= ddaAO * gEnvSpec;`);
     fixHaze(shader);
-  }, 'hc-far');
-  const far = new THREE.Mesh(box, farMat);
+  }, front ? 'hc-far-front' : 'hc-far');
+  const farBack = makeFar(false), farFront = conservativeDepth ? makeFar(true) : null;
+  if (farFront) farFront.defines = { FAR_FRONT: '' };
+  const far = new THREE.Mesh(box, farBack);
   far.frustumCulled = false;
+  far.renderOrder = 0.5;   // 其他不透明物件之後：正面模式靠它們已寫入的深度提早剔除
 
   // 地面：與遠景共用 groundSurf；方陣內（有士兵的格子）環境光遮蔽 0.55，與遠景一致
   // 方陣範圍內（近景窗口除外）不畫：那裡的地面由遠景的 DDA 畫（含解析陰影）。兩者同時畫的話，3 km 外 24 位元深度
@@ -1536,6 +1571,9 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
     nearHi.visible = nearXf.visible = hiOn;
     U.uWinHi.value.set(hi - WIN_HI / 2, hj - WIN_HI / 2, WIN_HI, hiOn ? 1 : 0);
     U.uHiFade.value.set(hx, hz, wy, 0);
+    // 遠景盒子：鏡頭在盒外（留 1 m，近裁切面不會切到正面）時畫正面，否則畫背面
+    const P = camera.position, out = Math.max(Math.abs(P.x), Math.abs(P.z)) > meta.half + 1 || P.y > TOP + 1 || P.y < -1;
+    far.material = out && farFront ? farFront : farBack;
   }
 
   // 顯示陣列的紅色警報：從場景時間 t 起閃動；null = 關（鏡頭腳本與測試用）

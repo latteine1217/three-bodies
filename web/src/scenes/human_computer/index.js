@@ -9,7 +9,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { shared, tex, texturesLoaded, hook } from '../../engine/shaderlib.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
-import { createArmy, gridHelpers, fixHaze } from './army.js';
+import { createArmy, gridHelpers, fixHaze, enableConservativeDepth } from './army.js';
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
@@ -86,7 +86,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const gltf = new GLTFLoader();
   const [soldierGlb, platformGlb, cavalryGlb, clockGlb] = await Promise.all(
     ['soldier', 'platform', 'cavalry', 'clock'].map((k) => gltf.loadAsync(DIR + k + '.glb')));
-  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir });
+  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir,
+    conservativeDepth: enableConservativeDepth(renderer) });
   const groundDetail = createGroundDetail({ army });
   scene.add(army.ground, army.near, army.far, groundDetail.group);
   const platformMeshes = [];
