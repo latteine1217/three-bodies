@@ -20,10 +20,10 @@ const FPS = 30;
 const EXPOSURE = Math.pow(2, -0.2);   // 單一太陽、光源強度 4（實測 −0.6 時整體偏暗）
 const TAU_SCRIPT = 0.1;                // 電影版的傳令反應時間：一次完整運算 238 τ ≈ 24 s
 const SCRIPT = {
-  orders: [{ t: 11, a: 181, b: 107, cin: 0 }],   // 181 + 107 = 288，最高位進位 C8 = 1
-  start: 40,                                      // 全陣啟動
+  orders: [{ t: 25.5, a: 181, b: 107, cin: 0 }],  // 181 + 107 = 288，最高位進位 C8 = 1；~24 s 後（t ≈ 49.5）算完
+  start: 53,                                      // 全陣啟動：波以 400 m/s 從中央擴散，t ≈ 60 到達南端主幹的鏡頭
 };
-const FRAMES = 80 * FPS;
+const FRAMES = 115 * FPS;
 
 export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say }) {
   say('載入場景資料…');
@@ -161,18 +161,31 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const bitX = (k) => zoneX(16 + (7 - k) * 15 + 7);
   const zoneZ = HALF - (zj0 + 1 + 6) * S;                   // 電路區中線
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  // 城樓座標見 blender/scenes/human_computer/tower.py：台中心 Z ≈ HALF + 55、觀台面 28 m、秦始皇站在 (0, 28, HALF + 18.4)
+  // 面向北方（−Z）。時鐘鼓樓在主幹交叉口 (6.6, 0, −6.6)。labels：該鏡頭顯示部件標籤
+  const EMP = V(0, 29.4, HALF + 18.4), DRUM = V(6.6, 6, -6.6);
   const SHOTS = [
-    // 城樓觀台：站在秦始皇與隨從後方（觀台面高 28 m），越過他們望向待命的大軍，鏡頭緩緩右移
-    { t0: 0, t1: 10, fov: 42, from: [V(-3.5, 29.7, HALF + 25.5), V(-24, 0, HALF - 260)], to: [V(3.5, 29.7, HALF + 25), V(16, 0, HALF - 260)] },
+    // 城樓外觀：從西南（受光面）緩緩繞行，大軍在背後待命
+    { t0: 0, t1: 7, fov: 40, from: [V(-150, 30, HALF + 180), V(0, 22, HALF + 50)], to: [V(-95, 44, HALF + 205), V(0, 24, HALF + 45)] },
+    // 秦始皇近景：懸在觀台前方，面對皇帝與華蓋
+    { t0: 7, t1: 15, fov: 32, from: [V(-5, 30.6, HALF + 10), EMP], to: [V(3, 30.2, HALF + 11.5), EMP] },
+    // 觀台：站在秦始皇與隨從後方，越過他們望向待命的大軍，鏡頭緩緩右移
+    { t0: 15, t1: 24, fov: 42, from: [V(-3.5, 29.7, HALF + 25.5), V(-24, 0, HALF - 260)], to: [V(3.5, 29.7, HALF + 25), V(16, 0, HALF - 260)] },
     // 加法器：下令後跟著進位鏈由東（bit 0）往西（bit 7）
-    { t0: 10, t1: 38, fov: 50, from: [V(bitX(0) + 6, 24, zoneZ + 30), V(bitX(0), 0, zoneZ - 2)],
+    { t0: 24, t1: 52, fov: 50, from: [V(bitX(0) + 6, 24, zoneZ + 30), V(bitX(0), 0, zoneZ - 2)],
       to: [V(bitX(7) - 4, 26, zoneZ + 30), V(bitX(7) - 8, 0, zoneZ - 2)] },
-    // 陣前：站在通道上，看啟動波從中央傳到前排
-    { t0: 38, t1: 54, fov: 55, from: [V(118, 1.7, HALF - 5), V(60, 1.5, HALF - 60)], to: [V(104, 1.7, HALF - 5), V(40, 2.5, HALF - 60)] },
-    // 升空：從觀陣台後方升到 900 m，俯瞰全陣
-    { t0: 54, t1: 80, fov: 50, from: [V(0, 45, HALF + 110), V(0, 0, HALF - 300)], to: [V(0, 900, HALF + 900), V(0, 0, HALF - 2600)] },
+    // 南北主幹：站在主幹西緣上方，看啟動波從中央傳來、輕騎兵開始奔馳
+    { t0: 52, t1: 68, fov: 55, from: [V(-13, 7, HALF - 380), V(6, 1.5, HALF - 900)], to: [V(-13, 9, HALF - 440), V(6, 1.5, HALF - 1000)] },
+    // 升空：從城樓上方升到 1400 m；顯示陣列的綠色進度條（啟動後 12~22 s）在下方延伸，之後開標籤
+    { t0: 68, t1: 86, fov: 50, from: [V(0, 60, HALF + 110), V(0, 0, HALF - 300)], to: [V(0, 1400, HALF + 700), V(0, 0, HALF - 2400)],
+      labels: 74 },
+    // 部件巡覽：650 m 高由西南繞到東南（1300 m 時空氣透視讓部件幾乎分不出來），俯看中央 CPU 與外圍各部件
+    { t0: 86, t1: 102, fov: 55, from: [V(-700, 650, 850), V(0, 0, -50)], to: [V(700, 600, 750), V(0, 0, -150)], labels: 86 },
+    // 時鐘：降到主幹交叉口的鼓樓，四條主幹上的騎兵奔流
+    { t0: 102, t1: 115, fov: 50, from: [V(90, 140, 160), DRUM], to: [V(34, 22, 48), V(6.6, 8, -6.6)] },
   ];
   const ease = (x) => x * x * (3 - 2 * x);
+  const shotLabels = (t) => { const s = SHOTS.find((x) => t < x.t1); return s?.labels !== undefined && t >= s.labels; };
   const _p = new THREE.Vector3(), _l = new THREE.Vector3();
   function shotCamera(t) {
     const s = SHOTS.find((x) => t < x.t1) ?? SHOTS[SHOTS.length - 1];
@@ -329,7 +342,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     sky.update(skyState, camera);
     if (panel) panel.refresh(cinematic, settledSum(), live, lastOrder);
     composer.render();
-    labels.setVisible(cinematic ? params.has('labels') : labelsOn);
+    labels.setVisible(cinematic ? params.has('labels') || shotLabels(tNow) : labelsOn);
     labels.render(renderer, camera);
   }
 

@@ -85,11 +85,11 @@ check(await settle(3), '收斂到 1 + 1 + 1 = 3');
 
 console.log('=== 回到電影鏡頭再接手（review 1、4）===');
 await page.evaluate(() => { const b = document.querySelector('#play'); if (b.textContent === '暫停') b.click(); });
-await page.$eval('#time', (el) => { el.value = 1201; el.oninput(); });
+await page.$eval('#time', (el) => { el.value = 1561; el.oninput(); });
 await page.keyboard.press('KeyC');
 await sleep(500);
 check(await page.evaluate(() => !document.body.classList.contains('free')), '回到電影鏡頭');
-check((await clock()).includes('181 + 107 = 288'), `電影第 1201 幀重播腳本：${await clock()}`);
+check((await clock()).includes('181 + 107 = 288'), `電影第 1561 幀重播腳本：${await clock()}`);
 await page.keyboard.press('KeyC');
 await sleep(300);
 check((await page.inputValue('#hc-a')) === '181' && (await page.inputValue('#hc-b')) === '107', '接手時面板同步為腳本的 181、107');

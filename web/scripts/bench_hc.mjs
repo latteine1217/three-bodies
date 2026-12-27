@@ -17,7 +17,7 @@ const r = await p.evaluate(() => {
   };
   const reset = () => { d.army.far.visible = d.army.near.visible = true; };
   const out = {};
-  for (const f of [150, 600, 1500, 1700, 2300]) {
+  for (const f of [120, 330, 600, 1100, 1850, 2400, 2850, 3300]) {
     const ms = Object.fromEntries(Object.keys(cfg).map((k) => [k, []]));
     for (let round = 0; round < 5; round++) {
       for (const [k, set] of Object.entries(cfg)) {
