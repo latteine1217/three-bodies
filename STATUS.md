@@ -183,10 +183,24 @@
 - 人列計算機第二輪完成：`renders/web_human_computer_v2.mp4`（1080p30，115 s，幀在 `renders/web_hc_frames_v2/`；第一輪 v1 檔保留）。
   待使用者看片與自由視角試玩。可再提升：人物仍為風格化低多邊形；鏡頭腳本未用 `army.alarm`（只有開始時間）；遠景盒寫
   gl_FragDepth 使 early-z 失效（城樓地板後的像素仍跑 DDA，要救回需 composer 開 stencil，改 engine/post.js）。
-- 人列計算機第三輪（寫實度，2026-12-27 派工）：使用者認為最出戲依序是地面、天空、近看士兵。三個 worker 並行：
-  w-hc-sky（HDRI 雲天、地平線色帶、遠方丘陵，port 5191）、w-hc-ground（groundSurf 多尺度、近處草叢碎石，port 5192）、
-  w-hc-figures（士兵與城樓人物近景寫實，外形與顏色分區不變，port 5193）。任務單在 scratchpad/tasks/hc-{sky,ground,figures}.md，
-  worktree 在 ~/.herdr/worktrees/three-bodies/agent-hc-*；合併後重跑 bench、重錄、派 reviewer。
+- 人列計算機第三輪（寫實度）：三個 worker 都已合併（天空 de9e1f5、地面兩輪、人物兩輪）。正在錄
+  `renders/web_hc_frames_v3/` → `renders/web_human_computer_v3.mp4`（v1、v2 保留）。待做：天空與地面的 review
+  rv-review-hc-r3-env（agy，需使用者登入 t10n 後送任務；送任務時加上人物的 diff 與下列確定性問題）。
+  - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
+    43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
+    舊引擎 LUT 每列 2.8°、地平線上下兩列差 10 倍且有取樣雜訊，就是地平線帶直紋橫帶的根因。環境光因此變亮（0.38→0.63）。
+  - 遠景：horizon.js 程序生成黃土塬、低丘、山脈到 160 km，當背景畫（不寫深度、外圈先畫），空氣透視濃度乘 exp(−h/600 m)；
+    camera.far 30000→60000。
+  - 地面：groundSurf 多尺度程序色、照片貼圖只取細節比例（不重複）、三尺度起伏法線；總線蹄印帶、道路車轍；ground_detail.js
+    鏡頭 25 m 內的草叢碎石（依世界格雜湊、確定性）。遠景 DDA 地面足跡改用 dFdx(rayDir)，近景窗口接縫平均 6→1/255。
+  - 遠方方陣從城樓看呈粉白的根因：volume LOD 比逐人幾何模式亮 30~45%（漆面粗糙度 0.4 把高光攤到整片人群、固定 30%
+    頭髮比例使斜看時臉露出 2.5 倍、代理圓柱頂蓋用頸部膚色）。修後兩模式差 ~5%。
+  - 人物：tower.py 以 SDF 建頭臉、交領褶袍、札甲鉚釘、秦始皇十二旒冕與下垂的袂、華蓋 16 骨垂簷流蘇；士兵新增高細節層 H
+    （鏡頭 < 6 m 時只畫周圍 10×10 格、不投影），細節依像素足跡淡出，接縫不變。platform.glb 359k 三角形。
+  - 合併後 bench（GPU 空閒）：120 26.0、330 13.2、600 29.3、1100 18.7、1850 25.9、2400 24.3、2850 25.8、3300 31.5 ms。
+  - 確定性：330、1850 兩次渲染逐位元組相同；600、720 地平線處 1~3 個像素在兩值間跳（≤ 11/255，遠景 DDA，第三輪前即有）。
+  - 已知未解：皇帝玄色絲袍褶痕在亮環境光下不明顯；文官長冠形制沒有實物尺寸對照；30 m 斜看地面略有橫向拖影；
+    遠景人群 0.45 臉部係數是沿行列方向校準，斜看可能略暗。
 - 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
   幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
   v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
