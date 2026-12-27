@@ -154,10 +154,11 @@ void cavPose(inout vec3 p, inout vec3 n) {
     rotAbout(p, n, uPiv[11], -g * (0.5 + 0.15 * sin(ph)));            // 尾巴揚起
   } else if (rig == 10) {
     rotAbout(p, n, uPiv[10], g * 0.05 * sin(ph + 0.5));
-    if (int(_part + 0.5) == 10) {   // 小旗：離矛桿越遠擺幅越大，奔馳時更急
+    if (int(_part + 0.5) == 10) {   // 小旗：離矛桿越遠擺幅越大；相位 = 固定 7 rad/s ＋ 步態相位的 2 倍（隨里程單調前進，奔馳時更急）。
+      // 不可寫成 t·(7 + 8g)：加減速時 t·dg/dt 項讓每幀相位跳過一整圈而頻閃
       float zPole = uPiv[10].z - (p.y - uPiv[10].y) * 0.351;
       float u = max(0.0, p.z - zPole);
-      p.x += u * (0.15 + 0.15 * g) * sin(uCavTime * (7.0 + 8.0 * g) - u * 9.0 + aGait.w * 30.0);
+      p.x += u * (0.15 + 0.15 * g) * sin(uCavTime * 7.0 + 2.0 * ph - u * 9.0 + aGait.w * 30.0);
     }
   }
   // 整體：襲步每步一次起伏與前後俯仰
@@ -267,14 +268,14 @@ export function createCavalry({ meta, glb, sunDir }) {
     TD = base[k] + v * (run(halt - go) + u0 * x - (td > 0 ? (u0 * x * x) / (2 * td) : 0));
     TG = td > 0 ? u0 * (1 - x / td) : 0;
   }
-  // 全部騎兵在時間 t 的 [x, z, 朝向 x, 朝向 z, 步態相位, 奔馳程度]（state 為最近一次 update 的結果，測試讀取）
+  // 全部騎兵在時間 t 的 [x, z, 朝向 x, 朝向 z, 步態相位（取小數，Float32 才保得住精度）, 奔馳程度]（state 為最近一次 update 的結果，測試讀取）
   const state = new Float32Array(N * 6);
   function compute(t, start, stop) {
     for (let k = 0, o = 0; k < N; k++, o += 6) {
       const r = riders[k];
       travel(k, t, start, stop);
       sample(loops[r.loop], r.s0 + TD);
-      state[o] = PX; state[o + 1] = PZ; state[o + 2] = HX; state[o + 3] = HZ; state[o + 4] = TD / STRIDE; state[o + 5] = TG;
+      state[o] = PX; state[o + 1] = PZ; state[o + 2] = HX; state[o + 3] = HZ; state[o + 4] = (TD / STRIDE) % 1; state[o + 5] = TG;
     }
     return state;
   }
@@ -283,9 +284,9 @@ export function createCavalry({ meta, glb, sunDir }) {
   function update(camera, t, start, stop, cinematic, pixAng) {
     if (cinematic) { base.fill(0); lastStart = start; lastStop = stop; }
     else if (start !== lastStart) {
-      // 停下後再次啟動：把上一段跑完（含減速）的里程記為新的起點
-      if (lastStop <= start && lastStart < lastStop)
-        for (let k = 0; k < N; k++) { travel(k, Infinity, lastStart, lastStop); base[k] = TD; }
+      // 重新下令啟動（或改回待命）：以舊的 start、stop 算出「此刻」的里程，記為新一段的起點，位置因此連續。
+      // 不可取 travel(k, Infinity, …)：減速途中重啟會跳到停下後的位置（最多 ~13 m）；start 改回 1e9 時更會累加 1e9 秒的里程
+      for (let k = 0; k < N; k++) { travel(k, t, lastStart, lastStop); base[k] = TD; }
       lastStart = start; lastStop = stop;
     } else lastStop = stop;
     U.uCavTime.value = t;

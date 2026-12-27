@@ -127,7 +127,7 @@ void colorFlags(ivec2 c, ivec2 key, float s, float sw, float up, bool warm, inou
   L.fl *= up;
 }
 
-// 顯示陣列（大旗）：全陣啟動 12 s 後，綠色大旗進度條由西向東延伸 10 s（自檢）；24 s 起各色標誌此起彼伏。
+// 顯示陣列（大旗）：全陣啟動 12 s 後，綠色大旗進度條由西向東延伸 10 s（自檢），22.6~23.8 s 收旗；24 s 起各色標誌淡入、此起彼伏。
 // 警報（uAlarm 起）時全體紅旗閃動，優先於其他狀態
 void displayLook(ivec2 c, float t, float lag, float up, inout Look L) {
   if (uTime >= uAlarm) {
@@ -141,7 +141,7 @@ void displayLook(ivec2 c, float t, float lag, float up, inout Look L) {
   if (T < 24.0) {
     L.c0 = C_LIME;
     float bar = (T - 12.0) / 10.0 - (float(c.x) + 0.5) / float(uN);
-    L.fl = vec2(up * smoothstep(0.0, 0.003, bar), 0.0);
+    L.fl = vec2(up * smoothstep(0.0, 0.003, bar) * (1.0 - smoothstep(22.6, 23.8, T)), 0.0);   // 滿格後收旗，再換標誌
     return;
   }
   // 標誌：每 100 × 100 人一塊，各有圖形（圓、環、菱形、方框）、顏色與明滅週期
@@ -155,7 +155,7 @@ void displayLook(ivec2 c, float t, float lag, float up, inout Look L) {
   int ci = int(hashc(tile, 43) * 5.0);
   L.c0 = ci == 0 ? C_RED : ci == 1 ? C_YELLOW : ci == 2 ? C_BLUE : ci == 3 ? C_LIME : uWhite;
   float ph = fract((T - 24.0 - lag) / (3.0 + 4.0 * hashc(tile, 44)) + hashc(tile, 45));
-  L.fl = vec2(up * m * smoothstep(0.0, 0.06, ph) * (1.0 - smoothstep(0.55, 0.61, ph)), 0.0);
+  L.fl = vec2(up * m * smoothstep(0.0, 0.06, ph) * (1.0 - smoothstep(0.55, 0.61, ph)) * smoothstep(24.0, 24.8, T), 0.0);
 }
 
 // 每名士兵的外觀 = cellBase（部件類型；電路區直接讀模擬結果）＋ cellPattern（其餘依部件類型的程序化運算圖樣）。

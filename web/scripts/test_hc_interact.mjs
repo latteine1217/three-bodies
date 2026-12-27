@@ -372,6 +372,59 @@ await page.click('#hc-labels').catch(() => {});
 check((await labelState()).visible, '面板勾選「部件標籤」顯示標籤');
 await page.click('#hc-labels').catch(() => {});
 
+console.log('=== 第二輪 review（agy）===');
+// 2：騎兵在自由視角停下、減速途中重啟不可瞬移；start 改回 1e9 再啟動後步態相位仍前進（舊碼累加 1e9 秒里程，Float32 相位凍結）。
+// 直接以合成的時間呼叫 update（同一個 evaluate 內沒有 animation frame 插進來）
+const cav = await page.evaluate(() => {
+  const d = window.trisolaris.debug, c = d.cavalry, cam = d.camera, pa = d.army.U.uPixAng.value;
+  const pos = () => Array.from({ length: c.count }, (_, k) => [c.state[k * 6], c.state[k * 6 + 1], c.state[k * 6 + 4]]);
+  const F = 1 / 30;
+  c.update(cam, 100, 40, 1e9, false, pa);
+  c.update(cam, 110, 40, 110, false, pa);          // 全陣待命：開始減速
+  c.update(cam, 110.5, 40, 110, false, pa);
+  const p0 = pos();
+  c.update(cam, 110.5 + F, 110.5 + F, 1e9, false, pa);   // 減速途中再次啟動
+  const p1 = pos();
+  const jump = Math.max(...p0.map(([x, z], k) => Math.hypot(x - p1[k][0], z - p1[k][1])));
+  c.update(cam, 120, 40, 1e9, false, pa);
+  c.update(cam, 121, 1e9, 1e9, false, pa);          // 改回待命（start = 1e9）
+  c.update(cam, 122, 122, 1e9, false, pa);          // 再啟動
+  c.update(cam, 140, 122, 1e9, false, pa);
+  const g0 = pos();
+  c.update(cam, 140 + F, 122, 1e9, false, pa);
+  const g1 = pos();
+  const moved = g0.filter(([, , ph], k) => ph >= 0 && ph < 1 && Math.abs(g1[k][2] - ph) > 1e-4).length;
+  return { jump, moved, n: c.count };
+});
+check(cav.jump < 1, `騎兵減速途中重啟，單幀最大位移 ${cav.jump.toFixed(2)} m（< 1 m）`);
+check(cav.moved > cav.n * 0.9, `改回待命再啟動後步態相位仍在 [0, 1) 並前進（${cav.moved}/${cav.n}）`);
+// 6：顯示陣列由進度條換成標誌時不可單幀突變（start = 40：T = 24 s 即 t = 64）
+const dispPop = await page.evaluate(async () => {
+  const d = window.trisolaris.debug;
+  const C = await import('/src/scenes/human_computer/components.js');
+  const cells = [];
+  for (let k = 0; cells.length < 120 && k < 4000; k++) {
+    const i = 20 + ((k * 7919) % 5360), j = 20 + ((k * 104729) % 560);
+    if (d.grid.occupied(i, j) && C.componentAt(i, j) === C.ID.display) cells.push([i, j]);
+  }
+  const a = d.army.probe(d.renderer, cells, { time: 63.98, start: 40 }), b = d.army.probe(d.renderer, cells, { time: 64.02, start: 40 });
+  return { n: cells.length, maxD: Math.max(...a.map((x, k) => Math.abs(x.fl[0] - b[k].fl[0]) + Math.abs(x.fl[1] - b[k].fl[1]))) };
+});
+check(dispPop.n > 50 && dispPop.maxD < 0.15, `顯示陣列 T = 24 s 前後 0.04 s 旗子變化最大 ${dispPop.maxD.toFixed(3)}（${dispPop.n} 名，< 0.15）`);
+// 3：鼓樓可站上、會擋路：從正南 13 m 朝北走，眼高應升到台基上（2.4 + 1.7 m）
+await page.evaluate(() => { const d = window.trisolaris.debug; d.camera.position.set(6.6, 1.7, 6.4); d.camera.lookAt(6.6, 1.7, -20);
+  d.player.enable(d.camera); });
+let maxY = 0;
+await page.keyboard.down('KeyW');
+for (let k = 0; k < 40; k++) { maxY = Math.max(maxY, await page.evaluate(() => window.trisolaris.debug.camera.position.y)); await sleep(100); }
+await page.keyboard.up('KeyW');
+check(maxY > 3.9, `朝北走上鼓樓台基：最高眼高 ${maxY.toFixed(2)} m（> 3.9 m）`);
+// 5：勾選「部件標籤」後，C 仍能切回電影鏡頭
+await page.click('#hc-labels').catch(() => {});
+await page.keyboard.press('KeyC');
+await sleep(300);
+check(!(await page.evaluate(() => document.body.classList.contains('free'))), '勾選部件標籤後按 C 切回電影鏡頭');
+
 console.log('=== 主控台 ===');
 check(errors.length === 0, `沒有錯誤訊息${errors.length ? '：\n  ' + [...new Set(errors)].slice(0, 8).join('\n  ') : ''}`);
 await b.close();

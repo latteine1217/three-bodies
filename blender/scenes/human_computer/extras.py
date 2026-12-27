@@ -469,6 +469,16 @@ def drummers(root, floor, mat):
 TUNIC_DRUMMER = (0.42, 0.10, 0.06)
 
 
+def battered(name, size, z0, top_scale, mat, parent):
+    """上窄下寬的梯形台（收分），UV 依法線主軸投影（公尺）。原為 build.py 的函式，城樓改寫到 tower.py 時被移除，在此自帶。"""
+    o = box(name, size, (0, 0, z0 + size[2] / 2), mat, parent, bevel=0.3)
+    for v in o.data.vertices:
+        if v.co.z > 0:
+            v.co.x *= top_scale
+            v.co.y *= top_scale
+    return o
+
+
 def build_clock():
     root = bpy.data.objects.new("Clock", None)
     bpy.context.scene.collection.objects.link(root)
@@ -484,9 +494,9 @@ def build_clock():
         "ridge": flat_material("ClockRidge", (0.07, 0.065, 0.06), 0.7),
     }
     # 台基：石砌（上窄下寬），四面各一道階梯
-    hc.battered("ClockBase", (BASE, BASE, BASE_H), 0.0, 0.96, mats["stone"], root)
+    battered("ClockBase", (BASE, BASE, BASE_H), 0.0, 0.96, mats["stone"], root)
     box("ClockFloor", (BASE * 0.96 - 0.6, BASE * 0.96 - 0.6, 0.12), (0, 0, BASE_H + 0.06), mats["wood"], root)
-    steps = 8
+    steps = 10  # 每階 0.24 m：自由視角的擋路射線在腳上 0.5 m，兩階合計須 < 0.5 m 才走得上去（見 STATUS.md）
     rise = BASE_H / steps
     for side in range(4):
         rot = Matrix.Rotation(side * math.pi / 2, 3, "Z")

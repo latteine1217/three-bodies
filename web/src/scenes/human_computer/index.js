@@ -214,7 +214,10 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     }
     return false;
   };
-  const player = new Player(camera, canvas, [army.ground, ...platformMeshes], platformMeshes, blocked);
+  // 鼓樓與城樓一樣可站上、會擋路（台基階梯每階 0.24 m，走得上去）
+  for (const o of clock.meshes) o.geometry.computeBoundsTree();
+  const solid = [...platformMeshes, ...clock.meshes];
+  const player = new Player(camera, canvas, [army.ground, ...solid], solid, blocked);
   const idOfCell = new Map(layout.cells.map((c, id) => [cellIJ(c.x, c.y).join(','), id]));
   // 準星（畫面中央）的視線沿途每 5 cm 取樣，找第一個被身體圓柱（半徑 0.3、高 1.8 m）擋住的電路區士兵
   function pickSoldier() {
@@ -269,7 +272,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     }
     const setLabels = (on) => { labelsOn = on; panel.labels.checked = on; };
     panel.labels.checked = labelsOn;
-    panel.labels.onchange = () => setLabels(panel.labels.checked);
+    // 勾選後交出焦點：焦點留在 input 上時，shell 的 C、P、[、] 快捷鍵會被略過
+    panel.labels.onchange = () => { setLabels(panel.labels.checked); panel.labels.blur(); };
     addEventListener('keydown', (e) => {
       if (e.code === 'KeyL' && !(e.target instanceof HTMLInputElement && e.target.type !== 'checkbox')
         && shell && !shell.isCinematic()) setLabels(!labelsOn);
