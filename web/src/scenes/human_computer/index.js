@@ -12,6 +12,8 @@ import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
 import { createArmy, gridHelpers, fixHaze } from './army.js';
 import { buildLayout, Sim } from './circuit.js';
+import { createCavalry, createClock } from './cavalry.js';
+import { createLabels } from './labels.js';
 
 const DIR = 'scenes/human_computer/';
 const FPS = 30;
@@ -23,7 +25,7 @@ const SCRIPT = {
 };
 const FRAMES = 80 * FPS;
 
-export default async function setup({ record: RECORD, W, H, canvas, renderer, scene, camera, say }) {
+export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say }) {
   say('載入場景資料…');
   const meta = await fetch(DIR + 'meta.json').then((r) => r.json());
   const S = meta.spacing, HALF = meta.half;
@@ -74,7 +76,8 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   const aniso = renderer.capabilities.getMaxAnisotropy();
   const dirt = { diff: tex('dirt', 'diff', aniso), nor: tex('dirt', 'nor_gl', aniso), rough: tex('dirt', 'rough', aniso) };
   const gltf = new GLTFLoader();
-  const [soldierGlb, platformGlb] = await Promise.all([gltf.loadAsync(DIR + 'soldier.glb'), gltf.loadAsync(DIR + 'platform.glb')]);
+  const [soldierGlb, platformGlb, cavalryGlb, clockGlb] = await Promise.all(
+    ['soldier', 'platform', 'cavalry', 'clock'].map((k) => gltf.loadAsync(DIR + k + '.glb')));
   const army = createArmy({ meta, soldierGlb, zone, dirt, sunDir });
   scene.add(army.ground, army.near, army.far);
   const platformMeshes = [];
@@ -90,6 +93,12 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     platformMeshes.push(o);
   });
   scene.add(platformGlb.scene);
+  const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir });
+  const clock = createClock({ meta, glb: clockGlb });
+  scene.add(cavalry.group, clock.root);
+  // 部件標籤：自由視角以 L 或面板勾選切換；電影鏡頭預設關閉（網址加 &labels 時開啟，給錄影驗證）
+  const labels = createLabels({ meta });
+  let labelsOn = params.has('labels');
 
   // ---------------------------------------------------------------- 後製、環境光
   const pr = renderer.getPixelRatio();
@@ -244,6 +253,13 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
         player.enable(camera);
       };
     }
+    const setLabels = (on) => { labelsOn = on; panel.labels.checked = on; };
+    panel.labels.checked = labelsOn;
+    panel.labels.onchange = () => setLabels(panel.labels.checked);
+    addEventListener('keydown', (e) => {
+      if (e.code === 'KeyL' && !(e.target instanceof HTMLInputElement && e.target.type !== 'checkbox')
+        && shell && !shell.isCinematic()) setLabels(!labelsOn);
+    });
     canvas.addEventListener('mousedown', () => {
       if (shell && !shell.isCinematic() && player.controls.isLocked) clickSoldier();
     });
@@ -307,9 +323,13 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     center.copy(lx).multiplyScalar(snap(center, lx)).addScaledVector(ly, snap(center, ly)).addScaledVector(lz, c);
     sun.target.position.copy(center);
     sun.position.copy(center).addScaledVector(sunDir, 400);
+    cavalry.update(camera, tNow, army.U.uStart.value, army.U.uStop.value, cinematic, army.U.uPixAng.value);
+    clock.update(tNow, army.U.uStart.value, army.U.uStop.value);
     sky.update(skyState, camera);
     if (panel) panel.refresh(cinematic, settledSum(), live, lastOrder);
     composer.render();
+    labels.setVisible(cinematic ? params.has('labels') : labelsOn);
+    labels.render(renderer, camera);
   }
 
   say('編譯著色器…');
@@ -327,7 +347,7 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, layout, grid, player, pickSoldier, clickSoldier,
+    debug: { scene, renderer, camera, THREE, composer, army, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }
@@ -356,6 +376,7 @@ function createPanel() {
       <div><button id="hc-order">下令運算</button><button id="hc-reset">全體放旗</button></div>
       <div>傳令反應 <select id="hc-tau"><option>0.1</option><option>0.2</option><option selected>0.3</option></select> 秒</div>
       <div><button id="hc-array">全陣啟動</button></div>
+      <div><label><input id="hc-labels" type="checkbox" /> 部件標籤 (L)</label></div>
       <div>位置 <button data-p="platform">城樓</button><button data-p="front">加法器前</button><button data-p="ranks">陣中</button></div>
     </div>
     <div class="out" id="hc-out"></div>
@@ -368,7 +389,7 @@ function createPanel() {
   const out = $('#hc-out'), note = $('#hc-note'), arrayBtn = $('#hc-array');
   const bin = (v, w) => (v === null ? '?'.repeat(w) : v.toString(2).padStart(w, '0'));
   return {
-    a: $('#hc-a'), b: $('#hc-b'), order: $('#hc-order'), reset: $('#hc-reset'), tau: $('#hc-tau'), array: arrayBtn,
+    a: $('#hc-a'), b: $('#hc-b'), labels: $('#hc-labels'), order: $('#hc-order'), reset: $('#hc-reset'), tau: $('#hc-tau'), array: arrayBtn,
     place: { platform: $('[data-p=platform]'), front: $('[data-p=front]'), ranks: $('[data-p=ranks]') },
     refresh(cinematic, sum, live, o) {
       el.classList.toggle('off', cinematic);
