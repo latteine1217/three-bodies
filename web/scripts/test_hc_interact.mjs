@@ -295,6 +295,83 @@ check(zones.alarmN === 100 && zones.alarmOk === 100, `警報時顯示陣列 ${zo
 check(zones.diffN > 20 && zones.diffYellow === zones.diffN, `差分插件舉起的 0 旗 ${zones.diffYellow}/${zones.diffN} 為黃色`);
 check(zones.romSame > 90, `唯讀記憶體在啟動後 60 s 與 90 s 的圖樣相同（${zones.romSame}/100）`);
 
+console.log('=== 總線騎兵 ===');
+// 取樣：每 7 名取 1 名騎兵的世界座標（update 寫入的 state，即畫面上的位置）與場景時間
+const riders = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => {
+  const d = window.trisolaris.debug, c = d.cavalry;
+  if (!c) return r(null);
+  const p = [];
+  for (let k = 0; k < c.count; k += 7) p.push([c.state[k * 6], c.state[k * 6 + 1]]);
+  r({ t: d.live.t, p });
+}))));
+await page.evaluate(() => { const d = window.trisolaris.debug; d.player.disable(); d.live.start = 1e9; d.live.stop = 1e9; });
+const idle0 = await riders();
+await sleep(600);
+const idle1 = await riders();
+const disp = (a, b) => a.p.map(([x, z], k) => Math.hypot(x - b.p[k][0], z - b.p[k][1]));
+check(idle0 && Math.max(...disp(idle0, idle1)) < 1e-3,
+  `全陣啟動前騎兵靜止（${idle0 ? `${idle0.p.length} 名取樣，最大位移 ${Math.max(...disp(idle0, idle1)).toFixed(4)} m` : '沒有 debug.cavalry'}）`);
+// 啟動 20 s 後（啟動波 400 m/s 走完 4.6 km 並加速完畢）
+await page.evaluate(() => { const d = window.trisolaris.debug; d.live.start = d.live.t - 20; });
+const run0 = await riders();
+await sleep(600);
+const run1 = await riders();
+if (run0) {
+  const v = disp(run0, run1).map((x) => x / (run1.t - run0.t)).sort((a, b) => a - b);
+  check(v[0] > 2 && v[v.length >> 1] > 9.5 && v[v.length >> 1] < 14.5,
+    `啟動後騎兵奔馳：速度中位數 ${v[v.length >> 1].toFixed(1)} m/s、最慢 ${v[0].toFixed(1)} m/s（折返弧上的弦長較短）`);
+} else check(false, '啟動後騎兵奔馳（沒有 debug.cavalry）');
+// 全部騎兵在多個時刻：馬身四角（前後 1.3 m、左右 0.4 m）都在 BUS 的主幹或環線矩形內，且彼此中心相距 ≥ 3 m
+const inBus = await page.evaluate(async () => {
+  const d = window.trisolaris.debug, c = d.cavalry;
+  if (!c) return null;
+  const { BUS } = await import('/src/scenes/human_computer/components.js');
+  const rects = [...BUS.trunks, ...BUS.ring].map((b) => b.rect);
+  const { spacing: S, half: H } = { spacing: 1.2, half: 3240 };
+  const inside = (x, z) => { const i = (x + H) / S, j = (H - z) / S;
+    return rects.some(([i0, j0, i1, j1]) => i >= i0 && i < i1 && j >= j0 && j < j1); };
+  const out = { outside: 0, minGap: Infinity, n: c.count, times: [] };
+  const start = 50;
+  for (const t of [0, start + 1, start + 6, start + 33.3, start + 250, start + 1234.5, start + 1240, start + 1241.5]) {
+    const s = c.compute(t, start, t > start + 1239 ? start + 1239 : 1e9);   // 最後兩個時刻：停下中、停下後
+    out.times.push(t);
+    const cell = new Map();
+    for (let k = 0; k < c.count; k++) {
+      const x = s[k * 6], z = s[k * 6 + 1], hx = s[k * 6 + 2], hz = s[k * 6 + 3];
+      for (const [f, l] of [[1.3, 0.4], [1.3, -0.4], [-1.3, 0.4], [-1.3, -0.4]])
+        if (!inside(x + hx * f - hz * l, z + hz * f + hx * l)) { out.outside++; break; }
+      const key = (gx, gz) => gx * 100003 + gz;
+      const gx = Math.floor(x / 4), gz = Math.floor(z / 4);
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++)
+        for (const [x2, z2] of cell.get(key(gx + a, gz + b)) ?? []) out.minGap = Math.min(out.minGap, Math.hypot(x - x2, z - z2));
+      const k2 = key(gx, gz);
+      if (!cell.has(k2)) cell.set(k2, []);
+      cell.get(k2).push([x, z]);
+    }
+  }
+  return out;
+});
+check(inBus && inBus.outside === 0, inBus ? `${inBus.n} 名騎兵在 ${inBus.times.length} 個時刻（含啟動前、停下後）全在總線矩形內（出界 ${inBus.outside} 次）`
+  : '騎兵在總線範圍內（沒有 debug.cavalry）');
+check(inBus && inBus.minGap >= 3, `騎兵不重疊：中心最近距離 ${inBus?.minGap.toFixed(2)} m（≥ 3 m）`);
+
+console.log('=== 部件標籤 ===');
+const labelState = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => {
+  const l = window.trisolaris.debug.labels;
+  r({ visible: !!l?.visible, shown: l?.shown ?? 0, box: document.querySelector('#hc-labels')?.checked ?? null });
+}))));
+await page.evaluate(() => { const d = window.trisolaris.debug; d.player.disable(); d.camera.position.set(0, 900, 4100); d.camera.lookAt(0, 0, 0); });
+check(!(await labelState()).visible, '自由視角預設不顯示標籤');
+await page.keyboard.press('KeyL');
+const lOn = await labelState();
+check(lOn.visible && lOn.shown >= 10 && lOn.box === true, `按 L 顯示標籤：高空畫出 ${lOn.shown} 個，面板勾選同步（${lOn.box}）`);
+await page.keyboard.press('KeyL');
+const lOff = await labelState();
+check(!lOff.visible && lOff.shown === 0 && lOff.box === false, '再按 L 隱藏標籤');
+await page.click('#hc-labels').catch(() => {});
+check((await labelState()).visible, '面板勾選「部件標籤」顯示標籤');
+await page.click('#hc-labels').catch(() => {});
+
 console.log('=== 主控台 ===');
 check(errors.length === 0, `沒有錯誤訊息${errors.length ? '：\n  ' + [...new Set(errors)].slice(0, 8).join('\n  ') : ''}`);
 await b.close();
