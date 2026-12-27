@@ -183,6 +183,10 @@
 - 人列計算機第二輪完成：`renders/web_human_computer_v2.mp4`（1080p30，115 s，幀在 `renders/web_hc_frames_v2/`；第一輪 v1 檔保留）。
   待使用者看片與自由視角試玩。可再提升：人物仍為風格化低多邊形；鏡頭腳本未用 `army.alarm`（只有開始時間）；遠景盒寫
   gl_FragDepth 使 early-z 失效（城樓地板後的像素仍跑 DDA，要救回需 composer 開 stencil，改 engine/post.js）。
+- 人列計算機第三輪（寫實度，2026-12-27 派工）：使用者認為最出戲依序是地面、天空、近看士兵。三個 worker 並行：
+  w-hc-sky（HDRI 雲天、地平線色帶、遠方丘陵，port 5191）、w-hc-ground（groundSurf 多尺度、近處草叢碎石，port 5192）、
+  w-hc-figures（士兵與城樓人物近景寫實，外形與顏色分區不變，port 5193）。任務單在 scratchpad/tasks/hc-{sky,ground,figures}.md，
+  worktree 在 ~/.herdr/worktrees/three-bodies/agent-hc-*；合併後重跑 bench、重錄、派 reviewer。
 - 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
   幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
   v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
