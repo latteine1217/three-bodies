@@ -190,9 +190,14 @@
   `HC_URL=… node scripts/test_hc_render.mjs`（陰影相機、跨載入確定性、遠景人群兩模式亮度、horizon、PMREM）。
   - 最重要的既有 bug：index.js 陰影相機 snap 先覆寫 center 再讀，陰影貼圖落在 2.8 km 外，城樓與近景從來沒有陰影；修後首次有陰影。
   - 跨載入不確定的根因：GLB 材質非同步建立使 material.id 順序不同，深度平手處勝負翻轉；改依名稱給固定 renderOrder。
-  - 合併後 bench（GPU 空閒，兩次）：120 29.2、330 14.0、600 32.0、1100 20.6、1850 28.0、2400 26.3、2850 28.8、3300 34.0~35.1 ms
-    （超過 33 ms）。效能派給 w-hc-perf3（目標 ≤ 31 ms、參考幀 PSNR ≥ 45 dB，參考幀在 scratchpad/r3/ref）。
-  - 正在錄 v4（renders/web_hc_frames_v4）；修正的再審查 rv-review-hc-r3-fix（agy）等使用者登入 t10w。
+  - 修正合併後 bench 幀 3300 為 34~35 ms；w-hc-perf3（3bfd718）剖析後修：遠景盒鏡頭在外時畫正面並用
+    layout(depth_greater) gl_FragDepth（EXT_conservative_depth），被城樓與人物擋住的像素在 DDA 前就被剔除（幀 600 遠景
+    21.9→9.7 ms）；post.js 的 lens 輸出不再 MSAA、bloom 改在 lens 取樣時相加（少兩次 1080p MSAA resolve，chaotic_era PSNR
+    inf／68.3／inf）；近景士兵逐人視錐剔除。已否決：cellPattern 快取貼圖（暫存器壓力淨 +2.5 ms）。
+    主 repo bench（GPU 空閒）：120 20.5、330 10.8、600 22.4、1100 17.2、1850 20.7、2400 22.0、2850 23.7、3300 30.3 ms。
+  - v4 影片 `renders/web_human_computer_v4.mp4`（陰影生效、人物與遠景修正後；效能修正前錄，畫面差 ≤ PSNR 51 dB）。
+    城樓在低太陽下投出約 70 m 的影子，加法器鏡頭（幀 ~860）左半在影中，這是物理正確的結果。
+  - 再審查 rv-review-hc-r3-fix（agy）範圍：573df3f..HEAD（人物、渲染修正、效能）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
     舊引擎 LUT 每列 2.8°、地平線上下兩列差 10 倍且有取樣雜訊，就是地平線帶直紋橫帶的根因。環境光因此變亮（0.38→0.63）。
