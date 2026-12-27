@@ -125,7 +125,7 @@ def make_materials():
         "Bronze": vcol_material("Bronze", 0.42, metallic=0.85),
         "Figures": vcol_material("Figures", 0.82),  # 人物的布料（麻、絲）
         "FigSkin": vcol_material("FigSkin", 0.5),  # 皮膚、頭髮、眼睛
-        "FigLacquer": vcol_material("FigLacquer", 0.3),  # 漆甲、漆鞘：有光澤
+        "FigLacquer": vcol_material("FigLacquer", 0.45),  # 漆甲、漆鞘：半光澤（0.3 在較亮的天空下反出整片白光）
         "FigSilk": vcol_material("FigSilk", 0.42),  # 冕服的絲：玄衣在逆光下靠光澤顯出衣褶
         "Banner": vcol_material("Banner", 0.9),
     }
@@ -170,9 +170,11 @@ class Acc:
         bm, uvl, col = self._bm(mat)
         vs = [bm.verts.new(self.M @ Vector(p)) for p in pts]
         if col is not None:
-            # color 可為函數 f(局部座標) → rgb：同一形體內依位置上色（綁腿的斜紋、衣緣、唇色）
-            for v, p in zip(vs, pts):
-                v[col] = (*(color(p) if callable(color) else color), 1.0)
+            # color 可為函數 f(局部座標) → rgb：同一形體內依位置上色（綁腿的斜紋、衣緣、唇色）；
+            # 或與 pts 等長的 list（逐頂點，形體由程式逐點生成時用：袂的下緣、垂簷的金邊）
+            for k, (v, p) in enumerate(zip(vs, pts)):
+                c = color(p) if callable(color) else color[k] if isinstance(color, list) else color
+                v[col] = (*c, 1.0)
         for f in faces:
             face = bm.faces.new([vs[i] for i in f])
             face.smooth = smooth
@@ -266,13 +268,16 @@ def cyl(acc, mat, p0, p1, r0, r1, n=8, caps=True, sx=1.0, **kw):
 def lathe(acc, mat, profile, n=16, c=(0, 0), sx=1.0, sy=1.0, cap_top=True, cap_bottom=True, warp=None, fold=None,
           **kw):
     """繞 Z 軸旋轉的形體：profile = [(r, z)]（由下往上）。warp(x, y, z) → (x, y, z) 可再變形（衣擺拖地）；
-    fold = (k, amp, z_top)：z_top 以下加 k 道縱褶，越往下越深（衣擺的垂墜）。"""
+    fold = (k, amp, z_top)：z_top 以下加 k 道縱褶，越往下越深（衣擺的垂墜）；或函數 fold(a, z) → 半徑倍率
+    （a = 方位角，sin a < 0 為背後；見 robe_fold）。"""
     pts = []
     for r, z in profile:
         for i in range(n):
             a = 2 * math.pi * i / n
             rr = r
-            if fold and z < fold[2]:
+            if callable(fold):
+                rr *= fold(a, z)
+            elif fold and z < fold[2]:
                 rr *= 1 + fold[1] * (fold[2] - z) / fold[2] * math.sin(fold[0] * a)
             p = (c[0] + math.cos(a) * rr * sx, c[1] + math.sin(a) * rr * sy, z)
             pts.append(warp(*p) if warp else p)
@@ -1105,6 +1110,71 @@ def arm(acc, shoulder, elbow, wrist, r, color, fwd, dorsal, cuff=None, wide=0.0,
     hand(acc, w, fwd, dorsal, -side, hand_color)
 
 
+def drape_arm(acc, mat, shoulder, elbow, wrist, r, color, fwd, dorsal, depth, mouth=0.09, cuff=None,
+              hand_color=None, folds=3.5):
+    """寬袖（深衣「袂圜以應規」）：上臂是略放寬的袖管；前臂下方的袖身（袂）自然下垂成圓弧的袋狀，最深 depth
+    （公尺，自前臂往下，約在前臂 60% 處），到腕部收成高 mouth 的袖口（袪）。垂布有沿前臂起伏的縱褶，下緣與袖口
+    鑲 cuff 色的緣，袖口內側是緣色的暗部。前臂近水平（拱手、執笏）時用：斷面的上下取世界 Z，垂布才會鉛直下垂。
+    取代 arm(wide=...)：那是把整條袖管吹大，拱手時兩袖在正面圍成一個圓環。"""
+    path = bend(shoulder, elbow, wrist, k=25)
+    mid = 12  # bend 在 t = 0.5 通過肘
+    upper = path[:mid + 2]
+    mu = len(upper)
+    ru = [r * (1 + 0.25 * k / (mu - 1)) for k in range(mu)]
+    sweep(acc, mat, upper, ru, ru, n=16, cap=False, color=color)
+    fore = path[mid:]
+    mf, n = len(fore), 20
+    trim = cuff or color
+    top, rw = r * 1.2, r * 1.3
+
+    def drop(t):
+        if t <= 0.7:
+            u = min(1.0, t / 0.6)
+            return top + (depth - top) * u * u * (3 - 2 * u)
+        u = (t - 0.7) / 0.3
+        return mouth + (drop(0.7) - mouth) * math.sqrt(max(0.0, 1 - u * u))
+
+    pts, cols = [], []
+    for k, p in enumerate(fore):
+        t = k / (mf - 1)
+        tg = fore[min(k + 1, mf - 1)] - fore[max(k - 1, 0)]
+        side = Vector((tg.y, -tg.x, 0.0)).normalized()  # 水平、垂直於前臂（同 sweep 的 side）
+        L, g = drop(t), min(1.0, t / 0.5)
+        for i in range(n):
+            a = 2 * math.pi * i / n
+            sa, ca = math.sin(a), math.cos(a)
+            if sa >= 0:  # 上半貼著前臂
+                z, w = top * sa, rw * ca
+            else:  # 下半拉長成垂布，越往下褶越深
+                z = L * sa
+                w = rw * ca * (1 + 0.5 * -sa * g * math.sin(2 * math.pi * folds * t + 0.8))
+            pts.append(p + side * w + Vector((0.0, 0.0, z)))
+            cols.append(trim if cuff and (sa < -0.93 or t > 0.96) else color)
+    acc.add(mat, pts, _grid_faces(mf, n, ccw=True), smooth=True, color=cols)
+    acc.add(mat, pts[-n:], [tuple(range(n))], smooth=True, color=tuple(0.35 * v for v in trim))  # 袖口內側
+    side = 1 if shoulder[0] > 0 else -1
+    hand(acc, Vector(wrist) - Vector(fwd).normalized() * 0.03, fwd, dorsal, -side, hand_color)
+
+
+def robe_fold(z_top, amp=0.075, seed=0.0):
+    """長衣下擺的縱褶（lathe 的 fold 函數）：三個頻率疊加成不規則的褶，越往下越深；背後（sin a < 0）的褶較深，
+    背中央再一道內摺（背縫下的箱褶）。只用單一頻率時，背面看起來是規則的星形斷面，整體像圓錐。"""
+    def f(a, z):
+        if z >= z_top:
+            return 1.0
+        d = (z_top - z) / z_top
+        back = max(0.0, -math.sin(a))
+        w = 0.55 * math.sin(7 * a + 0.4 + seed) + 0.3 * math.sin(12 * a + 1.3 + 2 * seed) + 0.15 * math.sin(19 * a + 2.1)
+        pleat = -0.7 * math.exp(-((a - 1.5 * math.pi) / 0.07) ** 2)
+        return 1 + amp * d * ((0.6 + 0.9 * back) * w + back * pleat)
+    return f
+
+
+def belt(acc, color, z0, z1, width=1.25, r=0.205):
+    """腰帶：貼著長衣的腰身（x 半徑 r·width、y 半徑 r·0.88），蓋住上衣與下裳的接縫，前後不再浮出衣身。"""
+    lathe(acc, CLOTH, [(r, z0), (r, z1)], n=48, sx=width, sy=0.88, color=color)
+
+
 def shoes(acc, color, y=0.05, x=0.1, size=(0.048, 0.13, 0.042), mat=CLOTH, sole=SOLE):
     """方口履：方頭、鞋頭微翹，深色鞋底 sole。size = (半寬, 半長, 高)。"""
     hw, hl, h = size
@@ -1163,9 +1233,19 @@ def robe_top(waist=1.0, shoulder=1.42):
             (0.12, shoulder + 0.03), (0.06, shoulder + 0.06)]
 
 
-def robe(acc, body, skirt, waist=1.0, shoulder=1.42, width=1.25, train=0.0, shoe=VERMILION, border=None, mat=CLOTH):
-    """長袍：下裳（腰到地，下擺外擴、有不規則縱褶）與上衣（腰到肩）；train > 0 時後擺沿地面向後拖出 train 公尺；
-    border 為下擺的衣緣色（秦漢深衣的緣）。"""
+SKIRT = [(0.36, 0.015), (0.355, 0.05), (0.352, 0.072), (0.348, 0.08), (0.33, 0.2), (0.3, 0.45), (0.255, 0.72),
+         (0.215, 0.92)]  # 長袍下裳的外形（腰帶處另接）：自臀部近乎直落、近下擺才略外擴（直線外擴到 0.41 m 時背影像圓錐）
+
+
+def skirt_r(z):
+    """下裳在高度 z 的半徑（未乘 sy、未加褶）：掛在下裳外的紳、綬用來貼著衣面。"""
+    return float(np.interp(z, [q for _, q in SKIRT], [r for r, _ in SKIRT]))
+
+
+def robe(acc, body, skirt, waist=1.0, shoulder=1.42, width=1.25, train=0.0, shoe=VERMILION, border=None, mat=CLOTH,
+         seed=0.0):
+    """長袍：下裳（腰到地，下擺外擴、有不規則縱褶，背後較深）與上衣（腰到肩，腰帶上方的衣身微微鼓出）；
+    train > 0 時後擺沿地面向後拖出 train 公尺；border 為下擺的衣緣色（秦漢深衣的緣）；seed 讓每人的褶不同。"""
     def warp(x, y, z):
         if train and y < 0 and z < 0.35:
             f = (0.35 - z) / 0.35
@@ -1177,10 +1257,11 @@ def robe(acc, body, skirt, waist=1.0, shoulder=1.42, width=1.25, train=0.0, shoe
         return border if border and p[2] < 0.075 else skirt
 
     shoes(acc, shoe, y=0.24, x=0.09, size=(0.045, 0.09, 0.035))  # 鞋尖（舄）露出衣擺
-    lathe(acc, mat, [(0.41, 0.015), (0.405, 0.05), (0.402, 0.072), (0.398, 0.08), (0.37, 0.2), (0.32, 0.45),
-                       (0.26, 0.72), (0.215, 0.92), (0.19, waist + 0.06)], n=56, sy=0.86, warp=warp,
-          fold=(9, 0.07, 0.85), color=hem)
+    lathe(acc, mat, SKIRT + [(0.19, waist + 0.06)], n=80, sy=0.86, warp=warp, fold=robe_fold(0.85, 0.1, seed=seed),
+          color=hem)
     lathe(acc, mat, robe_top(waist, shoulder), n=40, sx=width, sy=0.74, fold=(13, 0.025, waist + 0.25), color=body)
+    lathe(acc, mat, [(0.196, waist + 0.05), (0.206, waist + 0.1), (0.2, waist + 0.17)], n=40, sx=width, sy=0.8,
+          fold=(11, 0.05, waist + 0.2), cap_top=False, cap_bottom=False, color=body)  # 束帶處上衣微鼓
 
 
 def collar(acc, color, z=1.42, width=1.25, depth=0.74, prof=None):
@@ -1252,7 +1333,7 @@ def emperor(acc):
     朱纓結於頷下；拱手於胸前（寬袖下垂）、八字鬍與長鬚、左腰長劍（鞘尾與後擺拖地）。"""
     robe(acc, BLACK_ROBE, RED_SKIRT, train=0.85, border=(0.16, 0.035, 0.015), mat="FigSilk")
     collar(acc, VERMILION)
-    cyl(acc, CLOTH, (0, 0, 0.98), (0, 0, 1.07), 0.222, 0.217, n=40, sx=1.08, color=SILK)  # 大帶
+    belt(acc, SILK, 0.98, 1.07, r=0.207)  # 大帶
     beam(acc, CLOTH, (0.05, 0.2, 0.98), (0.06, 0.25, 0.45), 0.06, 0.012, up=(0, 1, 0), color=SILK)  # 紳
     # 蔽膝：朱色，上窄下寬，緣與中央一道金色紋帶
     hexa(acc, CLOTH, [(-0.13, 0.25, 0.42), (0.13, 0.25, 0.42), (0.13, 0.27, 0.42), (-0.13, 0.27, 0.42)],
@@ -1270,9 +1351,10 @@ def emperor(acc):
             cyl(acc, CLOTH, (0, 0, 0.0), (0, 0, 0.006), 0.035, 0.035, n=14, color=colr)
     for x, zz in ((-0.07, 1.3), (0.0, 1.22), (0.07, 1.3)):
         cyl(acc, CLOTH, (x, -0.155, zz), (x, -0.163, zz), 0.016, 0.016, n=10, color=GOLD)
-    for s in (1, -1):  # 拱手：兩手在胸前相疊，指尖朝內，拇指朝上
-        arm(acc, (s * 0.23, 0, 1.38), (s * 0.29, 0.1, 1.13), (s * 0.1, 0.27, 1.09), 0.072, BLACK_ROBE,
-            fwd=(-s, 0.35, 0.12), dorsal=(0, 1, 0.1), cuff=VERMILION, wide=0.13, mat="FigSilk")
+    for s in (1, -1):  # 拱手：兩手在胸前相疊，指尖朝內，拇指朝上；袂垂到膝上
+        drape_arm(acc, "FigSilk", (s * 0.23, 0, 1.38), (s * 0.29, 0.1, 1.13), (s * 0.1, 0.27, 1.09), 0.07,
+                  BLACK_ROBE, fwd=(-s, 0.35, 0.12), dorsal=(0, 1, 0.1), depth=0.44, mouth=0.1, cuff=VERMILION,
+                  folds=3.0 + 0.5 * s)
     head(acc, 1.6, bun=None, mustache=True, beard=0.15)
     # 冕：冠卷、綖板（前低後高、上玄下朱）、笄、前後各十二旒（玉珠與朱珠相間）、兩側充耳、朱纓
     cyl(acc, CLOTH, (0, -0.012, 1.66), (0, -0.012, 1.79), 0.083, 0.078, n=24, color=HAIR)
@@ -1341,47 +1423,114 @@ def guard_soldier(acc, tunic):
     bronze_add(acc, box, tuple(top - Vector((0, 0, 0.2))), (0.05, 0.05, 0.12))
 
 
-def official(acc, color, beard):
-    """文官：深衣（白緣）、進賢冠（冠梁前傾），雙手執笏於胸前，八字鬍與長鬚。"""
-    robe(acc, color, color, shoe=HAIR, border=SILK)
+def official(acc, color, beard, seed=0.0):
+    """文官：深衣（白緣、背後有褶）、寬袖下垂成袂，雙手執笏於胸前；腹前垂紳、腰後垂綬；
+    長冠（劉氏冠，秦文官俑的板狀冠：前低後高、尾端向後下彎），朱纓繫於頷下；八字鬍與長鬚。"""
+    robe(acc, color, color, shoe=HAIR, border=SILK, seed=seed)
     collar(acc, SILK)
-    cyl(acc, CLOTH, (0, 0, 1.0), (0, 0, 1.06), 0.212, 0.207, n=40, sx=1.08, color=HAIR)
+    belt(acc, HAIR, 1.0, 1.06)
     for s in (1, -1):
-        arm(acc, (s * 0.23, 0, 1.38), (s * 0.27, 0.1, 1.13), (s * 0.06, 0.25, 1.13), 0.066, color,
-            fwd=(-s * 0.5, 0.45, 0.75), dorsal=(s, 0.6, -0.2), cuff=SILK, wide=0.1)
+        drape_arm(acc, CLOTH, (s * 0.23, 0, 1.38), (s * 0.27, 0.1, 1.13), (s * 0.06, 0.25, 1.13), 0.064, color,
+                  fwd=(-s * 0.5, 0.45, 0.75), dorsal=(s, 0.6, -0.2), depth=0.36, mouth=0.09, cuff=SILK,
+                  folds=3.0 + 0.5 * s + seed)
     beam(acc, LAC, (0, 0.31, 1.08), (0, 0.33, 1.44), 0.07, 0.012, up=(0, 1, 0), color=(0.78, 0.74, 0.6))  # 笏
+    # 紳：大帶在腹前打結後垂下的兩條帶頭；後綬：腰後垂下的寬綬帶，貼著下裳（深度取下裳外形 × 褶的最大外凸）
+    for dx in (-0.035, 0.03):
+        path = [(dx, skirt_r(z) * 0.86 * 1.1 + 0.012, z) for z in (1.02, 0.85, 0.68, 0.55)]
+        sweep(acc, CLOTH, path, [0.02, 0.021, 0.022, 0.022], [0.004] * 4, n=6, color=HAIR)
+    path = [(0.012 * (1.03 - z), -(skirt_r(z) * 0.86 * 1.17 + 0.012), z) for z in (1.03, 0.9, 0.75, 0.6, 0.47)]
+    sweep(acc, CLOTH, path, [0.034, 0.037, 0.04, 0.042, 0.042], [0.004] * 5, n=6, color=(0.11, 0.05, 0.08))
     head(acc, 1.58, bun="top", mustache=True, beard=beard)
-    cyl(acc, LAC, (0, -0.012, 1.67), (0, -0.016, 1.73), 0.075, 0.07, n=20, color=HAIR)  # 冠卷
-    beam(acc, LAC, (0, -0.07, 1.71), (0, 0.08, 1.85), 0.11, 0.02, up=(0, 1, 0), color=HAIR)  # 冠梁
+    cyl(acc, LAC, (0, -0.012, 1.67), (0, -0.016, 1.72), 0.072, 0.066, n=20, color=HAIR)  # 冠卷（束髻）
+    crown = [(0, 0.06, 1.715), (0, 0.0, 1.735), (0, -0.06, 1.775), (0, -0.11, 1.825), (0, -0.15, 1.855),
+             (0, -0.185, 1.85), (0, -0.205, 1.82)]
+    sweep(acc, LAC, crown, [0.03, 0.036, 0.04, 0.042, 0.042, 0.04, 0.035], [0.007] * 7, n=8, color=HAIR)  # 長冠
+    for s in (1, -1):  # 冠纓：自冠卷兩側沿頰外繫於頷下
+        sweep(acc, CLOTH, [(s * 0.07, -0.01, 1.7), (s * 0.088, 0.0, 1.58), (s * 0.062, 0.028, 1.48),
+                           (s * 0.02, 0.05, 1.448), (0.0, 0.052, 1.446)], [0.003] * 5, [0.003] * 5, n=5,
+              color=VERMILION)
 
 
 def canopy_bearer(acc, robe_c, top_world_local):
     """華蓋侍從：雙手斜握長柄，傘蓋撐在皇帝頭頂（top_world_local = 傘頂在本人座標系的位置）。"""
     legs(acc, WRAP, SHOE, z_top=0.62, wrap=WRAP)
-    lathe(acc, CLOTH, [(0.3, 0.4), (0.285, 0.48), (0.27, 0.55), (0.24, 0.75), (0.2, 1.0)], n=48, sy=0.85,
-          fold=(9, 0.07, 0.75), color=robe_c)
+    lathe(acc, CLOTH, [(0.3, 0.4), (0.285, 0.48), (0.27, 0.55), (0.24, 0.75), (0.2, 1.0)], n=72, sy=0.85,
+          fold=robe_fold(0.85, 0.09, seed=1.7), color=robe_c)
     lathe(acc, CLOTH, [(0.2, 0.95), (0.21, 1.25), (0.2, 1.38), (0.14, 1.44), (0.06, 1.48)], n=40, sx=1.2,
           sy=0.76, fold=(11, 0.025, 1.2), color=robe_c)
+    lathe(acc, CLOTH, [(0.198, 1.03), (0.21, 1.08), (0.205, 1.14)], n=40, sx=1.2, sy=0.8, fold=(11, 0.05, 1.2),
+          cap_top=False, cap_bottom=False, color=robe_c)  # 束帶處上衣微鼓
     collar(acc, tuple(0.6 * v for v in robe_c), z=1.43, width=1.2, depth=0.76,
            prof=[(0.2, 0.95), (0.21, 1.25), (0.2, 1.38), (0.14, 1.44), (0.06, 1.48)])
-    cyl(acc, CLOTH, (0, 0, 0.98), (0, 0, 1.04), 0.212, 0.207, n=40, color=HAIR)
+    belt(acc, HAIR, 0.98, 1.04, width=1.2)
+    for da, L in ((0.0, 0.32), (0.12, 0.26)):  # 帶結垂下的兩條帶頭（右後側），貼著下裳（外形 × 褶的最大外凸）
+        a = math.radians(-60) + da
+        path = []
+        for k in range(4):
+            z = 0.99 - L * k / 3
+            r = float(np.interp(z, [0.4, 0.48, 0.55, 0.75, 1.0], [0.3, 0.285, 0.27, 0.24, 0.2])) * 1.12 + 0.01
+            path.append((math.cos(a) * r, math.sin(a) * r * 0.85, z))
+        sweep(acc, CLOTH, path, [0.018] * 4, [0.004] * 4, n=6, color=HAIR)
     top = Vector(top_world_local)
     low = Vector((0.12, 0.25, 0.55))
     d = (top - low).normalized()
     cyl(acc, LAC, low, top, 0.022, 0.02, n=8, color=(0.25, 0.04, 0.02))
     h1, h2 = low + d * 0.55, low + d * 0.95
-    arm(acc, (0.23, 0, 1.38), (0.32, 0.08, 1.12), tuple(h1 - Vector((0, 0.07, 0))), 0.06, robe_c,
-        fwd=(0, 1, 0), dorsal=(1, 0, 0))
-    arm(acc, (-0.23, 0, 1.38), (-0.14, 0.12, 1.28), tuple(h2 - Vector((0, 0.07, 0))), 0.06, robe_c,
-        fwd=(0, 1, 0), dorsal=(-1, 0, 0))
+    # 袖子：有厚度的布（比手臂粗）、前臂段略往下垂
+    arm(acc, (0.23, 0, 1.38), (0.32, 0.08, 1.12), tuple(h1 - Vector((0, 0.07, 0))), 0.068, robe_c,
+        fwd=(0, 1, 0), dorsal=(1, 0, 0), cuff=tuple(0.6 * v for v in robe_c), wide=0.05)
+    arm(acc, (-0.23, 0, 1.38), (-0.14, 0.12, 1.28), tuple(h2 - Vector((0, 0.07, 0))), 0.068, robe_c,
+        fwd=(0, 1, 0), dorsal=(-1, 0, 0), cuff=tuple(0.6 * v for v in robe_c), wide=0.05)
     head(acc, 1.6, bun="top")
-    # 華蓋：黑頂、朱緣垂幔（下緣小褶）
-    c = (top.x, top.y)
-    lathe(acc, "Banner", [(1.3, top.z - 0.32), (0.9, top.z - 0.18), (0.25, top.z - 0.03), (0.0, top.z)],
-          n=48, c=c, cap_bottom=False, color=(0.03, 0.025, 0.025))
-    lathe(acc, "Banner", [(1.3, top.z - 0.62), (1.31, top.z - 0.32)], n=64, c=c, cap_top=False, cap_bottom=False,
-          fold=(24, 0.012, top.z), color=VERMILION)
-    lathe(acc, "Banner", [(0.06, top.z), (0.04, top.z + 0.15), (0.0, top.z + 0.2)], n=10, c=c, color=GOLD)
+    canopy(acc, top, d)
+
+
+def canopy(acc, top, pole, R=1.3, ribs=16):
+    """華蓋（top = 頂心、pole = 柄的方向）：黑色蓋面由頂向外下斜，傘骨（ribs 根）之間的布略往下凹、外緣在骨間略內縮
+    成波狀；骨下有撐桿接到柄上的滑套；朱色垂簷（縱褶、上下鑲金邊、下緣在骨間下垂成弧）；每根骨尖垂一束流蘇
+    （繩、金結、朱穗）；頂上金色寶頂。"""
+    cx, cy, zt = top.x, top.y, top.z
+    zr = zt - 0.32  # 蓋緣高度
+    prof = [(R, zr), (0.95, zt - 0.2), (0.6, zt - 0.11), (0.25, zt - 0.03), (0.0, zt)]
+    pr, pz = [r for r, _ in reversed(prof)], [z for _, z in reversed(prof)]
+
+    def sag(x, y, z):
+        dx, dy = x - cx, y - cy
+        rr = math.hypot(dx, dy)
+        if rr < 1e-6:
+            return (x, y, z)
+        f = (math.atan2(dy, dx) * ribs / (2 * math.pi)) % 1.0
+        s = math.sin(math.pi * f) * rr / R
+        k = 1 - 0.035 * s * (rr / R) ** 2
+        return (cx + dx * k, cy + dy * k, z - 0.045 * s)
+
+    lathe(acc, "Banner", prof, n=ribs * 4, c=(cx, cy), cap_bottom=False, warp=sag, color=(0.03, 0.025, 0.025))
+    runner = top - pole * 0.6
+    for j in range(ribs):
+        a = 2 * math.pi * j / ribs
+        ca, sa = math.cos(a), math.sin(a)
+        rib = [Vector((cx + ca * r, cy + sa * r, float(np.interp(r, pr, pz)) - 0.012)) for r in (0.05, 0.3, 0.6, 0.95)]
+        rib += [Vector((cx + ca * R, cy + sa * R, zr - 0.01)), Vector((cx + ca * (R + 0.06), cy + sa * (R + 0.06), zr))]
+        sweep(acc, LAC, rib, [0.008] * 6, [0.008] * 6, n=4, color=(0.25, 0.04, 0.02))  # 傘骨（朱漆）
+        cyl(acc, LAC, runner, rib[2], 0.005, 0.005, n=4, caps=False, color=(0.25, 0.04, 0.02))  # 撐桿
+        tip = rib[-1]
+        cyl(acc, CLOTH, tip, tip - Vector((0, 0, 0.11)), 0.003, 0.003, n=4, caps=False, color=VERMILION)  # 流蘇
+        ellipsoid(acc, CLOTH, tip - Vector((0, 0, 0.125)), (0.014, 0.014, 0.018), u=6, v=4, color=GOLD)
+        cyl(acc, CLOTH, tip - Vector((0, 0, 0.14)), tip - Vector((0, 0, 0.3)), 0.01, 0.022, n=8, color=VERMILION)
+    # 垂簷：由蓋緣往下 0.285 m，下緣在骨間多垂 4.5 cm；32 道縱褶越往下越深
+    # 自蓋緣往下的距離（由下往上排）；金邊兩側各多一排，頂點色內插的漸層才不會拖長
+    rows = [0.285, 0.27, 0.255, 0.24, 0.232, 0.17, 0.09, 0.038, 0.03, 0.02, 0.0]
+    M = ribs * 8
+    pts, cols = [], []
+    for v in rows:
+        for i in range(M):
+            a = 2 * math.pi * i / M
+            hang = 0.045 * math.sin(math.pi * (i % 8) / 8) * v / 0.285
+            r = (R + 0.006 + 0.03 * v) * (1 + 0.025 * v / 0.285 * math.sin(32 * a))
+            pts.append((cx + math.cos(a) * r, cy + math.sin(a) * r, zr - v - hang))
+            cols.append(GOLD if v < 0.03 or 0.24 <= v <= 0.27 else VERMILION)
+    acc.add("Banner", pts, _grid_faces(len(rows), M, ccw=True), smooth=True, color=cols)
+    lathe(acc, "Banner", [(0.06, zt), (0.04, zt + 0.15), (0.0, zt + 0.2)], n=10, c=(cx, cy), color=GOLD)  # 寶頂
 
 
 def signal_officer(acc):
@@ -1484,7 +1633,7 @@ def build_figures(acc):
                                                     ((0.20, 0.05, 0.03), (0.05, 0.07, 0.15), (0.08, 0.14, 0.09)),
                                                     (0.24, 0.12, 0.18))):
         with acc.at(place(x, y, z, rot)):
-            official(acc, c, beard)
+            official(acc, c, beard, seed=0.9 * k)
         done(f"official{k}")
     with acc.at(place(4.3, ey + 0.4, z, math.radians(-25))):
         signal_officer(acc)
