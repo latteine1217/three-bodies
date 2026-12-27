@@ -6,7 +6,6 @@
 //       自由視角時，時鐘照實際時間走，加法器與全陣狀態由面板與點選士兵操作。
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { Sky } from '../../engine/sky.js';
 import { shared, tex, texturesLoaded, hook } from '../../engine/shaderlib.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
@@ -14,6 +13,9 @@ import { createArmy, gridHelpers, fixHaze } from './army.js';
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
+import { createSky } from './sky_hc.js';
+import { createHorizon } from './horizon.js';
+import { createGroundDetail } from './ground_detail.js';
 
 const DIR = 'scenes/human_computer/';
 const FPS = 30;
@@ -31,16 +33,18 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const S = meta.spacing, HALF = meta.half;
   const sunDir = new THREE.Vector3(...meta.sun.dir).normalize();
   camera.near = 0.2;   // 引擎預設 0.1；遠景與地面相距只有幾公尺，深度精度要盡量留給遠處
+  camera.far = 60000;  // 引擎預設 30 km：高空鏡頭看地面平面（60 km 見方）的遠端會被遠平面切出一道弧
   camera.updateProjectionMatrix();
 
   // ---------------------------------------------------------------- 天空與光
-  const sky = await Sky.create({ sun_colors: [meta.sun.color, [0, 0, 0], [0, 0, 0]], sky_gain: meta.sun.sky, night_glow: 0 });
-  sky.addTo(scene);
-  // 天空穹頂：地平線以下改用地平線色（高空鏡頭在 30 km 遠平面之外看到的是穹頂下半部）
-  sky.domeMat.fragmentShader = sky.domeMat.fragmentShader.replace('vec3 d = normalize(vDir);',
-    'vec3 d = normalize(vDir); d.y = max(d.y, 0.0); d = normalize(d);');
+  // 照片天空（sky_hc.js）：空氣透視與環境光都由同一張照片產生，太陽不動，載入時算一次
+  const sky = await createSky({ renderer, sunDir, sunColor: meta.sun.color });
+  scene.add(...sky.objects);
+  shared.skyCube.value = sky.hazeCube;
+  scene.environment = sky.environment;
   shared.hazeLength.value = 10000;   // 晴朗的平原：亂紀元的 4 km 讓 6.5 km 見方的方陣從高空看整片發白
-  const skyState = { sunDir: [sunDir, sunDir, sunDir], flux: [1, 0, 0], ang: [0.0047, 0, 0], night: 0 };
+  // 遠景（horizon.js）：地面平面之外的丘陵、黃土塬與山脈，接到地平線
+  scene.add(createHorizon({ sunDir, sunColor: meta.sun.color, sunLight: meta.sun.light, eSky: sky.eSky }));
   const sun = new THREE.DirectionalLight(new THREE.Color(...meta.sun.color), meta.sun.light);
   sun.castShadow = true;
   sun.shadow.mapSize.set(4096, 4096);
@@ -74,13 +78,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // ---------------------------------------------------------------- 模型
   say('載入模型…');
   const aniso = renderer.capabilities.getMaxAnisotropy();
-  const ph = (id) => ({ diff: tex(id, 'diff', aniso), nor: tex(id, 'nor_gl', aniso), rough: tex(id, 'rough', aniso) });
-  const [dirt, grass, mud] = ['dirt', 'aerial_grass_rock', 'brown_mud_dry'].map(ph);
+  // 地面貼圖只取顏色與法線（粗糙度由 groundSurf 依地面種類決定）
+  const ph = (id) => ({ diff: tex(id, 'diff', aniso), nor: tex(id, 'nor_gl', aniso) });
+  const [dirt, grass, mud, crack] = ['dirt', 'aerial_grass_rock', 'brown_mud_dry', 'dry_ground_01'].map(ph);
   const gltf = new GLTFLoader();
   const [soldierGlb, platformGlb, cavalryGlb, clockGlb] = await Promise.all(
     ['soldier', 'platform', 'cavalry', 'clock'].map((k) => gltf.loadAsync(DIR + k + '.glb')));
-  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir });
-  scene.add(army.ground, army.near, army.far);
+  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir });
+  const groundDetail = createGroundDetail({ army });
+  scene.add(army.ground, army.near, army.far, groundDetail.group);
   const platformMeshes = [];
   const hooked = new Set();
   platformGlb.scene.traverse((o) => {
@@ -107,9 +113,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   lens.uniforms.uAspect.value = W / H;
   renderer.toneMappingExposure = EXPOSURE;
   bloom.threshold = 3.0 / EXPOSURE;
-  sky.update(skyState, camera);
-  shared.skyCube.value = sky.renderCube(renderer);   // 太陽不動：環境光只算一次
-  scene.environment = new THREE.PMREMGenerator(renderer).fromCubemap(shared.skyCube.value).texture;
 
   // ---------------------------------------------------------------- 加法器模擬
   let sim = new Sim(layout, { tau: TAU_SCRIPT });
@@ -334,6 +337,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     updateZone(tNow);
     renderer.getDrawingBufferSize(dbs);
     army.update(camera, tNow, 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / dbs.y);
+    groundDetail.update(camera);
     // 陰影貼圖跟著鏡頭前方 30 m，中心對齊 texel 格線（移動時陰影邊緣不閃）
     camera.getWorldDirection(fwd);
     fwd.y = 0;
@@ -345,7 +349,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     sun.position.copy(center).addScaledVector(sunDir, 400);
     cavalry.update(camera, tNow, army.U.uStart.value, army.U.uStop.value, cinematic, army.U.uPixAng.value);
     clock.update(tNow, army.U.uStart.value, army.U.uStop.value);
-    sky.update(skyState, camera);
+    sky.update(camera);
     if (panel) panel.refresh(cinematic, settledSum(), live, lastOrder);
     composer.render();
     labels.setVisible(cinematic ? params.has('labels') || shotLabels(tNow) : labelsOn);
@@ -367,7 +371,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels,
+    debug: { scene, renderer, camera, THREE, composer, army, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }
