@@ -170,6 +170,9 @@
     build.battered（合併後鼓樓無法重建）、騎兵停啟後瞬移 13 m 與步態相位凍結（Float32 存 1e9 s 里程）、鼓樓未接碰撞且台階 0.30 m
     爬不上、小旗相位 t·(7+8g) 加速時頻閃、勾選框搶走 C 鍵焦點、顯示陣列 T = 24 s 單幀突變。均已修並各有回歸測試（舊碼 5 FAILED）。
     小旗頻閃以推算驗證（全速每幀 1.07 rad < π），沒有自動測試。
+  - 修正的再審查（agy，`runs/review-hc-round2-fix/`）：六項確認修好、錄影逐幀確定性確認；另找到兩項並已修（7c1cf5d）：
+    鼓手手臂（每幀擺動）不可加入 Player 碰撞（擊鼓時把玩家抬到 4.3 m）；鼓樓階梯須嵌進收分台基頂緣（對齊底緣會在頂階後留
+    0.32 m 深縫、玩家掉入受困）。Round 2 判定 approve。
 
 ## 已知陷阱
 - Sky 節點 sun_rotation：0 → +Y，90° → +X（EXR 實測；sun_direction 屬性不隨之更新，不可用來推算）。
@@ -177,10 +180,9 @@
 - Geometry Nodes 產生的幾何不沿用物件材質，須在節點內 Set Material（否則軌跡為黑色並遮住太陽）。
 
 ## 下一步
-- 人列計算機第二輪：已完成並合併（worker 三個＋效能一個），review 六項已修（c7aa628）。正在錄 `renders/web_hc_frames_v2/` →
-  `renders/web_human_computer_v2.mp4`（1080p30，115 s；舊版 v1 檔保留）。修正的再審查 rv-review-hc-round2-fix（agy）待使用者登入後送出任務。
-  可再提升：人物仍為風格化低多邊形；鏡頭腳本未用 `army.alarm`；遠景盒寫 gl_FragDepth 使 early-z 失效（城樓地板後的像素仍跑 DDA，
-  要救回需 composer 開 stencil，改 engine/post.js）。
+- 人列計算機第二輪完成：`renders/web_human_computer_v2.mp4`（1080p30，115 s，幀在 `renders/web_hc_frames_v2/`；第一輪 v1 檔保留）。
+  待使用者看片與自由視角試玩。可再提升：人物仍為風格化低多邊形；鏡頭腳本未用 `army.alarm`（只有開始時間）；遠景盒寫
+  gl_FragDepth 使 early-z 失效（城樓地板後的像素仍跑 DDA，要救回需 composer 開 stencil，改 engine/post.js）。
 - 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
   幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
   v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
