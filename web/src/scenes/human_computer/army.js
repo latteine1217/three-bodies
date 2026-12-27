@@ -13,6 +13,12 @@ import { hook } from '../../engine/shaderlib.js';
 import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, isTrunk } from './components.js';
 
 export const WIN = 48;      // 近景網格窗口邊長（格）：57.6 m；2304 名士兵 × 1,492 三角形
+// 高細節窗口（近景窗口內、鏡頭周圍 WIN_HI × WIN_HI 格，12 m 見方）：寫實的頭臉、手與方口履（SoldierBody_H 等，
+// 8,150 三角形）。只用在 2~9 m 會被看清楚的人，其餘仍用 LOD0。成本控制（實測 16 格、全程開啟、自己投影時每幀多
+// 5~26 ms；12 格時眼高 1.7 m、旗子揮動中多 3.7 ms）：只在鏡頭低於 HI_CAM_Y 時畫；不投影（陰影貼圖由 LOD0 畫
+// 這些格子，輪廓相同）
+export const WIN_HI = 10;
+const HI_CAM_Y = 6;
 const TOP = 3.6;            // 遠景盒子高度：舉起的旗子頂端 3.35 m（顯示陣列的大旗 3.53 m）＋飄動
 // 顯示陣列的大旗：寬 × 高的倍率（面積 2.6 倍）。寬 2 倍時與東鄰的大旗相接成一整面；高度受 TOP 限制
 const BIG = [2.0, 1.3];
@@ -35,6 +41,7 @@ const int uN = __N_SIDE__, uPeriod = ${PERIOD}, uAisle = __AISLE__;
 uniform sampler2D uZone;      // 電路區：r = 白旗舉起程度、g = 黑旗、b = 有人（1）或空地（0）
 uniform ivec4 uZoneRect;      // i0, j0, 寬, 高
 uniform ivec4 uWin;           // 近景窗口 i0, j0, 邊長, 啟用
+uniform ivec4 uWinHi;         // 高細節窗口 i0, j0, 邊長, 啟用（在 uWin 之內）
 uniform sampler2D uModMap;    // 18 × 18 R8：部件 id（components.js 的 MODULE_MAP，列 = 部件 my）
 uniform ivec4 uTrunkA, uTrunkB;   // 總線主幹（i0, j0, 寬, 高）：輕騎兵的通道，沒有步兵
 uniform vec3 uWhite, uBlack;  // 白旗、黑旗的顏色
@@ -245,13 +252,15 @@ Look cellLook(ivec2 c) { Look L = cellBase(c); cellPattern(c, L); return L; }
 const POSE = /* glsl */ `
 uniform vec2 uShoulder, uHand;     // 肩、手（x 取絕對值，高度）
 uniform float uRaise, uTilt, uFurl, uFlagX0, uFlagW, uFlagZ0, uFlagZ1, uPoleBig;
-uniform vec3 uPalette[9];
-uniform float uRough[9];
+uniform vec3 uPalette[__NPAL__];
+uniform float uRough[__NPAL__];
 attribute float _part;
 attribute float _seg;
 attribute float aSide;             // 0 身體、+1 左臂與白旗、−1 右臂與黑旗
 varying vec3 vAlbedo;
 varying float vRough;
+varying vec3 vRest;                // 靜止姿勢的局部座標（x 向左、y 向上、z 向前）：甲片、衣褶等細節依此畫，跟著手臂轉
+flat varying vec4 vInfo;           // 部位、aSide、外觀種類（Look.kind）、每人的雜湊（flat：部位不可在三角形內內插）
 const vec2 BIG = vec2(${BIG[0].toFixed(2)}, ${BIG[1].toFixed(2)});
 mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1, 0, 0, 0, c, s, 0, -s, c); }
 // 硬碟文士：兩臂前伸（−55°），左手的旗面改成胸前的竹簡、右手的旗桿縮成一支直立的筆，左旗桿與右旗面隱藏；
@@ -316,8 +325,19 @@ vec3 partAlbedo(int part, ivec2 c, Look L) {
 }
 // 第 gl_InstanceID 名士兵：窗口內的格子 → 世界座標與法線；格子沒人時整個士兵縮到地底一點（退化三角形不會被畫出），
 // 不持有的旗桿、旗面同樣整塊縮到地底
+// HI：高細節網格，實例對應 uWinHi 的格子；否則對應 uWin，並略過 uWinHi 內的格子（由高細節網格畫）
 vec3 soldierWorld(inout vec3 n, out ivec2 c, out Look L) {
+#ifdef HI
+  c = uWinHi.xy + ivec2(gl_InstanceID % uWinHi.z, gl_InstanceID / uWinHi.z);
+  bool skip = uWinHi.w == 0;
+#else
   c = uWin.xy + ivec2(gl_InstanceID % uWin.z, gl_InstanceID / uWin.z);
+#ifdef ALL_CELLS
+  bool skip = false;   // LOD0 的陰影貼圖：高細節窗口的格子也由 LOD0 投影
+#else
+  bool skip = uWinHi.w > 0 && inRect(c, ivec4(uWinHi.xy, uWinHi.zz));
+#endif
+#endif
   L = cellLook(c);
   vec3 p = position;
   bool vis = poseLocal(p, n, L, hashc(c, 5) * 6.283);
@@ -325,8 +345,69 @@ vec3 soldierWorld(inout vec3 n, out ivec2 c, out Look L) {
   mat3 Ry = mat3(cos(yaw), 0, -sin(yaw), 0, 1, 0, sin(yaw), 0, cos(yaw));
   p = Ry * p + cellCenter(c);
   n = Ry * n;
-  if (uWin.w == 0 || !occupied(c) || !vis) p = vec3(0.0, -1.0e4, 0.0);
+  if (uWin.w == 0 || skip || !occupied(c) || !vis) p = vec3(0.0, -1.0e4, 0.0);
   return p;
+}
+`;
+
+// 近景士兵的表面細節（片段著色器）：依靜止姿勢的局部座標 p 程序化畫出秦俑服制的材質，回傳高度（公尺，做凹凸）。
+//   漆甲（部位 2）：上排壓下排的長方甲片（每片 5 × 5.2 cm、隔排錯開半片），片縫露出朱色綴繩，上緣兩枚青銅甲釘；
+//   布（1）：縱向衣褶（下擺較深）與織物的斑駁，袖子是橫向的皺；行縢（7）：斜纏的布帶；頭髮（6）：梳紋；皮膚：輕微斑駁。
+// 只在像素足跡 < 1.2 cm（約 10 m 內）出現、4 mm 以下全開：近景與遠景的交界（≥ 25 m）沒有細節，顏色與改動前的 LOD0 相同
+const DETAIL = /* glsl */ `
+float hcHash(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
+float hcNoise(vec2 q) {
+  vec2 i = floor(q), f = fract(q), u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hcHash(i), hcHash(i + vec2(1, 0)), u.x), mix(hcHash(i + vec2(0, 1)), hcHash(i + vec2(1, 1)), u.x), u.y);
+}
+float hcDetail(vec3 p, vec4 info, inout vec3 alb, inout float rough, float fw) {
+  float fade = 1.0 - smoothstep(0.004, 0.012, fw);
+  if (fade <= 0.0) return 0.0;
+  int part = int(info.x + 0.5);
+  bool body = abs(info.y) < 0.5, scribe = info.z > 1.5;
+  float ang = atan(p.x, p.z);    // 繞身體中軸的方位角，0 = 正前
+  vec3 a0 = alb;
+  float r0 = rough;
+  float h = 0.0;
+  if (part == 2 && body && !scribe) {
+    const float RH = 0.052, CW = 0.05;
+    float v = (p.y - 0.8) / RH, row = floor(v), fy = fract(v);
+    float u = ang * 0.24 / CW + 0.5 * mod(row, 2.0), col = floor(u), fx = fract(u);
+    float e = min(min(fx, 1.0 - fx) * CW, min(fy, 1.0 - fy) * RH);
+    float plate = smoothstep(0.0006, 0.0018, e);
+    vec2 rq = vec2((fx - (fx < 0.5 ? 0.25 : 0.75)) * CW, (fy - 0.76) * RH);
+    float rv = 1.0 - smoothstep(0.0024, 0.0034, length(rq));
+    h = plate * (0.0008 + 0.0028 * (1.0 - fy)) + rv * 0.0018;
+    alb = mix(uPalette[8] * 0.6, alb * (0.84 + 0.32 * hcHash(vec2(row, col) + info.w)), plate);
+    alb = mix(alb, uPalette[12] * 0.75, rv);
+    rough = mix(0.75, mix(rough, 0.45, rv), plate);
+  } else if (part == 1) {
+    float n = hcNoise(p.xy * 60.0 + info.w * 17.0);
+    if (body) h = 0.004 * sin(ang * 13.0 + 3.0 * hcNoise(vec2(ang * 2.0, p.y * 4.0) + info.w)) * smoothstep(1.0, 0.5, p.y);
+    else h = 0.002 * sin(p.y * 70.0 + 4.0 * hcNoise(p.yz * 25.0));
+    alb *= 0.9 + 0.2 * n;
+  } else if (part == 7 && p.y < 0.5) {
+    float la = atan(p.x - sign(p.x) * 0.1, p.z);
+    float b = fract(p.y / 0.045 + sign(p.x) * la / 6.2832);
+    h = 0.0015 * sin(6.2832 * b);
+    alb *= 0.82 + 0.3 * b;
+  } else if (part == 6) {
+    h = 0.0002 * sin(ang * 90.0 + p.y * 30.0);
+    alb *= 0.92 + 0.16 * hcNoise(vec2(ang * 40.0, p.y * 60.0));
+  } else if (part == 0) {
+    alb *= 0.94 + 0.12 * hcNoise(p.xy * 80.0);
+  }
+  alb = mix(a0, alb, fade);
+  rough = mix(r0, rough, fade);
+  return h * fade;
+}
+// 以高度場 h（公尺）擾動法線（Mikkelsen 的表面梯度；位置與高度同單位，凹凸的深淺即實際尺寸）
+vec3 hcBump(vec3 pos, vec3 n, float h) {
+  vec3 dpx = dFdx(pos), dpy = dFdy(pos);
+  vec3 r1 = cross(dpy, n), r2 = cross(n, dpx);
+  float det = dot(dpx, r1);
+  vec3 g = dFdx(h) * r1 + dFdy(h) * r2;
+  return abs(det) < 1e-12 ? n : normalize(abs(det) * n - sign(det) * g);
 }
 `;
 
@@ -894,6 +975,9 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
   if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
   const pal = (k) => new THREE.Color(...meta.palette[k].color);
   const ARMY = ARMY_SRC.replace('__N_SIDE__', String(meta.n_side)).replace('__AISLE__', String(meta.aisle));
+  const nPal = Object.keys(meta.palette).length;
+  if (nPal < 13) throw new Error(`meta.json 的 palette 只有 ${nPal} 色（需要 13：眼、唇、青銅帶鉤，見 build.py PALETTE）`);
+  const POSE_SRC = POSE.replaceAll('__NPAL__', String(nPal));
   const arm = meta.arm;
   // 部件分區：每列 18 bytes，不是 4 的倍數，上傳時需 unpackAlignment = 1
   const modTex = new THREE.DataTexture(MODULE_MAP, GRID, GRID, THREE.RedFormat, THREE.UnsignedByteType);
@@ -907,6 +991,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
     uTime: { value: 0 }, uStart: { value: 1e9 }, uStop: { value: 1e9 },
     uZone: { value: zone.tex }, uZoneRect: { value: new THREE.Vector4(...zone.rect) },
     uWin: { value: new THREE.Vector4(0, 0, WIN, 1) },
+    uWinHi: { value: new THREE.Vector4(0, 0, WIN_HI, 1) },
     uShoulder: { value: new THREE.Vector2(arm.shoulder[0], arm.shoulder[1]) },
     uHand: { value: new THREE.Vector2(arm.hand[0], arm.hand[2]) },
     uRaise: { value: arm.raise }, uTilt: { value: arm.pole_tilt }, uFurl: { value: arm.furl },
@@ -951,25 +1036,28 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
   }
   if (U.uFlagHiB.value.z > TOP - 0.05) throw new Error(`大旗頂端 ${U.uFlagHiB.value.z.toFixed(2)} m 超出遠景盒子 ${TOP} m`);
 
-  // 近景網格：身體＋兩臂合併，aSide 標示部位
-  const parts = [['SoldierBody_L0', 0], ['SoldierArmW_L0', 1], ['SoldierArmB_L0', -1]].map(([name, side]) => {
-    const src = soldierGlb.scene.getObjectByName(name);
-    if (!src) throw new Error(`soldier.glb 缺少 ${name}`);
-    const g = src.geometry.clone();
-    for (const a of ['_part', '_seg']) if (!g.attributes[a]) throw new Error(`${name} 缺少屬性 ${a}（有：${Object.keys(g.attributes)}）`);
-    g.setAttribute('aSide', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(side), 1));
-    return g;
-  });
-  const merged = mergeGeometries(parts);
-  const geo = new THREE.InstancedBufferGeometry();
-  geo.index = merged.index;
-  for (const [k, v] of Object.entries(merged.attributes)) geo.setAttribute(k, v);
-  geo.instanceCount = WIN * WIN;
+  // 近景網格：身體＋兩臂合併，aSide 標示部位。LOD0 畫整個近景窗口（略過高細節窗口），H 只畫高細節窗口
+  const soldierGeo = (lod, count) => {
+    const parts = [[`SoldierBody_${lod}`, 0], [`SoldierArmW_${lod}`, 1], [`SoldierArmB_${lod}`, -1]].map(([name, side]) => {
+      const src = soldierGlb.scene.getObjectByName(name);
+      if (!src) throw new Error(`soldier.glb 缺少 ${name}`);
+      const g = src.geometry.clone();
+      for (const a of ['_part', '_seg']) if (!g.attributes[a]) throw new Error(`${name} 缺少屬性 ${a}（有：${Object.keys(g.attributes)}）`);
+      g.setAttribute('aSide', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(side), 1));
+      return g;
+    });
+    const merged = mergeGeometries(parts);
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.index = merged.index;
+    for (const [k, v] of Object.entries(merged.attributes)) geo.setAttribute(k, v);
+    geo.instanceCount = count;
+    return geo;
+  };
 
   const vertPatch = (shader, withNormal) => {
     Object.assign(shader.uniforms, U);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\n' + ARMY + POSE)
+      .replace('#include <common>', '#include <common>\n' + ARMY + POSE_SRC)
       .replace('#include <begin_vertex>', withNormal ? 'vec3 transformed = gSp;'
         : 'vec3 gN = vec3(0.0, 1.0, 0.0); ivec2 gC; Look gL; vec3 transformed = soldierWorld(gN, gC, gL);');
     if (withNormal) {
@@ -979,27 +1067,44 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
         vec3 gSp = soldierWorld(objectNormal, gC, gL);
         int gPart = int(_part + 0.5);
         vAlbedo = partAlbedo(gPart, gC, gL);
-        vRough = uRough[gPart];`);
+        vRough = uRough[gPart];
+        vRest = position;
+        vInfo = vec4(_part, aSide, float(gL.kind), hashc(gC, 31) * 50.0);`);
     }
   };
-  const soldierMat = hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
-    vertPatch(shader, true);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('//__MAT_DECL__', 'varying vec3 vAlbedo;\nvarying float vRough;')
-      .replace('#include <color_fragment>', 'diffuseColor.rgb = vAlbedo;')
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRough;')
-      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
-        { float hao = mix(0.45, 1.0, smoothstep(0.0, 2.2, vWPos.y));
-          reflectedLight.indirectDiffuse *= hao; reflectedLight.indirectSpecular *= hao; }`);
-    fixHaze(shader);
-  }, 'hc-soldier');
-  const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
-  depthMat.onBeforeCompile = (shader) => vertPatch(shader, false);
-  depthMat.customProgramCacheKey = () => 'hc-soldier-depth';
-  const near = new THREE.Mesh(geo, soldierMat);
-  near.customDepthMaterial = depthMat;
-  near.frustumCulled = false;
-  near.castShadow = near.receiveShadow = true;
+  // hi：高細節網格（#define HI，實例對應 uWinHi）。兩者共用同一套 GLSL，程式快取鍵分開
+  const makeNear = (lod, count, hi) => {
+    const key = hi ? 'hc-soldier-hi' : 'hc-soldier';
+    const mat = hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
+      vertPatch(shader, true);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('//__MAT_DECL__', `varying vec3 vAlbedo;\nvarying float vRough;\nvarying vec3 vRest;\nflat varying vec4 vInfo;
+          uniform vec3 uPalette[${nPal}];\n` + DETAIL)
+        .replace('#include <color_fragment>', `float gRough = vRough;
+          diffuseColor.rgb = vAlbedo;
+          float gH = hcDetail(vRest, vInfo, diffuseColor.rgb, gRough, length(fwidth(vRest)));`)
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n        normal = hcBump(-vViewPosition, normal, gH);')
+        .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+          { float hao = mix(0.45, 1.0, smoothstep(0.0, 2.2, vWPos.y));
+            reflectedLight.indirectDiffuse *= hao; reflectedLight.indirectSpecular *= hao; }`);
+      fixHaze(shader);
+    }, key);
+    const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+    depthMat.onBeforeCompile = (shader) => vertPatch(shader, false);
+    depthMat.customProgramCacheKey = () => key + '-depth';
+    if (hi) mat.defines = { HI: '' };
+    else depthMat.defines = { ALL_CELLS: '' };
+    const m = new THREE.Mesh(soldierGeo(lod, count), mat);
+    m.customDepthMaterial = depthMat;
+    m.frustumCulled = false;
+    m.castShadow = !hi;
+    m.receiveShadow = true;
+    return m;
+  };
+  const nearHi = makeNear('H', WIN_HI * WIN_HI, true);
+  const near = new THREE.Group();   // 兩層近景：bench_hc 以 near.visible 一次切換
+  near.add(makeNear('L0', WIN * WIN, false), nearHi);
 
   // 遠景盒子：只畫背面（鏡頭在盒內也有片段），實際表面由 armyTrace 決定
   const box = new THREE.BoxGeometry(2 * meta.half, TOP, 2 * meta.half);
@@ -1068,6 +1173,15 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir })
     const ci = THREE.MathUtils.clamp(Math.floor((cx + meta.half) / meta.spacing), WIN / 2, N - WIN / 2);
     const cj = THREE.MathUtils.clamp(Math.floor((meta.half - cz) / meta.spacing), WIN / 2, N - WIN / 2);
     U.uWin.value.set(ci - WIN / 2, cj - WIN / 2, WIN, 1);
+    // 高細節窗口：鏡頭在其後緣往內 2 格（涵蓋身前 ~9 m、左右各 ~6 m），夾在近景窗口內
+    const rh = (WIN_HI / 2 - 2) * meta.spacing;
+    const hx = camera.position.x + fwd.x * rh, hz = camera.position.z + fwd.z * rh;
+    const hi = THREE.MathUtils.clamp(Math.floor((hx + meta.half) / meta.spacing), ci - WIN / 2 + WIN_HI / 2, ci + WIN / 2 - WIN_HI / 2);
+    const hj = THREE.MathUtils.clamp(Math.floor((meta.half - hz) / meta.spacing), cj - WIN / 2 + WIN_HI / 2, cj + WIN / 2 - WIN_HI / 2);
+    // 鏡頭高時（城樓、空拍）高細節窗口關閉、整個不畫：近處的人已小到看不出五官，頂點成本卻不變
+    const hiOn = camera.position.y < HI_CAM_Y;
+    nearHi.visible = hiOn;
+    U.uWinHi.value.set(hi - WIN_HI / 2, hj - WIN_HI / 2, WIN_HI, hiOn ? 1 : 0);
   }
 
   // 顯示陣列的紅色警報：從場景時間 t 起閃動；null = 關（鏡頭腳本與測試用）
