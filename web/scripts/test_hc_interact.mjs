@@ -12,7 +12,7 @@ let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-await page.goto('http://localhost:5173/?scene=human_computer');
+await page.goto(`${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=human_computer`);
 await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
 
 console.log('=== 電影鏡頭 ===');

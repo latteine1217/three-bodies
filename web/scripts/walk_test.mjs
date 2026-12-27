@@ -7,7 +7,7 @@ const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
 const errs = [];
 p.on('pageerror', (e) => errs.push(e.message));
 p.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('404')) errs.push(m.text()); });
-await p.goto(`http://localhost:5173/?scene=${process.argv[3] || 'chaotic_era'}&frame=100`);
+await p.goto(`${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=${process.argv[3] || 'chaotic_era'}&frame=100`);
 await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
 await p.waitForTimeout(1500);
 await p.screenshot({ path: `${S}/walk_0_cinematic.png` });

@@ -11,7 +11,7 @@ const list = (k) => { const i = argv.indexOf(`--${k}`); if (i < 0) return null;
   const out = []; for (let j = i + 1; j < argv.length && !argv[j].startsWith('--'); j++) out.push(+argv[j]); return out; };
 const W = +opt('w', 1920), H = +opt('h', 1080), OUT = opt('out', 'shots');
 const SCENE = opt('scene', 'chaotic_era');
-const url = `http://localhost:5173/?scene=${SCENE}&record&w=${W}&h=${H}`;
+const url = `${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=${SCENE}&record&w=${W}&h=${H}`;
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true,
   args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader=false'] });
