@@ -9,7 +9,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { shared, tex, texturesLoaded, hook } from '../../engine/shaderlib.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
-import { createArmy, gridHelpers, fixHaze, enableConservativeDepth } from './army.js';
+import { createArmy, gridHelpers, fixHaze, enableConservativeDepth, SHADOW_U } from './army.js';
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
@@ -49,9 +49,13 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   scene.add(createHorizon({ sunDir, sunColor: meta.sun.color, sunLight: meta.sun.light, eSky: sky.eSky }));
   const sun = new THREE.DirectionalLight(new THREE.Color(...meta.sun.color), meta.sun.light);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(4096, 4096);
-  const SHADOW_R = 40;   // 陰影貼圖涵蓋鏡頭前方 80 m 見方（近景士兵窗口 57.6 m 與觀陣台）
-  Object.assign(sun.shadow.camera, { left: -SHADOW_R, right: SHADOW_R, top: SHADOW_R, bottom: -SHADOW_R, near: 1, far: 800 });
+  // 陰影貼圖以鏡頭前方 30 m 為中心，texel 1.95 cm（城樓近景的人物、欄杆要這個精度）。光空間 x 軸（水平、垂直於
+  // 太陽方位）±80 m：鏡頭多半朝北看方陣，這一軸幾乎就是視線方向，±40 m 時長影在前方 ~70 m 處被貼圖邊界切斷
+  // （review hc-r3-fix Finding 2）。y 軸（沿太陽方位往上斜）±40 m 投到地面已是 ±107 m，維持不變，貼圖因此是
+  // 8192 × 4096（深度 + 顏色共 256 MiB，原 128 MiB；bench_hc 1080p 八個代表幀 −0.2~+0.8 ms）。方陣內的邊緣淡出見 army.js 的 SHADOW_EDGE
+  const SHADOW_RX = 80, SHADOW_RY = 40;
+  sun.shadow.mapSize.set(8192, 4096);
+  Object.assign(sun.shadow.camera, { left: -SHADOW_RX, right: SHADOW_RX, top: SHADOW_RY, bottom: -SHADOW_RY, near: 1, far: 800 });
   sun.shadow.bias = -0.0002;
   sun.shadow.normalBias = 0.02;
   sun.shadow.radius = 2;
@@ -320,7 +324,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const fwd = new THREE.Vector3(), center = new THREE.Vector3();
   const lz = sunDir.clone().negate(), lx = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), lz).normalize();
   const ly = new THREE.Vector3().crossVectors(lz, lx);
-  const texel = (2 * SHADOW_R) / sun.shadow.mapSize.x;
+  const texel = (2 * SHADOW_RX) / sun.shadow.mapSize.x;   // 兩軸相同
+  if (Math.abs(texel - (2 * SHADOW_RY) / sun.shadow.mapSize.y) > 1e-9) throw new Error('陰影貼圖兩軸的 texel 尺寸不同');
   const snap = (v, axis) => Math.round(v.dot(axis) / texel) * texel;
   const dbs = new THREE.Vector2();
   let wasCinematic = true;
@@ -387,7 +392,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels,
+    debug: { scene, renderer, camera, THREE, composer, army, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }

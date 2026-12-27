@@ -1,7 +1,7 @@
-// 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
+// 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
 // 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、determinism、lod、horizon、sky（省略時全部執行）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -70,6 +70,55 @@ if (run('shadow')) {
     return worst;
   });
   check(r.dist < 1, `所有鏡頭（每 15 幀取樣）sun.target 與鏡頭前方 30 m 點的水平距離最大 ${r.dist.toFixed(3)} m（幀 ${r.f}：target ${r.target}、預期 x,z ${r.want}；< 1 m）`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 陰影貼圖涵蓋範圍
+if (run('shadowedge')) {
+  console.log('=== 陰影貼圖涵蓋範圍：幀 1100、1850、3300 與 ±160 × ±60 m 的參考貼圖相同（review hc-r3-fix Finding 2）===');
+  // 參考：光空間 ±160 m × ±60 m、texel 尺寸相同（16384 × 6144）的陰影貼圖，畫面內的陰影不會碰到它的邊界。
+  // 受測：場景本身的貼圖，關閉方陣內的邊緣淡出（army.js 的 SHADOW_U，經 debug 取得），只看貼圖範圍；相差 > 15/255 的像素應 ≤ 10
+  // （修前 ±40 m 時為 175、17、1300：走道與主幹上的長影、騎兵與鼓樓的影子在貼圖邊界切斷）
+  const { ctx, page } = await recordPage(960, 540);
+  const r = await page.evaluate(() => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const SHADOW_U = d.SHADOW_U ?? { uHcArmyHalf: { value: 0 } };   // 修正前的版本沒有淡出
+    let sun = null;
+    d.scene.traverse((o) => { if (o.isDirectionalLight && o.castShadow) sun = o; });
+    const sc = sun.shadow.camera, own = { l: sc.left, r: sc.right, t: sc.top, b: sc.bottom, w: sun.shadow.mapSize.x, h: sun.shadow.mapSize.y };
+    const texel = (own.r - own.l) / own.w;
+    const setMap = (rx, ry) => {
+      Object.assign(sc, { left: -rx, right: rx, top: ry, bottom: -ry });
+      sc.updateProjectionMatrix();
+      sun.shadow.mapSize.set(Math.round(2 * rx / texel), Math.round(2 * ry / texel));
+      sun.shadow.map?.dispose();
+      sun.shadow.map = null;
+    };
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    const grab = (f) => {
+      window.trisolaris.renderFrame(f);
+      const px = new Uint8Array(sz.x * sz.y * 4);
+      gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const half = SHADOW_U.uHcArmyHalf.value;
+    SHADOW_U.uHcArmyHalf.value = 0;
+    const out = [];
+    for (const f of [1100, 1850, 3300]) {
+      const a = grab(f);
+      setMap(160, 60);
+      const ref = grab(f);
+      setMap(own.r, own.t);
+      let n = 0;
+      for (let i = 0; i < a.length; i += 4)
+        if (Math.max(Math.abs(a[i] - ref[i]), Math.abs(a[i + 1] - ref[i + 1]), Math.abs(a[i + 2] - ref[i + 2])) > 15) n++;
+      out.push({ f, n });
+    }
+    SHADOW_U.uHcArmyHalf.value = half;
+    return { out, own, texel };
+  });
+  console.log(`      場景的陰影貼圖：光空間 x ±${r.own.r} m、y ±${r.own.t} m，${r.own.w} × ${r.own.h}，texel ${(100 * r.texel).toFixed(2)} cm`);
+  for (const { f, n } of r.out) check(n <= 10, `幀 ${f}（960×540）vs 參考貼圖：相差 > 15/255 的像素 ${n}（≤ 10）`);
   await ctx.close();
 }
 
@@ -268,6 +317,48 @@ if (run('sky')) {
   });
   check(r.dt === 3, `createSky 之後 GPU 上多出 ${r.dt} 個貼圖（應只剩 ${r.keep.join('、')} 3 個）`);
   await ctx.close();
+}
+
+// ---------------------------------------------------------------- 後製：停用 bloom
+if (run('bloom')) {
+  console.log('=== engine/post.js：bloom.enabled = false 時不可再疊加上一幀留下的 bloom（chaotic_era 幀 900 巨日）===');
+  const F = 900, W = 1280, H = 720;
+  // 讀回幀 F：bloomOn 決定先以 bloom 開啟算一次（緩衝留下巨日輝光）；最後一次算圖時 bloom 停用與否由 bloomFinal 決定
+  const grab = async (warm, bloomFinal) => {
+    const ctx = await browser.newContext({ viewport: { width: W, height: H } });
+    const page = await ctx.newPage();
+    watch(page);
+    await page.goto(`${URL0}?scene=chaotic_era&record&w=${W}&h=${H}`);
+    await ready(page);
+    const s = await page.evaluate(({ F, warm, bloomFinal }) => {
+      const d = window.trisolaris.debug, gl = d.renderer.getContext();
+      const bloom = d.composer.passes.find((p) => p.constructor.name === 'UnrealBloomPass');
+      if (warm) { bloom.enabled = true; window.trisolaris.renderFrame(F); }
+      bloom.enabled = bloomFinal;
+      window.trisolaris.renderFrame(F);
+      const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+      const px = new Uint8Array(sz.x * sz.y * 4);
+      gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let s = '';
+      for (let k = 0; k < px.length; k += 0x8000) s += String.fromCharCode.apply(null, px.subarray(k, k + 0x8000));
+      return btoa(s);
+    }, { F, warm, bloomFinal });
+    await ctx.close();
+    return Buffer.from(s, 'base64');
+  };
+  const diff = (x, y) => {
+    let n = 0, maxD = 0;
+    for (let i = 0; i < x.length; i += 4) {
+      const dm = Math.max(Math.abs(x[i] - y[i]), Math.abs(x[i + 1] - y[i + 1]), Math.abs(x[i + 2] - y[i + 2]));
+      if (dm) { n++; maxD = Math.max(maxD, dm); }
+    }
+    return { n, maxD };
+  };
+  // 參考：新頁面從未開過 bloom（bloom 緩衝從未寫入）；受測：同一頁先開 bloom 算一次、再停用 bloom 重算
+  const ref = await grab(false, false), on = await grab(false, true), off = await grab(true, false);
+  const a = diff(on, ref), b = diff(off, ref);
+  check(a.n > 10000, `前提：幀 ${F} 開 bloom 與無 bloom 的畫面不同（相異像素 ${a.n}、最大差 ${a.maxD}/255；> 10000 才測得出殘留）`);
+  check(b.n === 0, `先開 bloom 算幀 ${F}、再停用 bloom 重算 vs 從未開過 bloom：相異像素 ${b.n}、最大差 ${b.maxD}/255（應為 0）`);
 }
 
 console.log('=== 主控台 ===');

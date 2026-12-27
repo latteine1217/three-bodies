@@ -1256,9 +1256,40 @@ vec3 hazeDir(vec3 v) { v = normalize(v); v.y = max(v.y, 0.03); return normalize(
 `;
 export function fixHaze(shader) {
   shader.fragmentShader = shader.fragmentShader
-    .replace('void main() {', HAZE + 'void main() {')
-    .replace('textureLod(uSkyCube, normalize(toFrag), 0.0)', 'textureLod(uSkyCube, hazeDir(toFrag), 0.0)');
+    .replace('void main() {', HAZE + SHADOW_EDGE + 'void main() {')
+    .replace('textureLod(uSkyCube, normalize(toFrag), 0.0)', 'textureLod(uSkyCube, hazeDir(toFrag), 0.0)')
+    .replace('#include <lights_fragment_begin>', LIGHTS_SHADOW_EDGE);
+  Object.assign(shader.uniforms, SHADOW_U);
 }
+
+// 陰影貼圖邊緣淡出（每個人列計算機材質都經過 fixHaze，所以掛在這裡）。陰影貼圖只涵蓋鏡頭前方 160 m × 80 m（光空間，
+// 見 index.js 的 SHADOW_RX、SHADOW_RY），範圍外 three 一律當作照亮，方陣裡地面與士兵的長影在貼圖邊界會一刀切斷、
+// 隨鏡頭滑動（review hc-r3-fix Finding 2）。方陣範圍內（|x|, |z| < uHcArmyHalf：地面、士兵、騎兵、鼓樓）改為在貼圖
+// 邊緣 SHADOW_FADE（貼圖寬、高的比例：x 軸 10 m、y 軸 5 m，投到地面 13 m）內，由貼圖的陰影漸變到退路：
+// 近景窗口的地面（定義 HC_SHADOW_DDA）退到與遠景地面相同的解析陰影 sunShadow，長影在貼圖內外、窗口內外都接得上；
+// 其他物件退到照亮。城樓在方陣外、不淡出：貼圖中心放在鏡頭前方 30 m 就是為了涵蓋城樓近景，淡出會讓靠近貼圖邊緣的
+// 陰影變淡（實測幀 300 後牆的屋簷影）
+const SHADOW_FADE = 0.0625;
+// createArmy 設為 meta.half；scripts/test_hc_render.mjs 設為 0 以關閉淡出、單獨檢查陰影貼圖的涵蓋範圍
+export const SHADOW_U = { uHcArmyHalf: { value: 0 } };
+const SHADOW_EDGE = /* glsl */ `
+uniform float uHcArmyHalf;
+float hcShadowEdge(float s, vec4 sc) {
+  if (max(abs(vWPos.x), abs(vWPos.z)) >= uHcArmyHalf) return s;
+  vec2 uv = sc.xy / sc.w, e = min(uv, 1.0 - uv);
+  float w = smoothstep(0.0, ${SHADOW_FADE}, min(e.x, e.y));
+  if (w >= 1.0) return s;
+  float f = 1.0;
+#ifdef HC_SHADOW_DDA
+  f = sunShadow(vWPos + vec3(0.0, 0.02, 0.0));
+#endif
+  return mix(f, s, w);
+}
+`;
+const DIR_SHADOW = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, '
+  + 'directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
+if (!THREE.ShaderChunk.lights_fragment_begin.includes(DIR_SHADOW)) throw new Error('three 的 lights_fragment_begin 改了：陰影邊緣淡出需要更新');
+const LIGHTS_SHADOW_EDGE = THREE.ShaderChunk.lights_fragment_begin.replace(DIR_SHADOW, `hcShadowEdge(${DIR_SHADOW}, vDirectionalShadowCoord[ i ])`);
 
 // ---------------------------------------------------------------- 建構
 // 可無縫重複的 value-noise fBm：S × S，晶格週期 periods（權重逐個減半），回傳正規化到 ~[0, 1] 的高度（平均 ~0.5）
@@ -1327,6 +1358,7 @@ function reliefTexture() {
 // dirt、grass、mud、crack：地面貼圖 { diff, nor }
 // conservativeDepth：可用 EXT_conservative_depth（見 FRONT_DEPTH）
 export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir, conservativeDepth = false }) {
+  SHADOW_U.uHcArmyHalf.value = meta.half;
   if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
   const pal = (k) => new THREE.Color(...meta.palette[k].color);
   const ARMY = ARMY_SRC.replace('__N_SIDE__', String(meta.n_side)).replace('__AISLE__', String(meta.aisle));
@@ -1526,7 +1558,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
   const groundMat = hook(new THREE.MeshStandardMaterial(), null, (shader) => {
     Object.assign(shader.uniforms, U);
     shader.fragmentShader = shader.fragmentShader
-      .replace('//__MAT_DECL__', ARMY + GROUND)
+      .replace('//__MAT_DECL__', ARMY + GROUND + TRACE)   // TRACE：陰影貼圖邊緣的解析陰影 sunShadow
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         if (abs(vWPos.x) < uHalf && abs(vWPos.z) < uHalf && !(uWin.w > 0 && inRect(cellAt(vWPos), ivec4(uWin.xy, uWin.zz))))
           discard;`)
@@ -1539,6 +1571,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
         if (occupied(cellAt(vWPos))) { reflectedLight.indirectDiffuse *= 0.55; reflectedLight.indirectSpecular *= 0.55; }`);
     fixHaze(shader);
   }, 'hc-ground');
+  groundMat.defines = { HC_SHADOW_DDA: '' };   // 陰影貼圖邊緣退到解析陰影（見 SHADOW_EDGE）
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(60000, 60000).rotateX(-Math.PI / 2), groundMat);
   ground.receiveShadow = true;
   ground.name = 'Ground';
