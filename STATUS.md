@@ -4,7 +4,7 @@
 把《三體》的場景在 Blender 重建（寫實材質與光影），再用 three.js 復原成可互動的網頁場景（使用者 2026-12-27 定調；
 僅本機使用，不公開發布）。每個場景一個垂直切片：Blender 建模 → 匯出 → 網頁互動（專屬互動）→ 網頁錄影。
 - 場景一：三體遊戲・亂紀元（已完成）：站在三體星地表看天空，太陽不規則升落、巨日灼燒、飛星冰封。
-- 場景二：三體遊戲・人列計算機（初版完成，待使用者看片）：秦始皇的三千萬大軍組成計算機，士兵舉旗運算。
+- 場景二：三體遊戲・人列計算機（第二輪進行中）：秦始皇的三千萬大軍組成計算機，士兵舉旗運算。
 
 ## 結構
 - `blender/common/`：共用工具（`paths`、`nodes`＝NodeKit 材質節點、`geometry`＝公尺方塊與 UV、`web`＝座標轉換、
@@ -141,14 +141,28 @@
     （曾因此中斷錄影）。
   - 引擎改動：`Player` 新增 `extraBlocked`（格網碰撞）、`shell` 新增 `onShell` 回呼；亂紀元幀 103、915 與先前錄影逐像素相同（PSNR inf）。
 
+- 第二輪（2026-12-27 使用者：貼圖太簡陋、城樓要更精緻且台上有秦始皇與隨從、士兵不必改、處理器該有的部件都要出現）：
+  - 保留「城樓」形式（使用者指定），不改成原著的金字塔；方陣維持 6.48 km。
+  - 部件配置唯一來源 `web/src/scenes/human_computer/components.js`（deb4c81）：中央 4 × 4 部件為 CPU（運算器、控制器、
+    寄存器組、狀態寄存器、堆棧），外圈快取，再外內存；南兩排顯示陣列（台前加法器所在為輸入輸出）、其後顯示控制器與唯讀記憶體；
+    北兩排硬碟（36 部件 ≈ 303 萬文士，恰合原著三百萬）、其前硬碟控制器；西側三個插件（差分、有限元、譜方法），
+    東側浮點協處理器與備用擴展槽；總線為中線南北、東西兩條 36 m 主幹（地址、數據、控制三線）與快取外圍環線，交叉口為鼓樓時鐘。
+    原著沒寫的部件（控制器、快取、時鐘、ROM、I/O、控制器類、協處理器）依一般計算機結構補上，標記 novel: false。
+  - 分派（worktree 在 `~/.herdr/worktrees/three-bodies/agent-<id>`）：w-hc-tower（城樓、人物、材質）、
+    w-hc-zones（各部件外觀、總線清空、地面與補給道路）、w-hc-cavalry（騎兵、鼓樓、WebGL 標籤）。
+    合併後由 orchestrator 重編電影鏡頭（加入部件巡覽）、重錄影片、派 codex reviewer。
+
 ## 已知陷阱
 - Sky 節點 sun_rotation：0 → +Y，90° → +X（EXR 實測；sun_direction 屬性不隨之更新，不可用來推算）。
 - Blender 5.x action 為 layered：fcurves 在 action.layers[].strips[].channelbag(slot).fcurves。
 - Geometry Nodes 產生的幾何不沿用物件材質，須在節點內 Set Material（否則軌跡為黑色並遮住太陽）。
 
 ## 下一步
-- 人列計算機：待使用者看片 `renders/web_human_computer.mp4`（1080p30，80 s）並在網頁自由視角試玩。可再提升：觀陣台模型偏粗糙
-  （屋頂平板）、士兵服色與曝光。原著差異（上方「原著對照」）待使用者決定是否改為金字塔、6 km 與功能分區。
+- 人列計算機第二輪（2026-12-27 用量上限中斷）：已合併 hc-zones（部件外觀、地面）與 hc-tower（城樓、人物）；新貼圖已複製到
+  assets 與 web/public（concrete_layers、brick_wall_08、pavement_01、grey_roof_tiles_02、oak_wood_planks、aerial_grass_rock、
+  brown_mud_dry）。合併後 npm test、vite build 通過；test_hc_interact 與 GPU 空閒時的 bench_hc 尚未在主線重跑。
+  待辦：驗收並合併 w-hc-cavalry 第二輪（馬造型、鼓樓灰瓦、標籤排版；完成後複製 cavalry.glb、clock.glb，labels.js 的錨點退回機制可刪）
+  → 重編電影鏡頭（城樓外觀、部件巡覽開標籤、army.alarm）→ 重錄 → codex review → 清理 worktree。
 - 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
   幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
   v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
