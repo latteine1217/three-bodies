@@ -1,0 +1,271 @@
+// 人列計算機人物幾何的離線回歸測試（不需 dev server）：直接解析 soldier.glb 與 platform.glb。
+//   1. 法線朝外（review r3 第 2 項）：每個網格依位置焊接成連通塊，自每個面的中心沿面法線（繞序決定）射出射線，
+//      數同一連通塊被穿過的次數：奇數 = 面朝內（射線從內部穿出）。另核對頂點法線與面法線同向。要求每個網格 ≥ 95%。
+//   2. 近景士兵 SoldierBody_H 有唇（_part 10）的頂點（第 10 項）。
+//   3. SoldierBody_H 的腰帶在每個方位都包住甲裙與胸甲（第 4 項）。
+//   4. LOD0 的腿與鞋都在 H 的腿與鞋之內（第 3 項：LOD0 代 H 投影，外凸處會把陰影投到 H 的鞋面上）。
+//   5. build.py soldier_material() 的色帶：每個部位編號查到自己的顏色與粗糙度（第 7 項；用 Blender 執行）。
+// 用法：node scripts/test_hc_figures.mjs [glb 資料夾]（預設 public/scenes/human_computer）
+//       BLENDER=/path/to/Blender 可覆寫 Blender 路徑；找不到 Blender 時第 5 節記為 FAIL
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DIR = process.argv[2] ?? path.join(HERE, '../public/scenes/human_computer');
+let fails = 0;
+const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
+
+// ---------------------------------------------------------------- glb 讀取
+function readGlb(file) {
+  const b = fs.readFileSync(file);
+  const jl = b.readUInt32LE(12);
+  const j = JSON.parse(b.subarray(20, 20 + jl).toString());
+  const binStart = 20 + jl + 8;
+  const bin = b.subarray(binStart, binStart + b.readUInt32LE(20 + jl));
+  const N = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+  const acc = (k) => {
+    const a = j.accessors[k], v = j.bufferViews[a.bufferView], n = N[a.type];
+    const T = { 5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array, 5121: Uint8Array }[a.componentType];
+    const stride = v.byteStride ?? n * T.BYTES_PER_ELEMENT;
+    const base = bin.byteOffset + (v.byteOffset ?? 0) + (a.byteOffset ?? 0);
+    const out = new Float64Array(a.count * n);
+    const dv = new DataView(bin.buffer);
+    const get = { 5126: (o) => dv.getFloat32(o, true), 5125: (o) => dv.getUint32(o, true),
+      5123: (o) => dv.getUint16(o, true), 5121: (o) => dv.getUint8(o) }[a.componentType];
+    for (let i = 0; i < a.count; i++) for (let c = 0; c < n; c++) out[i * n + c] = get(base + i * stride + c * T.BYTES_PER_ELEMENT);
+    return out;
+  };
+  const meshes = {};
+  for (const m of j.meshes) {
+    // 同一網格的多個 primitive 合併（頂點索引平移）
+    const P = [], Nn = [], I = [], part = [];
+    let off = 0;
+    for (const p of m.primitives) {
+      const pos = acc(p.attributes.POSITION), nor = acc(p.attributes.NORMAL), idx = acc(p.indices);
+      const pa = p.attributes._PART !== undefined ? acc(p.attributes._PART) : null;
+      for (const x of pos) P.push(x);
+      for (const x of nor) Nn.push(x);
+      for (const i of idx) I.push(i + off);
+      if (pa) for (const x of pa) part.push(x);
+      off += pos.length / 3;
+    }
+    meshes[m.name] = { P: Float64Array.from(P), N: Float64Array.from(Nn), I: Uint32Array.from(I), part: part.length ? part : null };
+  }
+  return meshes;
+}
+
+// ---------------------------------------------------------------- 幾何工具
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vtx = (m, i) => [m.P[3 * i], m.P[3 * i + 1], m.P[3 * i + 2]];
+
+// 射線與三角形（Möller–Trumbore）：回傳 t 或 -1
+function rayTri(o, d, a, b, c) {
+  const e1 = sub(b, a), e2 = sub(c, a), p = cross(d, e2), det = dot(e1, p);
+  if (Math.abs(det) < 1e-14) return -1;
+  const inv = 1 / det, s = sub(o, a), u = dot(s, p) * inv;
+  if (u < 0 || u > 1) return -1;
+  const q = cross(s, e1), v = dot(d, q) * inv;
+  if (v < 0 || u + v > 1) return -1;
+  return dot(e2, q) * inv;
+}
+
+// 依位置焊接（glTF 匯出時同一位置因法線、UV 不同會拆成多個頂點）後的連通塊：回傳每個三角形的塊編號
+function components(m) {
+  const key = new Map(), weld = new Int32Array(m.P.length / 3);
+  for (let i = 0; i < weld.length; i++) {
+    const k = `${Math.round(m.P[3 * i] * 1e5)},${Math.round(m.P[3 * i + 1] * 1e5)},${Math.round(m.P[3 * i + 2] * 1e5)}`;
+    if (!key.has(k)) key.set(k, key.size);
+    weld[i] = key.get(k);
+  }
+  const par = Int32Array.from({ length: key.size }, (_, i) => i);
+  const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  for (let t = 0; t < m.I.length; t += 3) {
+    const a = find(weld[m.I[t]]), b = find(weld[m.I[t + 1]]), c = find(weld[m.I[t + 2]]);
+    par[b] = a; par[find(c)] = a;
+  }
+  const comp = new Int32Array(m.I.length / 3);
+  for (let t = 0; t < comp.length; t++) comp[t] = find(weld[m.I[3 * t]]);
+  return comp;
+}
+
+// 每個網格（可再以 faceFilter 只取部分三角形）的朝外比例：射線奇偶與頂點法線
+function orientation(m, faceFilter = () => true, maxPerComp = 400) {
+  const comp = components(m);
+  const groups = new Map();
+  for (let t = 0; t < comp.length; t++) {
+    if (!groups.has(comp[t])) groups.set(comp[t], []);
+    groups.get(comp[t]).push(t);
+  }
+  let out = 0, inn = 0, vOk = 0, vBad = 0;
+  const worst = [];   // HC_DEBUG=1：列出朝內最多的連通塊（範圍與三角形數），找出是哪個建模函式
+  for (const tris of groups.values()) {
+    const inn0 = inn;
+    const T = tris.map((t) => [vtx(m, m.I[3 * t]), vtx(m, m.I[3 * t + 1]), vtx(m, m.I[3 * t + 2])]);
+    const cand = tris.map((t, k) => k).filter((k) => faceFilter(tris[k]));
+    const step = Math.max(1, Math.ceil(cand.length / maxPerComp));
+    for (let s = 0; s < cand.length; s += step) {
+      const k = cand[s], [a, b, c] = T[k];
+      const n = cross(sub(b, a), sub(c, a)), len = Math.hypot(...n);
+      if (len < 1e-12) continue;
+      const nn = n.map((x) => x / len);
+      // 射線方向加一點固定的擾動，避免剛好穿過兩個三角形共用的邊（會被算兩次）
+      const d = [nn[0] + 1.3e-3, nn[1] + 0.7e-3, nn[2] - 0.9e-3];
+      const o = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+      let hits = 0;
+      for (let q = 0; q < T.length; q++) {
+        if (q === k) continue;
+        if (rayTri(o, d, ...T[q]) > 1e-6) hits++;
+      }
+      if (hits % 2) inn++; else out++;
+      const t = tris[k];
+      let vn = [0, 0, 0];
+      for (let c2 = 0; c2 < 3; c2++) { const i = m.I[3 * t + c2]; vn = [vn[0] + m.N[3 * i], vn[1] + m.N[3 * i + 1], vn[2] + m.N[3 * i + 2]]; }
+      if (dot(vn, nn) > 0) vOk++; else vBad++;
+    }
+    if (process.env.HC_DEBUG && inn > inn0) {
+      const ps = T.flat(), lo = [0, 1, 2].map((c) => Math.min(...ps.map((p) => p[c]))), hi = [0, 1, 2].map((c) => Math.max(...ps.map((p) => p[c])));
+      worst.push({ inn: inn - inn0, tris: tris.length, lo: lo.map((x) => +x.toFixed(3)), hi: hi.map((x) => +x.toFixed(3)) });
+    }
+  }
+  if (worst.length) console.log('  ' + worst.sort((x, y) => y.inn - x.inn).slice(0, 6).map((w) => JSON.stringify(w)).join('\n  '));
+  return { out, inn, ratio: out / Math.max(1, out + inn), vRatio: vOk / Math.max(1, vOk + vBad), n: out + inn };
+}
+
+const soldier = readGlb(path.join(DIR, 'soldier.glb'));
+const platform = readGlb(path.join(DIR, 'platform.glb'));
+
+console.log('=== 1. 法線朝外（射線奇偶；每網格 ≥ 95%）===');
+for (const [file, meshes] of [['soldier', soldier], ['platform', platform]]) {
+  for (const [name, m] of Object.entries(meshes)) {
+    const o = orientation(m);
+    const msg = `${file}/${name}: 面朝外 ${(100 * o.ratio).toFixed(1)}%（外 ${o.out}／內 ${o.inn}），頂點法線同向 ${(100 * o.vRatio).toFixed(1)}%`;
+    // 包磚的階梯（tower.step）每階是一個自同一底面升起、只有四個側面的開口方塊，相鄰兩階的側面重合、頂點焊成一塊：
+    // 自一階北面射出的射線會穿過下一階的北面，奇偶判斷失效。QUAD_FACES 的繞序已逐面核對朝外，這裡只列出、不判定
+    if (name === 'PlatformBrick') console.log(`INFO  ${msg}（階梯方塊互相重疊，射線奇偶不適用）`);
+    else check(o.ratio >= 0.95 && o.vRatio >= 0.95, msg);
+  }
+}
+// 報告的兩個取樣區：近景士兵的袖管（_part 1）、皇帝寬袖外側（|x| > 0.30 m、y 28.7~29.4 m）
+for (const name of ['SoldierArmW_H', 'SoldierArmB_H']) {
+  const m = soldier[name];
+  const o = orientation(m, (t) => m.part[m.I[3 * t]] === 1, 1e9);
+  check(o.ratio >= 0.95, `${name} 袖管（_part 1）: 面朝外 ${(100 * o.ratio).toFixed(1)}%（外 ${o.out}／內 ${o.inn}）`);
+}
+{
+  const m = platform.PlatformFigSilk;
+  const o = orientation(m, (t) => {
+    const p = vtx(m, m.I[3 * t]);
+    return Math.abs(p[0]) > 0.3 && p[1] > 28.7 && p[1] < 29.4;
+  }, 1e9);
+  check(o.n > 100 && o.ratio >= 0.95, `PlatformFigSilk 皇帝寬袖外側: 面朝外 ${(100 * o.ratio).toFixed(1)}%（外 ${o.out}／內 ${o.inn}）`);
+}
+
+console.log('=== 2. 近景士兵的唇 ===');
+{
+  const m = soldier.SoldierBody_H;
+  const lip = [];
+  for (let i = 0; i < m.part.length; i++) if (m.part[i] === 10) lip.push(vtx(m, i));
+  // 唇在頭心（1.61 m）下 5~7 cm、臉前（glTF +Z 為正前）
+  const onMouth = lip.filter((p) => p[1] > 1.53 && p[1] < 1.57 && p[2] > 0.06 && Math.abs(p[0]) < 0.03);
+  check(lip.length >= 8 && onMouth.length === lip.length,
+    `SoldierBody_H 有 ${lip.length} 個唇（_part 10）頂點，${onMouth.length} 個在嘴的位置（需 ≥ 8 且全部在嘴上）`);
+}
+
+console.log('=== 3. SoldierBody_H 腰帶包住甲裙與胸甲 ===');
+{
+  const m = soldier.SoldierBody_H;
+  // 腰帶 = _part 8 且高度 0.98~1.05 m 的頂點；以它在 xz 平面的多邊形（由上往下看）求各方位的半徑
+  const belt = [], armor = [];
+  for (let i = 0; i < m.part.length; i++) {
+    const p = vtx(m, i);
+    if (m.part[i] === 8 && p[1] > 0.98 && p[1] < 1.05) belt.push(p);
+    if (m.part[i] === 2 && p[1] > 0.995 && p[1] < 1.035) armor.push(p);
+  }
+  const ang = (p) => Math.atan2(p[0], p[2]);
+  const ring = [...belt].sort((a, b) => ang(a) - ang(b));
+  // 方位 θ 的射線與腰帶多邊形（同一方位取最小半徑：上下兩圈）的交點半徑
+  const beltR = (th) => {
+    const d = [Math.sin(th), Math.cos(th)];
+    let best = Infinity;
+    for (let k = 0; k < ring.length; k++) {
+      const a = [ring[k][0], ring[k][2]], b = [ring[(k + 1) % ring.length][0], ring[(k + 1) % ring.length][2]];
+      const e = [b[0] - a[0], b[1] - a[1]], den = d[0] * e[1] - d[1] * e[0];
+      if (Math.abs(den) < 1e-12) continue;
+      const t = (a[0] * e[1] - a[1] * e[0]) / den, s = (a[0] * d[1] - a[1] * d[0]) / den;
+      if (t > 0 && s >= -1e-9 && s <= 1 + 1e-9) best = Math.min(best, t);
+    }
+    return best;
+  };
+  let worst = Infinity, at = null;
+  for (const p of armor) {
+    const gap = beltR(ang(p)) - Math.hypot(p[0], p[2]);
+    if (gap < worst) { worst = gap; at = p; }
+  }
+  check(belt.length > 20 && armor.length > 20 && worst >= 0.002,
+    `腰帶高度內 ${armor.length} 個甲的頂點都在腰帶內側：最小餘隙 ${(1000 * worst).toFixed(1)} mm`
+    + `（需 ≥ 2 mm；最差處 x ${at?.[0].toFixed(3)} z ${at?.[2].toFixed(3)}）`);
+}
+
+console.log('=== 4. LOD0 的腿與鞋在 H 之內 ===');
+{
+  const H = soldier.SoldierBody_H, L = soldier.SoldierBody_L0;
+  // H 的腿與鞋（_part 7，高 < 0.7 m）是封閉的網格：點在內部 ⇔ 往 ±x 的射線各穿過奇數次
+  const T = [];
+  for (let t = 0; t < H.I.length; t += 3) {
+    const v = [0, 1, 2].map((c) => H.I[t + c]);
+    if (v.every((i) => H.part[i] === 7 && H.P[3 * i + 1] < 0.7)) T.push(v.map((i) => vtx(H, i)));
+  }
+  const inside = (p) => [[1, 0.0013, 0.0007], [-1, 0.0011, -0.0009]].every((d) => {
+    let hits = 0;
+    for (const tri of T) if (rayTri(p, d, ...tri) > 0) hits++;
+    return hits % 2 === 1;
+  });
+  const pts = [];
+  for (let i = 0; i < L.part.length; i++) if (L.part[i] === 7) pts.push(vtx(L, i));
+  const out = pts.filter((p) => !inside(p));
+  if (process.env.HC_DEBUG) for (const p of out) console.log("  outside", p.map((x) => x.toFixed(4)).join(" "));
+  const ext = (a, k, f) => f(...a.map((p) => p[k]));
+  check(pts.length > 0 && out.length === 0,
+    `LOD0 腿與鞋 ${pts.length} 個頂點中 ${out.length} 個在 H 的腿與鞋之外`
+    + `（LOD0 鞋高 ${ext(pts.filter((p) => p[1] < 0.055), 1, Math.max).toFixed(3)} m，`
+    + `H 鞋高 ${ext(T.flat().filter((p) => p[1] < 0.055), 1, Math.max).toFixed(3)} m）`);
+}
+
+console.log('=== 5. build.py soldier_material() 色帶 ===');
+{
+  const blender = process.env.BLENDER ?? '/Applications/Blender.app/Contents/MacOS/Blender';
+  const dir = path.resolve(HERE, '../../blender/scenes/human_computer');
+  const py = `
+import sys, json
+sys.path.insert(0, ${JSON.stringify(dir)})
+import bpy, build
+mat = build.soldier_material()
+nodes = mat.node_tree.nodes
+norm = next(n for n in nodes if n.type == 'MATH' and n.operation == 'DIVIDE')
+ramps = [n for n in nodes if n.type == 'VALTORGB' and n.inputs['Fac'].links and n.inputs['Fac'].links[0].from_node == norm]
+bad = []
+for pid, (c, r) in build.PALETTE.items():
+    x = pid / norm.inputs[1].default_value
+    got = [list(rp.color_ramp.evaluate(x))[:3] for rp in ramps]
+    want = [list(c), [r, r, r]]
+    if not any(max(abs(a - b) for a, b in zip(g, w)) < 1e-4 for g in got for w in want[:1]) or \\
+       not any(max(abs(a - b) for a, b in zip(g, w)) < 1e-4 for g in got for w in want[1:]):
+        bad.append(pid)
+print('RESULT ' + json.dumps({'ramps': len(ramps), 'scale': norm.inputs[1].default_value, 'bad': bad}))
+`;
+  let res = null;
+  try {
+    const out = execFileSync(blender, ['--background', '--factory-startup', '--python-expr', py], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const line = out.split('\n').find((l) => l.startsWith('RESULT '));
+    res = line ? JSON.parse(line.slice(7)) : null;
+  } catch (e) { console.log(`  Blender 執行失敗：${e.message.split('\n')[0]}`); }
+  check(res && res.ramps === 2 && res.bad.length === 0,
+    res ? `色帶除數 ${res.scale}，查錯的部位 ${JSON.stringify(res.bad)}（PALETTE 0~12 都要對）` : '無法以 Blender 檢查色帶');
+}
+
+console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');
+process.exit(fails ? 1 : 0);
