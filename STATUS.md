@@ -25,7 +25,8 @@
      `blender --background --factory-startup --python blender/tools/export_sky_lut.py` → `web/public/common/sky_lut.*`
    - 貼圖：Poly Haven CC0 2k（diff / nor_gl / rough）放在 `assets/textures/<id>/`：sandy_gravel_02、dry_ground_01、
      worn_rock_natural_01、sandstone_blocks_05、rock_face；人列計算機另用 dirt、excavated_soil_wall、dark_wood、
-     clay_roof_tiles_02（不進 git）。
+     clay_roof_tiles_02、concrete_layers（夯土）、brick_wall_08、pavement_01、grey_roof_tiles_02、oak_wood_planks、
+     aerial_grass_rock、brown_mud_dry（不進 git）。
    - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（場景選單；?scene=<id> 直接進入）
      （P 播放、C 切自由視角、[ ] 變速）。不可直接開 index.html（file:// 無法載入模組）。
    - 錄影：`node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --out ../renders/web_frames`，再 ffmpeg 合成
@@ -34,7 +35,9 @@
 6. 人列計算機：
    - 建模：`blender --background --factory-startup --python blender/scenes/human_computer/build.py -- --preview`
      → `renders/human_computer.blend` 與預覽圖；匯出：`blender --background renders/human_computer.blend --python
-     blender/scenes/human_computer/export_web.py` → `web/public/scenes/human_computer/`（soldier.glb、platform.glb、meta.json）。
+     blender/scenes/human_computer/export_web.py` → `web/public/scenes/human_computer/`（soldier.glb、platform.glb、meta.json）；
+     騎兵與鼓樓另由 `blender --background --factory-startup --python blender/scenes/human_computer/extras.py` → cavalry.glb、clock.glb。
+     城樓與人物在 `tower.py`（build.py 匯入）。
    - 測試（`web/`）：`npm test`（電路：8 位元加法器全部 131072 組輸入、轉態、示範門、確定性）；
      `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞、主控台無錯誤）；
      `node scripts/bench_hc.mjs`（1080p 交錯剖析）。
@@ -151,6 +154,14 @@
   - 分派（worktree 在 `~/.herdr/worktrees/three-bodies/agent-<id>`）：w-hc-tower（城樓、人物、材質）、
     w-hc-zones（各部件外觀、總線清空、地面與補給道路）、w-hc-cavalry（騎兵、鼓樓、WebGL 標籤）。
     合併後由 orchestrator 重編電影鏡頭（加入部件巡覽）、重錄影片、派 codex reviewer。
+  - 結果：城樓為三層收分夯土高台（頂面 28 m，北面觀台），重檐廡殿主殿、青銅大鼎、渾儀、圭表；人物 13 名（秦始皇、華蓋侍從、
+    衛士 4、文官 3、信號官、牛頓、馮·諾伊曼）合計 7.7 萬三角形，另有 254 名傳令兵與 16 名旗手。各部件有各自的旗色與圖樣
+    （內存 6 色、快取暖色、運算器最快、ROM 固定、顯示陣列大旗：啟動後 12~22 s 綠色進度條、之後彩色標誌、`army.alarm(t)` 紅旗）；
+    硬碟文士不持旗、持竹簡書寫。輕騎兵 5755 名（主幹三線＋環線，啟動波到達後奔馳），鼓樓時脈 1 s。標籤畫在 canvas 內。
+  - 標籤錨點不可取分區矩形中心（環狀的內存、快取會落在 CPU 上）；大分區另指定偏離中線的錨點，否則標籤疊成一欄。
+  - 部件巡覽鏡頭在 1300 m 高時空氣透視讓部件幾乎分不出來，改為 650 m。
+  - 自由視角走階梯：`Player.blocked` 的擋路射線在腳上 0.5 m，兩階合計須 < 0.5 m 才走得上去（城樓踏步 0.245 m）。
+  - 尚未接上：鏡頭腳本沒有呼叫 `army.alarm`（目前只有開始時間、沒有結束）。
 
 ## 已知陷阱
 - Sky 節點 sun_rotation：0 → +Y，90° → +X（EXR 實測；sun_direction 屬性不隨之更新，不可用來推算）。
@@ -158,11 +169,9 @@
 - Geometry Nodes 產生的幾何不沿用物件材質，須在節點內 Set Material（否則軌跡為黑色並遮住太陽）。
 
 ## 下一步
-- 人列計算機第二輪（2026-12-27 用量上限中斷）：已合併 hc-zones（部件外觀、地面）與 hc-tower（城樓、人物）；新貼圖已複製到
-  assets 與 web/public（concrete_layers、brick_wall_08、pavement_01、grey_roof_tiles_02、oak_wood_planks、aerial_grass_rock、
-  brown_mud_dry）。合併後 npm test、vite build 通過；test_hc_interact 與 GPU 空閒時的 bench_hc 尚未在主線重跑。
-  待辦：驗收並合併 w-hc-cavalry 第二輪（馬造型、鼓樓灰瓦、標籤排版；完成後複製 cavalry.glb、clock.glb，labels.js 的錨點退回機制可刪）
-  → 重編電影鏡頭（城樓外觀、部件巡覽開標籤、army.alarm）→ 重錄 → codex review → 清理 worktree。
+- 人列計算機第二輪：三個 worker 已合併（df1147d），電影鏡頭重編為 115 s（e21e80f），worktree 已清理。進行中：
+  w-hc-perf（遠景 DDA 降回 < 31 ms：GPU 空閒時幀 600 為 34.5~36.0 ms、幀 3300 為 36.1 ms，其餘 12~29 ms）與
+  rv-review-hc-round2（codex 審查 deb4c81^..e21e80f）。之後：修正 review 問題 → 重錄 `renders/web_human_computer.mp4`。
 - 2026-12-27 產出：`renders/draft_pov_v4.mp4`（Blender，1080p30，90 s）與 `renders/web_pov.mp4`（網頁錄製，同規格，
   幀在 `renders/web_frames/`，約 175 ms/幀）。全片平均亮度 YAVG 75.5 vs 75.1；夜晚調亮後重錄，網頁版 80.4。待使用者看片，收集意見：節奏、機位、字幕。
   v4 啟動於岩塊 LOD 修正前，近景岩塊為低細節版本（網頁版已是修正後）。
