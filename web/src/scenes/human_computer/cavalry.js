@@ -26,7 +26,7 @@ const GAP = 16;            // 標準間距 [m]，每名騎兵 ±1.6 m 抖動（�
 const ACCEL = 2.5;         // 起步／停下的加減速時間 [s]
 const STRIDE = 6.0;        // 襲步一步的距離 [m]（12 m/s 時每秒 2 步）
 const WAVE = 400;          // 啟動波速 [m/s]，與 army.js 相同
-const LOD_DIST = 110;      // 近於此距離用 LOD0（陰影貼圖只涵蓋鏡頭前 80 m）
+const LOD_DIST = 110;      // 近於此距離用 LOD0（有陰影；陰影貼圖預設涵蓋鏡頭前方 −50~110 m，見 index.js 的 SHADOW_RX、fitShadow）
 const MAX_NEAR = 512;
 export const CLOCK_PERIOD = 1.0;   // 時脈週期 [s]：鼓聲每秒一響
 export const clockPhase = (t) => ((t / CLOCK_PERIOD) % 1 + 1) % 1;

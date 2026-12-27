@@ -51,25 +51,72 @@ async function recordPage(w, h) {
 
 // ---------------------------------------------------------------- 陰影相機
 if (run('shadow')) {
-  console.log('=== 陰影相機跟著鏡頭前方 30 m（review 附註：index.js 曾在讀 snap(center, ly) 前覆寫 center）===');
+  console.log('=== 陰影貼圖中心：預設在鏡頭前方 30 m，可見的城樓／鼓樓／近景窗口蓋不住時才移過去（review hc-r3-fix Finding 2 後續）===');
+  // 檢查 index.js fitShadow 的約定，不重做它的演算法（它用抽樣頂點；這裡用全部頂點）：
+  //   1. 預設中心（鏡頭前方 30 m 的地面）已蓋住所有可見物件時，中心就在那裡（水平誤差 < 1 m；review 附註：index.js 曾在
+  //      讀 snap(center, ly) 前覆寫 center，中心被丟到 ~2.8 km 外）；
+  //   2. 最近的可見物件（比貼圖小時）整個在貼圖內。
+  // 可見：在視錐內、離鏡頭 < 500 m。方陣內的鼓樓與近景窗口四周加淡出寬度（x 10 m、y 5 m），城樓不加
   const { ctx, page } = await recordPage(640, 360);
   const r = await page.evaluate(() => {
-    const d = window.trisolaris.debug, T = d.THREE, fwd = new T.Vector3();
-    let sun = null;
-    d.scene.traverse((o) => { if (o.isDirectionalLight && o.castShadow) sun = o; });
-    let worst = { dist: -1 };
+    const d = window.trisolaris.debug, T = d.THREE, fwd = new T.Vector3(), q = new T.Vector3();
+    let sun = null, plat = null;
+    d.scene.traverse((o) => { if (o.isDirectionalLight && o.castShadow) sun = o; if (!plat && o.isMesh && /^Platform/.test(o.name)) plat = o; });
+    while (plat.parent !== d.scene) plat = plat.parent;
+    const verts = (root) => {
+      root.updateMatrixWorld(true);
+      const out = [];
+      root.traverse((o) => { if (!o.isMesh) return; const a = o.geometry.attributes.position;
+        for (let k = 0; k < a.count; k++) out.push(q.fromBufferAttribute(a, k).applyMatrix4(o.matrixWorld).clone()); });
+      return out;
+    };
+    const objs = [{ name: '城樓', pts: verts(plat), fade: false }, { name: '鼓樓', pts: verts(d.clock.root), fade: true }];
+    const sc = sun.shadow.camera, RX = sc.right, RY = sc.top, S = 1.2, H = 3240;
+    const frustum = new T.Frustum(), pv = new T.Matrix4();
+    let worstFollow = { dist: -1, n: 0 }, worstCover = { out: -1, n: 0 };
     for (let f = 1; f <= window.trisolaris.frames; f += 15) {
       window.trisolaris.renderFrame(f);
+      const lz = sun.target.position.clone().sub(sun.position).normalize();
+      const lx = new T.Vector3(0, 1, 0).cross(lz).normalize(), ly = lz.clone().cross(lx);
+      pv.multiplyMatrices(d.camera.projectionMatrix, d.camera.matrixWorldInverse);
+      frustum.setFromProjectionMatrix(pv);
+      const w = d.army.U.uWin.value, win = [];
+      for (let i = 0; i < 9; i++) for (let j = 0; j < 2; j++) for (let k = 0; k < 9; k++)
+        win.push(new T.Vector3(-H + w.x * S + w.z * S * i / 8, 4 * j, H - w.y * S - w.z * S * k / 8));
+      const sets = [...objs, { name: '近景窗口', pts: win, fade: true }].map(({ name, pts, fade }) => {
+        let e = null;
+        for (const p of pts) {
+          if (!frustum.containsPoint(p)) continue;
+          const x = p.dot(lx), y = p.dot(ly), dist = p.distanceTo(d.camera.position);
+          e = e ? { ...e, x0: Math.min(e.x0, x), x1: Math.max(e.x1, x), y0: Math.min(e.y0, y), y1: Math.max(e.y1, y), dist: Math.min(e.dist, dist) }
+            : { name, fade, x0: x, x1: x, y0: y, y1: y, dist };
+        }
+        return e;
+      }).filter((e) => e && e.dist < 500).sort((a, b) => a.dist - b.dist);
+      const cx = sun.target.position.dot(lx), cy = sun.target.position.dot(ly);
+      const outside = (e, x, y, m) => Math.max(0, e.x1 + m.x - (x + RX), x - RX - (e.x0 - m.x), e.y1 + m.y - (y + RY), y - RY - (e.y0 - m.y));
       d.camera.getWorldDirection(fwd);
       fwd.y = 0; fwd.normalize();
-      const px = d.camera.position.x + 30 * fwd.x, pz = d.camera.position.z + 30 * fwd.z;
-      const t = sun.target.position;
-      const dist = Math.hypot(t.x - px, t.z - pz);
-      if (dist > worst.dist) worst = { dist, f, target: t.toArray().map((v) => +v.toFixed(1)), want: [+px.toFixed(1), +pz.toFixed(1)] };
+      const want = d.camera.position.clone().addScaledVector(fwd, 30).setY(0);
+      const fm = (e) => (e.fade ? { x: 10, y: 5 } : { x: 0, y: 0 });
+      if (sets.every((e) => outside(e, want.dot(lx), want.dot(ly), fm(e)) < 0.5)) {   // 0.5 m：texel 對齊的誤差以上
+        const t = sun.target.position, dist = Math.hypot(t.x - want.x, t.z - want.z);
+        worstFollow.n++;
+        if (dist > worstFollow.dist) Object.assign(worstFollow, { dist, f });
+      }
+      const e = sets[0];
+      if (e && e.x1 - e.x0 <= 2 * RX && e.y1 - e.y0 <= 2 * RY) {
+        const out = outside(e, cx, cy, { x: 0, y: 0 });
+        worstCover.n++;
+        if (out > worstCover.out) Object.assign(worstCover, { out, f, name: e.name });
+      }
     }
-    return worst;
+    return { worstFollow, worstCover };
   });
-  check(r.dist < 1, `所有鏡頭（每 15 幀取樣）sun.target 與鏡頭前方 30 m 點的水平距離最大 ${r.dist.toFixed(3)} m（幀 ${r.f}：target ${r.target}、預期 x,z ${r.want}；< 1 m）`);
+  const { worstFollow: a, worstCover: b } = r;
+  check(a.n > 100 && a.dist < 1, `預設中心已蓋住可見物件的 ${a.n} 個取樣幀：中心與鏡頭前方 30 m 點的水平距離最大 ${a.dist.toFixed(3)} m（幀 ${a.f}；< 1 m）`);
+  check(b.n > 20 && b.out < 2, `最近的可見物件比貼圖小的 ${b.n} 個取樣幀：它超出貼圖最多 ${b.out.toFixed(2)} m（幀 ${b.f}，${b.name}；`
+    + '< 2 m：fitShadow 每個 2 m 體素只取極值頂點，被視錐切過的體素可能差到 2 m）');
   await ctx.close();
 }
 

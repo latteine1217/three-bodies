@@ -49,10 +49,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   scene.add(createHorizon({ sunDir, sunColor: meta.sun.color, sunLight: meta.sun.light, eSky: sky.eSky }));
   const sun = new THREE.DirectionalLight(new THREE.Color(...meta.sun.color), meta.sun.light);
   sun.castShadow = true;
-  // 陰影貼圖以鏡頭前方 30 m 為中心，texel 1.95 cm（城樓近景的人物、欄杆要這個精度）。光空間 x 軸（水平、垂直於
-  // 太陽方位）±80 m：鏡頭多半朝北看方陣，這一軸幾乎就是視線方向，±40 m 時長影在前方 ~70 m 處被貼圖邊界切斷
-  // （review hc-r3-fix Finding 2）。y 軸（沿太陽方位往上斜）±40 m 投到地面已是 ±107 m，維持不變，貼圖因此是
-  // 8192 × 4096（深度 + 顏色共 256 MiB，原 128 MiB；bench_hc 1080p 八個代表幀 −0.2~+0.8 ms）。方陣內的邊緣淡出見 army.js 的 SHADOW_EDGE
+  // 陰影貼圖預設以鏡頭前方 30 m 為中心（fitShadow 再移到蓋住可見的城樓、鼓樓），texel 1.95 cm（城樓近景的人物、
+  // 欄杆要這個精度）。光空間 x 軸（水平、垂直於太陽方位）±80 m：鏡頭多半朝北看方陣，這一軸幾乎就是視線方向，
+  // ±40 m 時長影在前方 ~70 m 處被貼圖邊界切斷（review hc-r3-fix Finding 2）。y 軸（沿太陽方位往上斜）±40 m 投到地面
+  // 已是 ±107 m，維持不變，貼圖因此是 8192 × 4096（深度 + 顏色共 256 MiB，原 128 MiB；bench_hc 1080p 八個代表幀
+  // −0.2~+0.8 ms）。方陣內的邊緣淡出見 army.js 的 SHADOW_EDGE
   const SHADOW_RX = 80, SHADOW_RY = 40;
   sun.shadow.mapSize.set(8192, 4096);
   Object.assign(sun.shadow.camera, { left: -SHADOW_RX, right: SHADOW_RX, top: SHADOW_RY, bottom: -SHADOW_RY, near: 1, far: 800 });
@@ -326,7 +327,85 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const ly = new THREE.Vector3().crossVectors(lz, lx);
   const texel = (2 * SHADOW_RX) / sun.shadow.mapSize.x;   // 兩軸相同
   if (Math.abs(texel - (2 * SHADOW_RY) / sun.shadow.mapSize.y) > 1e-9) throw new Error('陰影貼圖兩軸的 texel 尺寸不同');
-  const snap = (v, axis) => Math.round(v.dot(axis) / texel) * texel;
+  const snapT = (v) => Math.round(v / texel) * texel;
+  // 陰影貼圖要涵蓋的大物件：城樓、鼓樓與近景窗口（地面 + 士兵，0~4 m 高）。預設中心（鏡頭前方 30 m 的地面）只照顧
+  // 鏡頭附近；城樓外觀（幀 1~210，鏡頭在城樓外 ~200 m）、升空（幀 2041~2160，城樓屋頂在鏡頭下方、近景窗口夾在方陣
+  // 邊緣）、鼓樓（幀 3061~，鼓樓在 100~200 m 外）時它們落在貼圖外，沒有陰影（review hc-r3-fix Finding 2 的後續）。
+  // 每幀取它們在視錐內的取樣點，由近到遠併入，直到併不進貼圖為止，再把中心移到「剛好全部蓋住」的最近處：預設中心
+  // 已蓋住時不動，城樓近景（幀 210~720）因此不變。取樣點：城樓、鼓樓用網格頂點（見 meshPoints；包圍盒太保守，
+  // 金字塔形城樓的盒角是空的，近景會誤以為沒蓋住），近景窗口是實心的一層，用包圍盒的格點。
+  // 方陣內的物件（鼓樓、近景窗口）四周多留淡出的寬度（army.js 的 SHADOW_EDGE：x 10 m、y 5 m），城樓在方陣外、不淡出
+  const FADE_M = { x: 10, y: 5 };
+  // 最近點比這更遠的物件不算：500 m 外的鼓樓（22 m 寬）在 1080p、50° 視角下只剩 ~40 px，陰影看不出來；
+  // 不設上限時 3 km 外仍在視錐內的鼓樓會把觀台、主幹鏡頭的貼圖拉走
+  const FIT_MAX = 500;
+  // 物件的取樣點：每個 2 m 體素裡光空間 x、y 最大與最小的頂點（城樓 39 萬個頂點 → 5924 點，鼓樓 → 726 點，
+  // 載入多 ~40 ms）。範圍由極值決定，等距抽頂點會漏掉極值（實測抽 8000 點仍差 1.8 m）；這樣視錐內部的極值是精確的，
+  // 只有被視錐切過的體素差在 2 m 內
+  const meshPoints = (root) => {
+    root.updateMatrixWorld(true);
+    const best = new Map(), v = new THREE.Vector3();
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const pos = o.geometry.attributes.position;
+      for (let k = 0; k < pos.count; k++) {
+        v.fromBufferAttribute(pos, k).applyMatrix4(o.matrixWorld);
+        const key = `${Math.floor(v.x / 2)},${Math.floor(v.y / 2)},${Math.floor(v.z / 2)}`, x = v.dot(lx), y = v.dot(ly);
+        let b = best.get(key);
+        if (!b) best.set(key, (b = [[-Infinity], [Infinity], [-Infinity], [Infinity]]));
+        if (x > b[0][0]) b[0] = [x, ...v.toArray()];
+        if (x < b[1][0]) b[1] = [x, ...v.toArray()];
+        if (y > b[2][0]) b[2] = [y, ...v.toArray()];
+        if (y < b[3][0]) b[3] = [y, ...v.toArray()];
+      }
+    });
+    const out = [];
+    for (const b of best.values()) for (const e of new Set(b.map((a) => a.slice(1).join()))) out.push(...e.split(',').map(Number));
+    return new Float32Array(out);
+  };
+  const WIN_LAT = [9, 2, 9];
+  const win = { pts: new Float32Array(WIN_LAT[0] * WIN_LAT[1] * WIN_LAT[2] * 3), fade: true };
+  const fitTargets = [{ pts: meshPoints(platformGlb.scene), fade: false }, { pts: meshPoints(clock.root), fade: true }, win];
+  const frustum = new THREE.Frustum(), pv = new THREE.Matrix4(), q = new THREE.Vector3();
+  // 物件在視錐內的取樣點的光空間範圍 { x0, x1, y0, y1 }（fade：四周加淡出寬度）與離鏡頭最近的距離；看不到時回傳 null
+  function visibleExtent({ pts, fade }) {
+    let r = null;
+    for (let k = 0; k < pts.length; k += 3) {
+      q.fromArray(pts, k);
+      if (!frustum.containsPoint(q)) continue;
+      const x = q.dot(lx), y = q.dot(ly), dist = q.distanceTo(camera.position);
+      if (!r) r = { x0: x, x1: x, y0: y, y1: y, dist };
+      else Object.assign(r, { x0: Math.min(r.x0, x), x1: Math.max(r.x1, x), y0: Math.min(r.y0, y), y1: Math.max(r.y1, y),
+        dist: Math.min(r.dist, dist) });
+    }
+    if (r && fade) Object.assign(r, { x0: r.x0 - FADE_M.x, x1: r.x1 + FADE_M.x, y0: r.y0 - FADE_M.y, y1: r.y1 + FADE_M.y });
+    return r;
+  }
+  // 光空間的貼圖中心 (sx, sy)：從預設值移到剛好蓋住可見的大物件
+  function fitShadow(sx, sy) {
+    pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(pv);
+    const w = army.U.uWin.value, x0 = -HALF + w.x * S, z1 = HALF - w.y * S;
+    let n = 0;
+    for (let i = 0; i < WIN_LAT[0]; i++) for (let j = 0; j < WIN_LAT[1]; j++) for (let k = 0; k < WIN_LAT[2]; k++, n += 3)
+      q.set(x0 + w.z * S * i / (WIN_LAT[0] - 1), 4 * j, z1 - w.z * S * k / (WIN_LAT[2] - 1)).toArray(win.pts, n);
+    const sets = fitTargets.map(visibleExtent).filter((e) => e && e.dist < FIT_MAX).sort((a, b) => a.dist - b.dist);
+    const join = (a, e) => (a ? { x0: Math.min(a.x0, e.x0), x1: Math.max(a.x1, e.x1), y0: Math.min(a.y0, e.y0), y1: Math.max(a.y1, e.y1) } : e);
+    let u = null, all = null, skipped = false;
+    for (const e of sets) {
+      const m = join(u, e);
+      all = join(all, e);
+      if (m.x1 - m.x0 <= 2 * SHADOW_RX && m.y1 - m.y0 <= 2 * SHADOW_RY) u = m;
+      else if (!u) u = m;   // 最近的物件本身就比貼圖大：仍以它為準（下面取它的中點）
+      else skipped = true;
+    }
+    if (!u) return [sx, sy];
+    // 在「u 全部蓋住」的範圍內取最接近目標的中心。目標：全部併入時是預設中心（不必要就不動）；有物件併不進時是
+    // 全部物件的中點，盡量也蓋到它們（城樓外觀：城樓之外，~200 m 外夾在方陣邊緣的近景窗口）
+    const tx = skipped ? (all.x0 + all.x1) / 2 : sx, ty = skipped ? (all.y0 + all.y1) / 2 : sy;
+    const fit = (v, a0, a1, R) => (a1 - a0 > 2 * R ? (a0 + a1) / 2 : THREE.MathUtils.clamp(v, a1 - R, a0 + R));
+    return [fit(tx, u.x0, u.x1, SHADOW_RX), fit(ty, u.y0, u.y1, SHADOW_RY)];
+  }
   const dbs = new THREE.Vector2();
   let wasCinematic = true;
   let tNow = 0;
@@ -358,14 +437,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     renderer.getDrawingBufferSize(dbs);
     army.update(camera, tNow, 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / dbs.y);
     groundDetail.update(camera);
-    // 陰影貼圖跟著鏡頭前方 30 m，中心對齊 texel 格線（移動時陰影邊緣不閃）
+    // 陰影貼圖預設以鏡頭前方 30 m 的地面為中心，再移到蓋住可見的大物件（fitShadow）；中心對齊 texel 格線
+    // （格線固定在世界座標，中心怎麼移，同一物件的陰影取樣都不變，移動時陰影邊緣不閃）
     camera.getWorldDirection(fwd);
     fwd.y = 0;
     fwd.normalize();
     center.copy(camera.position).addScaledVector(fwd, 30).setY(0);
-    // 三個分量要在覆寫 center 之前全部讀出：先 copy(lx) 再讀 snap(center, ly) 會得到 0，陰影相機被丟到 ~2.8 km 外
-    const sx = snap(center, lx), sy = snap(center, ly), c = center.dot(lz);
-    center.copy(lx).multiplyScalar(sx).addScaledVector(ly, sy).addScaledVector(lz, c);
+    // 三個分量要在覆寫 center 之前全部讀出：先 copy(lx) 再讀 center.dot(ly) 會得到 0，陰影相機被丟到 ~2.8 km 外
+    const [fx, fy] = fitShadow(center.dot(lx), center.dot(ly)), c = center.dot(lz);
+    center.copy(lx).multiplyScalar(snapT(fx)).addScaledVector(ly, snapT(fy)).addScaledVector(lz, c);
     sun.target.position.copy(center);
     sun.position.copy(center).addScaledVector(sunDir, 400);
     cavalry.update(camera, tNow, army.U.uStart.value, army.U.uStop.value, cinematic, army.U.uPixAng.value);
