@@ -719,21 +719,95 @@ vec2 bandSpan(vec3 ro, vec3 rd, float tLo, float tHi, float y0, float y1) {
   else { float ta = (y0 - ro.y) / rd.y, tb = (y1 - ro.y) / rd.y; a = max(min(ta, tb), tLo); b = min(max(ta, tb), tHi); }
   return b > a ? vec2(b - a, 0.5 * (a + b)) : vec2(0.0, tLo);
 }
-// 體積模式（遠處，一個像素涵蓋好幾名士兵）：把人群當成均勻介質，覆蓋率 = 1 − exp(−密度 × 路徑)。
-// 垂直圓柱（半徑 R）在間距 S 的格陣中，每公尺水平路徑的期望命中數 = 2R / S²；向下穿過頂面時再加面積比 πR² / S²
-Prim volCyl(vec3 ro, vec3 rd, float tLo, float tHi, float y0, float y1, float R) {
-  vec2 sp = bandSpan(ro, rd, tLo, tHi, y0, y1);
+// 體積模式的等效法線：一個像素裡是許多朝向各異的表面，只能用一條法線打光。直接平均法線再算 max(n·L, 0) 會錯：
+// 逆光時側面法線背向太陽，與頂面（受光）平均後連頂面的日照也一起歸零（舊版側逆光比幾何模式暗 50~60%）。
+// 改為指定目標：n·L = lam（這群表面依投影面積加權的平均 Lambert 項，解析求得），方向則盡量靠近這群表面的平均朝向 b
+// （環境光與鏡面反射用）：n 取在 L 與 b 所張的平面上、與 L 夾角 acos(lam)
+vec3 lambertNormal(vec3 b, float lam) {
+  vec3 L = uSunW;
+  vec3 p = b - dot(b, L) * L;
+  float lp = length(p);
+  p = lp > 1e-4 ? p / lp : normalize(cross(L, vec3(0.0, 1.0, 0.0)));
+  lam = clamp(lam, 0.0, 1.0);
+  return L * lam + p * sqrt(1.0 - lam * lam);
+}
+// 格陣對齊：視線幾乎順著行、列或對角線時，落在兩條格線之間空隙的視線一路碰不到人（幾何模式在 0°、45°、90° 從空隙間
+// 看得到地面），隨機介質高估覆蓋率（舊版在這些方位比幾何模式暗 20~30%）。視線穿過高度帶 [y0, y1] 的水平路徑 lh 內橫移
+// lh·|sin δ|（δ：與格線的夾角），穿透率 ≈ 1 − (2R + lh·|sin δ|) / D（D：格線間距，行列 S、對角 S/√2）。
+// 回傳四組格線（沿 x 的行、沿 z 的列、兩條對角線）中最大的穿透率，k 為是哪一組
+const vec4 LAT_D = vec4(1.0, 1.0, 0.70710678, 0.70710678);   // 格線間距 / S
+vec4 latticeSin(vec2 h) { return vec4(abs(h.y), abs(h.x), abs(h.x - h.y) * 0.70710678, abs(h.x + h.y) * 0.70710678); }
+float latticeGap(vec3 rd, float y0, float y1, float R, out float lh, out int k) {
   float lxz = length(rd.xz);
-  float aS = 1.0 - exp(-sp.x * lxz * 2.0 * R / (uSp * uSp));
+  lh = min((y1 - y0) * lxz / max(abs(rd.y), 1e-4), 1e4);
+  vec4 g = 1.0 - (2.0 * R + lh * latticeSin(rd.xz / max(lxz, 1e-6))) / (uSp * LAT_D);
+  k = 0;
+  float best = g.x;
+  if (g.y > best) { best = g.y; k = 1; }
+  if (g.z > best) { best = g.z; k = 2; }
+  if (g.w > best) { best = g.w; k = 3; }
+  return max(best, 0.0);
+}
+// 從格線空隙中的地面朝太陽的穿透率（第 k 組格線）：太陽射線在升到身體頂端（1.45 m）前橫移 P = ls·|sin δs|；
+// 起點均勻分布在空隙內（寬 D − 2R），橫移不到下一條格線的比例 q0 完全受光，其餘每穿過一條格線被擋的機率
+// p =（2R + 2R / tan δs）/ 格線上的士兵間距。逆光時太陽與視線同在空隙方向附近，影子正好躺在空隙裡（幾何模式幾乎全暗）
+float gapShadow(int k) {
+  vec3 L = uSunW;
+  float lxz = length(L.xz);
+  if (lxz < 1e-4) return 1.0;
+  float sd = latticeSin(L.xz / lxz)[k], D = uSp * LAT_D[k], along = uSp / LAT_D[k];
+  float P = 1.45 * lxz / max(L.y, 0.05) * sd, gap = D - 0.5;
+  float q0 = clamp(1.0 - P / gap, 0.0, 1.0);
+  float p = min(1.0, (0.5 + 0.5 * sqrt(1.0 - sd * sd) / max(sd, 1e-3)) / along);
+  return q0 + (1.0 - q0) * pow(1.0 - p, max(1.0, P / D));
+}
+// 每條視線只算一次（armyTrace 開頭呼叫 volPrep）：體積模式中只與視線方向有關、與格子無關的量。
+// 身體的等效密度 gRhoB（格陣對齊時取對齊穿透率與隨機介質 exp(−ρ·lh) 的較大者換算，各格覆蓋率相乘後整段即為此值；
+// 頭的高度帶只有 0.23 m，對齊時空隙也只多 ~10% 穿透，維持隨機介質）、身體高度帶的可見度有多少來自格線空隙
+// gGapShare、身體側面與頭的等效法線（見 volCyl）。
+// 這些變數在 DDA 迴圈中一直佔著暫存器，只放迴圈內每格都要用的；其餘（格線組別、側面的平均受光）用到時再算
+float gRhoB = 0.0, gGapShare = 0.0;
+vec3 gNSide = vec3(0.0, 1.0, 0.0), gNHead = vec3(0.0, 1.0, 0.0);
+// 垂直圓柱被看到的半側（依投影面積加權）的平均 max(n·L, 0) = |L_xz| · (sin α + (π − α) cos α) / 4，
+// α：視線反方向與太陽的水平夾角（順光 α = 0 時 π/4·|L_xz|、側光 90° 時 1/4、逆光 180° 時 0）。PI：three.js 已定義
+float sideLambert(vec3 v) {
+  float ls = length(uSunW.xz);
+  float ca = ls > 1e-4 ? clamp(dot(v.xz, uSunW.xz / ls), -1.0, 1.0) : 0.0;
+  return ls * (sqrt(1.0 - ca * ca) + (PI - acos(ca)) * ca) / 4.0;
+}
+void volPrep(vec3 rd) {
+  float lh, g, rnd;
+  int k;
+  gRhoB = 0.5 / (uSp * uSp);                      // 2R / S²，R = 0.25
+  g = latticeGap(rd, 0.05, 1.45, 0.25, lh, k);
+  rnd = exp(-gRhoB * lh);
+  gGapShare = g > rnd ? 1.0 - rnd / g : 0.0;
+  if (g > rnd) gRhoB = -log(g) / lh;
+  vec3 v = -vec3(rd.x, 0.0, rd.z) / max(length(rd.xz), 1e-6);
+  gNSide = lambertNormal(v, sideLambert(v));
+  // 球（頭；看到的半球依投影面積加權）的平均 max(n·L, 0) = 2 / (3π) · (sin ψ + (π − ψ) cos ψ)，ψ：視線反方向與太陽的夾角
+  float cp = clamp(dot(-rd, uSunW), -1.0, 1.0);
+  gNHead = lambertNormal(-rd, 2.0 / (3.0 * PI) * (sqrt(1.0 - cp * cp) + (PI - acos(cp)) * cp));
+}
+// 體積模式（遠處，一個像素涵蓋好幾名士兵）：把人群當成均勻介質，覆蓋率 = 1 − exp(−密度 × 路徑)。
+// 垂直圓柱（半徑 R）在間距 S 的格陣中，每公尺水平路徑的期望命中數 = 2R / S²（rho：volPrep 的等效密度）；
+// 向下穿過頂面時再加面積比 πR² / S²。sphere：這一段在幾何模式是球（頭），打光依球的平均受光；否則是圓柱側面＋頂面
+// （頂面 n·L = L.y，與側面依投影面積比 fT 混合）。回傳的 r 暫存 fT（呼叫端隨後以自己的粗糙度覆寫）
+Prim volCyl(vec3 ro, vec3 rd, float tLo, float tHi, float y0, float y1, float R, float rho, bool sphere) {
+  vec2 sp = bandSpan(ro, rd, tLo, tHi, y0, y1);
+  float aS = 1.0 - exp(-sp.x * length(rd.xz) * rho);
   float tTop = rd.y < 0.0 ? (y1 - ro.y) / rd.y : -1.0;
   float aT = (tTop >= tLo && tTop < tHi) ? 3.14159 * R * R / (uSp * uSp) : 0.0;
   float a = 1.0 - (1.0 - aS) * (1.0 - aT);
   if (a < 0.003) return NONE;
   float fT = aT / max(aS + aT, 1e-6);
-  // 等效法線：一群圓柱被看到的那半側，平均受光比例約為 ((π − α)cos α + sin α) / π（α：視線反方向與太陽的水平夾角），
-  // 用「2 × 視線反方向 + 太陽方向」近似（α = 90° 時 0.45 vs 0.32、180° 時 0）；只用視線反方向的話側光時整片全黑
-  vec3 side = normalize(-2.0 * vec3(rd.x, 0.0, rd.z) / max(lxz, 1e-6) + normalize(vec3(uSunW.x, 0.0, uSunW.z)));
-  return Prim(mix(sp.y, tTop, fT), a, vec3(0.0), normalize(mix(side, vec3(0, 1, 0), fT)), 0.0);
+  vec3 n = gNSide;
+  if (sphere) n = gNHead;
+  else if (fT > 0.0) {   // 每條視線只有穿過頂面高度的那一格
+    vec3 v = -vec3(rd.x, 0.0, rd.z) / max(length(rd.xz), 1e-6);
+    n = lambertNormal(normalize(mix(v, vec3(0.0, 1.0, 0.0), fT)), mix(dot(gNSide, uSunW), max(uSunW.y, 0.0), fT));
+  }
+  return Prim(mix(sp.y, tTop, fT), a, vec3(0.0), n, fT);
 }
 Prim mixPrim(Prim g, Prim v, float m) {
   float wg = g.a * (1.0 - m), wv = v.a * m, w = wg + wv;
@@ -743,15 +817,17 @@ Prim mixPrim(Prim g, Prim v, float m) {
 
 float sunShadowVol(float y0, float flags);
 // 前到後合成一個表面；p.a ≤ 0.003 視為沒有
-// SH：以各表面自己的高度累積體積陰影（遠處一個像素混了旗子與身體，共用深度點的陰影會讓 3 m 高的旗子也被壓暗）
+// SH：以各表面自己的高度累積體積陰影（遠處一個像素混了旗子與身體，共用深度點的陰影會讓 3 m 高的旗子也被壓暗）。
+// x = Σ w·Lambert·陰影、y = Σ w·Lambert（Lambert = max(n·L, 0)，見 armyTrace 結尾）
 void compPrim(Prim p, vec3 ro, vec3 rd, inout float T, inout vec3 A, inout vec3 N, inout float R, inout float AO,
-              inout float SH, inout float tDepth) {
+              inout vec2 SH, inout float tDepth) {
   if (p.a <= 0.003) return;
   float w = T * p.a;
   float y = ro.y + rd.y * p.t;
   A += w * p.c; N += w * p.n; R += w * p.r;
   AO += w * mix(0.45, 1.0, smoothstep(0.0, 2.2, y));   // 人群裡越低越暗（與網格士兵相同）
-  SH += w * sunShadowVol(y, 1.0);
+  float lam = max(dot(p.n, uSunW), 0.0);
+  SH += w * lam * vec2(sunShadowVol(y, 1.0), 1.0);
   T *= 1.0 - p.a;
   if (tDepth < 0.0 && T < 0.5) tDepth = p.t;
 }
@@ -819,7 +895,7 @@ bool flagsGeo(vec4 lo, vec4 hi, vec3 C, vec3 ro, vec3 rd, bool soft) {
 // 一格內的代理士兵（身體、頭、兩面旗）：近處以幾何求交（軟邊），遠處依 lodMix 漸變成體積模式，
 // 避免格陣在畫面上產生摩爾紋。四個表面放在具名變數（動態索引的區域陣列會被放進區域記憶體），依 t 排序後前到後合成
 void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, inout vec3 A, inout vec3 N,
-               inout float R, inout float AO, inout float SH, inout float tDepth) {
+               inout float R, inout float AO, inout vec2 SH, inout float tDepth) {
   // 先判斷各表面碰不碰得到，都碰不到就整格跳過（掠射角時視線在頭頂以上要走好幾十格）：
   // 視線在本格（前後各放寬 0.3 m，與身體交點的 t 範圍檢查相同）的最低高度，高於身體、頭頂加上軟邊 fw 就碰不到。
   // 軟邊大到交點可能落在格外時（只在以 uLod 強制幾何模式時）不剔除
@@ -863,7 +939,7 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
       if (a > 0.003 && tt > tLo - 0.3 && tt < tHi + 0.3) g = Prim(tt, a, vec3(0.0), nn, 0.0);
     }
     Prim v = NONE;
-    if (m > 0.001) v = volCyl(ro, rd, tLo, tHi, 0.05, 1.45, 0.25);
+    if (m > 0.001) v = volCyl(ro, rd, tLo, tHi, 0.05, 1.45, 0.25, gRhoB, false);
     pb = mixPrim(g, v, m);
     if (pb.a > 0.003) {
       float y = clamp(ro.y + rd.y * pb.t, 0.0, 1.44);
@@ -885,13 +961,15 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
       float a = smoothstep(Rh + fw, Rh - fw, d);
       if (a > 0.003) {
         float tt = d < Rh ? tca - sqrt(Rh * Rh - d * d) : tca;
-        vec3 nn = normalize(oc + rd * tt);
+        // 軟邊外環（d ≥ Rh）的交點在輪廓上，oc + rd·tt 與視線垂直：從背後看時 n.z ≈ 0，整圈會被判成臉而在後腦外圍
+        // 畫出一圈膚色。改取輪廓內側、朝鏡頭傾斜 ~17° 的法線（與相鄰的可見球面同側），顏色與受光都與內側連續
+        vec3 nn = d < Rh ? normalize(oc + rd * tt) : normalize(normalize(oc + rd * tt) * 0.954 - rd * 0.3);
         g = Prim(tt, a, (nn.y > 0.35 || nn.z < -0.1) ? uPal[5] : uPal[4], nn, 0.55);
       }
     }
     Prim v = NONE;
     if (m > 0.001) {
-      v = volCyl(ro, rd, tLo, tHi, 1.505, 1.735, 0.115);
+      v = volCyl(ro, rd, tLo, tHi, 1.505, 1.735, 0.115, 0.23 / (uSp * uSp), true);
       // 與幾何模式相同的規則：球面法線 n.y > 0.35（y > 1.66 m）是頭髮，以下面向視線的一側是臉（從南邊看是臉、從北邊看
       // 是後腦，側看各半）。視線在本格穿過頭部高度帶的那一段有多少在 1.66 m 以上，就有多少比例打到頭頂的頭髮：
       // 掠射角時視線先擦過前排的頭頂，看到的多是頭髮。舊版固定 30% 頭髮，遠方方陣的臉多了 2.5 倍（實測），整片偏粉白
@@ -899,9 +977,12 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
       float hy0 = ro.y + rd.y * (hs.y - 0.5 * hs.x), hy1 = ro.y + rd.y * (hs.y + 0.5 * hs.x);
       float top = clamp((max(hy0, hy1) - 1.66) / max(abs(hy1 - hy0), 1e-4), 0.0, 1.0);
       float back = clamp(0.5 + 0.45 * rd.z / max(length(rd.xz), 1e-6), 0.0, 1.0);   // 側面看到後腦的比例
-      // 0.45：格陣是對齊的，順著行列看時後排的臉被正前方的頭擋住，露出的臉比體積模型假設的隨機分布少
-      // （以幀 100、1850 的幾何模式校準：同一區域的平均色差 < 3%）
-      float hair = 1.0 - 0.45 * (1.0 - mix(mix(back, 1.0, top), 1.0, v.n.y));
+      // 露出的臉比體積模型假設的隨機分布少：順著行、列或對角線看時後排的臉被正前方的頭擋住（係數 0.53），斜看時
+      // 後排錯開、露出較多（0.62）。以 latticeGap 超出隨機介質的比例判斷對齊程度；兩個係數以 scripts/test_hc_render.mjs
+      // lod 的臉部訊號校準（舊版固定 0.45：對齊時 vol / geo 0.8~0.9、15° 時 0.72）
+      float faceK = mix(0.62, 0.53, gGapShare);
+      float topN = v.r / length(vec2(1.0 - v.r, v.r));   // 頂面比例 fT（volCyl 暫存在 r）換成舊版混合法線的 n.y
+      float hair = 1.0 - faceK * (1.0 - mix(mix(back, 1.0, top), 1.0, topN));
       v.c = mix(uPal[4], uPal[5], hair); v.r = 1.0;   // 同身體：體積模式的等效粗糙度
     }
     ph = mixPrim(g, v, m);
@@ -992,6 +1073,11 @@ float sunShadow(vec3 p) {
 
 // 視線方向對螢幕 x、y 的導數（farMat 在呼叫 armyTrace 前、分支外以 dFdx 求得），給地面的像素足跡
 vec3 gRdDx = vec3(0.0), gRdDy = vec3(0.0);
+// 體積模式的環境光鏡面反射倍率（armyTrace 寫入，farMat 乘到 indirectSpecular）：一群圓柱的可見面有很多接近輪廓、
+// 掠射角大的部分，Fresnel 反射天空遠多於一條等效法線（粗糙度 1）所得。2.75 以 scripts/test_hc_render.mjs lod 的
+// 六個方位校準（1.0 時 45°、180° 比幾何模式暗 20%；2.5~3 時六個方位皆在 ±12% 內）
+const float ENV_SPEC_VOL = 2.75;
+float gEnvSpec = 1.0;
 // 沿視線追蹤整個方陣；回傳 false 代表這個像素交給其他物件（地面網格、天空）
 bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out float shadow, out float ao,
                out vec3 hitW) {
@@ -1000,6 +1086,7 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
   vec3 tmn = min(t0, t1), tmx = max(t0, t1);
   float tN = max(max(tmn.x, tmn.y), max(tmn.z, 0.0)), tF = min(min(tmx.x, tmx.y), tmx.z);
   if (tN >= tF) return false;
+  volPrep(rd);
   vec3 p = ro + rd * (tN + 1e-3);
   ivec2 c = clamp(cellAt(p), ivec2(0), ivec2(uN - 1));
   vec2 dg = vec2(rd.x, -rd.z);
@@ -1009,7 +1096,8 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
   float bz = uHalf - float(c.y + (stp.y > 0 ? 1 : 0)) * uSp;
   vec2 tMax = vec2((bx - ro.x) / sd.x, (bz - ro.z) / sd.z);
   float tGround = rd.y < 0.0 ? -ro.y / rd.y : 1e30;
-  float T = 1.0, tPrev = tN, tDepth = -1.0, R = 0.0, AO = 0.0, SH = 0.0;
+  float T = 1.0, tPrev = tN, tDepth = -1.0, R = 0.0, AO = 0.0;
+  vec2 SH = vec2(0.0);
   vec3 A = vec3(0.0), N = vec3(0.0);
   bool ground = false, groundInWin = false;
   ivec4 win = ivec4(uWin.xy, uWin.zz);
@@ -1030,8 +1118,9 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
   float wG = 0.0;
   vec3 gP = ro + rd * tGround;
   float sG = 1.0;
+  vec3 gn = vec3(0.0, 1.0, 0.0);
   if (ground && !groundInWin && T > 0.02) {
-    vec3 ga, gn; float gr;
+    vec3 ga; float gr;
     // 像素在地面上的足跡（此處在分支內，dFdx 未定義）：地面點 P = ro − ro.y · rd / rd.y 對螢幕的導數，由視線方向的
     // 導數 gRdDx、gRdDy（main 在分支外求得）算出，與地面網格的 dFdx(vWPos) 相同，近景窗口內外的貼圖 mip 才一致
     vec2 gdx = (-ro.y * (gRdDx * rd.y - rd * gRdDx.y) / (rd.y * rd.y)).xz;
@@ -1042,13 +1131,21 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
     bool gOcc = occupied(cellAt(gP));
     AO += wG * (gOcc ? 0.55 : 1.0);
     float mG = lodMix(tGround, rd.y);
-    // 體積陰影假設地面在人群之中；走道（寬 12 m，影長 ~6 m）大部分受光，取 1
-    sG = mix(mG < 0.999 ? sunShadow(gP + vec3(0.0, 0.02, 0.0)) : 0.0, gOcc ? sunShadowVol(0.0, 1.0) : 1.0, mG);
+    // 體積陰影假設地面在人群之中；走道（寬 12 m，影長 ~6 m）大部分受光，取 1。
+    // 看得到的地面有一部分是從格線空隙看進去的（latticeGap 超出隨機介質的部分），那部分改用空隙內的陰影 gapShadow
+    float sV = 1.0;
+    if (gOcc) {
+      float lh; int k;
+      latticeGap(rd, 0.05, 1.45, 0.25, lh, k);
+      sV = mix(sunShadowVol(0.0, 1.0), gapShadow(k), gGapShare);
+    }
+    sG = mix(mG < 0.999 ? sunShadow(gP + vec3(0.0, 0.02, 0.0)) : 0.0, sV, mG);
   }
   // 走到次數上限仍未擋住（遠處、穿過頭頂與旗子之間的空隙）：剩下的視為漆甲色的人群
   if (capped && T > 0.02) {
-    A += T * uPal[1]; N += T * vec3(0.0, 0.6, 0.0) - T * 0.8 * vec3(rd.x, 0.0, rd.z); R += T * 0.5; AO += T * 0.6;
-    SH += T * 0.5;
+    vec3 nc = vec3(0.0, 0.6, 0.0) - 0.8 * vec3(rd.x, 0.0, rd.z);
+    A += T * uPal[1]; N += T * nc; R += T * 0.5; AO += T * 0.6;
+    SH += T * max(dot(normalize(nc), uSunW), 0.0) * vec2(0.5, 1.0);
     if (tDepth < 0.0) tDepth = tPrev;
     T = 0.0;
   }
@@ -1056,17 +1153,26 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
   float wsum = wB + wG;
   if (wsum < 0.5) return false;
   alb = A / wsum; rough = R / wsum; ao = AO / wsum;
-  nW = normalize(N + vec3(0.0, 1e-4, 0.0));
+  vec3 nN = normalize(N + vec3(0.0, 1e-4, 0.0));
   // 地面交點往鏡頭拉近（距離的 0.2%）：24 位元深度在 1 km 外的解析度約 0.6 m，否則會與同位置的地面網格 z-fighting
   hitW = tDepth >= 0.0 ? ro + rd * tDepth : gP - rd * (0.002 * tGround + 0.02);
-  float sB = 1.0;
+  float sB = 1.0, lamB = 0.0;
   if (wB > 0.02) {
     float th = tDepth >= 0.0 ? tDepth : tPrev;
     vec3 hp = ro + rd * th;
     float mB = lodMix(th, rd.y);
-    sB = mix(mB < 0.999 ? sunShadow(hp + nW * 0.03) : 0.0, SH / wB, mB);
+    lamB = SH.y / wB;
+    // 體積陰影以 Lambert 加權（只有受光面的陰影影響亮度；整片背光時直射光為 0，陰影值不影響結果）
+    sB = mix(mB < 0.999 ? sunShadow(hp + nN * 0.03) : 0.0, SH.y > 1e-5 ? SH.x / SH.y : 1.0, mB);
+    gEnvSpec = 1.0 + (ENV_SPEC_VOL - 1.0) * mB * wB / wsum;
   }
-  shadow = (wB * sB + wG * sG) / wsum;
+  // 一個像素混了身體、頭、旗子與地面，管線只能以一條法線、一個陰影值打光：平均法線再取 max(n·L, 0) 會錯
+  // （逆光時背光的身體與受光的地面平均成「半受光」，整片比幾何模式亮 25%）。改為讓 n·L 等於各表面 Lambert 的加權平均
+  // lam，陰影取 Lambert 加權的平均，兩者相乘即為 Σ w·Lambert·陰影。只有一個表面（近處的幾何模式）時 nW 不變
+  float lamG = max(dot(gn, uSunW), 0.0);
+  float lam = (wB * lamB + wG * lamG) / wsum;
+  nW = abs(lam - max(dot(nN, uSunW), 0.0)) > 1e-3 ? lambertNormal(nN, lam) : nN;
+  shadow = lam > 1e-5 ? (wB * lamB * sB + wG * lamG * sG) / (wsum * lam) : (wB * sB + wG * sG) / wsum;
   return true;
 }
 `;
@@ -1308,7 +1414,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
       .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
         reflectedLight.directDiffuse *= ddaShadow; reflectedLight.directSpecular *= ddaShadow;`)
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
-        reflectedLight.indirectDiffuse *= ddaAO; reflectedLight.indirectSpecular *= ddaAO;`);
+        reflectedLight.indirectDiffuse *= ddaAO; reflectedLight.indirectSpecular *= ddaAO * gEnvSpec;`);
     fixHaze(shader);
   }, 'hc-far');
   const far = new THREE.Mesh(box, farMat);

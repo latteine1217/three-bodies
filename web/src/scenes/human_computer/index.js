@@ -33,7 +33,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const S = meta.spacing, HALF = meta.half;
   const sunDir = new THREE.Vector3(...meta.sun.dir).normalize();
   camera.near = 0.2;   // 引擎預設 0.1；遠景與地面相距只有幾公尺，深度精度要盡量留給遠處
-  camera.far = 60000;  // 引擎預設 30 km：高空鏡頭看地面平面（60 km 見方）的遠端會被遠平面切出一道弧
+  // 引擎預設 30 km。地面平面 60 km 見方，從一側邊緣看對角最遠 60·√2 ≈ 84.9 km，遠平面要涵蓋整片（60 km 時從邊緣
+  // 遠望對角會切出一道 22/255 的邊）。深度精度由 near 主導，far 從 60 km 加到 90 km 幾乎不變
+  camera.far = 90000;
   camera.updateProjectionMatrix();
 
   // ---------------------------------------------------------------- 天空與光
@@ -103,6 +105,18 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir });
   const clock = createClock({ meta, glb: clockGlb });
   scene.add(cavalry.group, clock.root);
+  // 固定的繪製順序：GLTFLoader 等內嵌貼圖解碼完才建立材質，material.id（three 預設不透明排序的第一鍵）與網格 id
+  // 的先後每次載入都可能不同；遠處 24 位元深度平手的像素（3.3 km 外鼓樓的屋頂與木作、188 m 外城樓的夯土與磚）
+  // 誰後畫誰贏，錄影跨次載入就不一致（review Finding 1）。依（材質名, 網格名）排序給每個網格不同的 renderOrder，
+  // 落在 (−1, 0)：遠景（−1）之後、其他物件（0）之前，與原本（材質較早建立）的相對順序相同；同材質的網格相鄰
+  {
+    const glbMeshes = [];
+    for (const root of [platformGlb.scene, clock.root]) root.traverse((o) => { if (o.isMesh) glbMeshes.push(o); });
+    const key = (o) => `${o.material.name}\u0000${o.name}`;
+    glbMeshes.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+    if (new Set(glbMeshes.map(key)).size !== glbMeshes.length) throw new Error('platform.glb／clock.glb 的網格名稱重複，無法定出固定的繪製順序');
+    glbMeshes.forEach((o, k) => { o.renderOrder = -1 + (k + 1) / (glbMeshes.length + 1); });
+  }
   // 部件標籤：自由視角以 L 或面板勾選切換；電影鏡頭預設關閉（網址加 &labels 時開啟，給錄影驗證）
   const labels = createLabels({ meta });
   let labelsOn = params.has('labels');
@@ -343,8 +357,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     fwd.y = 0;
     fwd.normalize();
     center.copy(camera.position).addScaledVector(fwd, 30).setY(0);
-    const c = center.dot(lz);
-    center.copy(lx).multiplyScalar(snap(center, lx)).addScaledVector(ly, snap(center, ly)).addScaledVector(lz, c);
+    // 三個分量要在覆寫 center 之前全部讀出：先 copy(lx) 再讀 snap(center, ly) 會得到 0，陰影相機被丟到 ~2.8 km 外
+    const sx = snap(center, lx), sy = snap(center, ly), c = center.dot(lz);
+    center.copy(lx).multiplyScalar(sx).addScaledVector(ly, sy).addScaledVector(lz, c);
     sun.target.position.copy(center);
     sun.position.copy(center).addScaledVector(sunDir, 400);
     cavalry.update(camera, tNow, army.U.uStart.value, army.U.uStop.value, cinematic, army.U.uPixAng.value);

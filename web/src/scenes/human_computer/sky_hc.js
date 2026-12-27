@@ -75,18 +75,24 @@ export async function createSky({ renderer, sunDir, sunColor }) {
     },
   });
 
-  // 兩個 cube map：太陽不動，載入時算一次
+  // 兩個 cube map：太陽不動，載入時算一次。算完即釋放只在載入時用到的資源（暫用材質、環境光 cube、PMREM 產生器的
+  // 內部緩衝與著色器）；留下的只有空氣透視 cube（每幀取樣）與 PMREM 的輸出（scene.environment）
   const geo = new THREE.SphereGeometry(1, 64, 32);
   const cube = (mode) => {
     const rt = new THREE.WebGLCubeRenderTarget(64, { type: THREE.HalfFloatType, generateMipmaps: false });
+    const mat = mk(mode, null);
     const s = new THREE.Scene();
-    s.add(new THREE.Mesh(geo, mk(mode, null)));
+    s.add(new THREE.Mesh(geo, mat));   // geo 與穹頂共用，不釋放
     new THREE.CubeCamera(0.1, 10, rt).update(renderer, s);
-    return rt.texture;
+    mat.dispose();
+    return rt;
   };
-  const hazeCube = cube(1);
-  const envCube = cube(2);
-  const environment = new THREE.PMREMGenerator(renderer).fromCubemap(envCube).texture;
+  const hazeCube = cube(1).texture;
+  const envRt = cube(2);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const environment = pmrem.fromCubemap(envRt.texture).texture;   // 輸出的 render target 不屬於產生器，dispose 後仍有效
+  pmrem.dispose();
+  envRt.dispose();
 
   const dome = new THREE.Mesh(geo, mk(0, hazeCube));
   dome.frustumCulled = false;

@@ -5,6 +5,9 @@
 // 山脊彼此會閃爍）。頂點由外圈往內圈排列，鏡頭在地面平面內時「後畫者較近」恆成立（射線離開方陣後半徑單調增加），
 // 背面剔除處理同一圈內的山脊背坡；之後畫的地面、方陣、城樓一律蓋在遠景之上（它們都在地面平面內，必定較近）。
 // 頂點的 z 固定在遠平面前，不受 camera.far 裁切。
+// 前提：鏡頭在地面平面（±30 km）之內。鏡頭腳本都在 ±5 km 內；自由視角是步行（engine/player.js），地面射線打不到
+// 地面平面（groundAt 為 null）的位置走不過去（scripts/test_hc_render.mjs horizon 驗證）。鏡頭若在平面外，射線先經過
+// 遠景再進入地面平面，「後畫者較近」不成立，遠方的地面平面會蓋住較近的山（review Finding 6）
 //
 // 光照：太陽直射（Lambert）＋天空照度；空氣透視與地面相同（shared.hazeLength、army.js 的 hazeDir 取色），
 // 但濃度隨高度以 exp(−y / HAZE_H) 遞減：地面平面邊緣（y ≈ 0）與地面的霧完全一致，高處的山頂露出霾層。
@@ -136,7 +139,10 @@ vec3 hazeDir(vec3 v) { v = normalize(v); v.y = max(v.y, 0.03); return normalize(
 void main() {
   vec3 n = normalize(vN);
   float slope = 1.0 - n.y;
-  float h = vW.y + dot(vW.xz, vW.xz) / (2.0 * ${R_EARTH.toFixed(1)});   // 加回曲率：取地形本身的高度
+  // 加回曲率：取地形本身的高度。buildGeometry 下沉 (r² − re²) / 2R（re：該方位到地面平面邊緣的距離，內緣下沉 0），
+  // re² = EDGE² · r² / max(|x|, |z|)²。只加 r² / 2R 的話邊緣（h 應為 0）多出 re² / 2R = 71~141 m，霾的光學厚度少 11~21%
+  float r2 = dot(vW.xz, vW.xz), mx = max(abs(vW.x), abs(vW.z));
+  float h = vW.y + r2 * (1.0 - ${(EDGE * EDGE).toFixed(1)} / (mx * mx)) / (2.0 * ${R_EARTH.toFixed(1)});
   // 反照率：黃土（田地、塬面）與灌木、林地；陡坡與高山較暗、偏綠灰
   float fields = vn(vW.xz / 1800.0) * 0.6 + vn(vW.xz / 450.0) * 0.4;
   vec3 loess = mix(vec3(0.30, 0.24, 0.16), vec3(0.24, 0.22, 0.13), fields);

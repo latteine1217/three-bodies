@@ -1,0 +1,277 @@
+// 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
+// 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源。
+// 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
+//   section：shadow、determinism、lod、horizon、sky（省略時全部執行）
+import { chromium } from 'playwright';
+
+const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
+const only = process.argv.slice(2);
+const run = (s) => only.length === 0 || only.includes(s);
+const ARGS = ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'];
+let fails = 0;
+const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
+const errors = [];
+const watch = (page) => {
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
+};
+const ready = (page) => page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 180000 });
+const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ARGS });
+
+// 自由視角頁：鏡頭由測試直接擺放，shell 每幀呼叫 update（陰影、近景窗口跟著鏡頭）；
+// frame() 等兩個 animation frame 後在同一個 task 內重算並讀回（不需 preserveDrawingBuffer）
+async function freePage(w, h) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+  const page = await ctx.newPage();
+  watch(page);
+  await page.goto(`${URL0}?scene=human_computer`);
+  await ready(page);
+  await page.addStyleTag({ content: '#hc-panel, #hc-cross, #hud, #bar { display: none !important; }' });
+  await page.keyboard.press('KeyC');
+  await page.waitForFunction(() => document.body.classList.contains('free'));
+  // 切換後第一次 update 才把 fov 設成 70（index.js 的 wasCinematic）：等它跑過再改鏡頭
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.evaluate(() => {
+    const d = window.trisolaris.debug;
+    d.player.disable();
+    d.live.start = d.live.stop = 1e9;   // 全陣待命：旗子放下、士兵靜止
+  });
+  return { ctx, page };
+}
+
+// 錄影頁（record 模式）：renderFrame(f) 依鏡頭腳本擺放鏡頭並算圖
+async function recordPage(w, h) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+  const page = await ctx.newPage();
+  watch(page);
+  await page.goto(`${URL0}?scene=human_computer&record&w=${w}&h=${h}`);
+  await ready(page);
+  return { ctx, page };
+}
+
+// ---------------------------------------------------------------- 陰影相機
+if (run('shadow')) {
+  console.log('=== 陰影相機跟著鏡頭前方 30 m（review 附註：index.js 曾在讀 snap(center, ly) 前覆寫 center）===');
+  const { ctx, page } = await recordPage(640, 360);
+  const r = await page.evaluate(() => {
+    const d = window.trisolaris.debug, T = d.THREE, fwd = new T.Vector3();
+    let sun = null;
+    d.scene.traverse((o) => { if (o.isDirectionalLight && o.castShadow) sun = o; });
+    let worst = { dist: -1 };
+    for (let f = 1; f <= window.trisolaris.frames; f += 15) {
+      window.trisolaris.renderFrame(f);
+      d.camera.getWorldDirection(fwd);
+      fwd.y = 0; fwd.normalize();
+      const px = d.camera.position.x + 30 * fwd.x, pz = d.camera.position.z + 30 * fwd.z;
+      const t = sun.target.position;
+      const dist = Math.hypot(t.x - px, t.z - pz);
+      if (dist > worst.dist) worst = { dist, f, target: t.toArray().map((v) => +v.toFixed(1)), want: [+px.toFixed(1), +pz.toFixed(1)] };
+    }
+    return worst;
+  });
+  check(r.dist < 1, `所有鏡頭（每 15 幀取樣）sun.target 與鏡頭前方 30 m 點的水平距離最大 ${r.dist.toFixed(3)} m（幀 ${r.f}：target ${r.target}、預期 x,z ${r.want}；< 1 m）`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 錄影決定性
+if (run('determinism')) {
+  console.log('=== 錄影跨次載入逐位元組相同：幀 100、600、720（review Finding 1）===');
+  const FRAMES = [100, 600, 720];
+  // permute：載入後依 material.id 的相反順序重建 platform.glb／clock.glb 的材質（clone 取得新的 id），所有材質對的
+  // id 先後都翻轉，等於最壞情況的非同步載入順序（自然載入約 1/6 的機率翻轉，見 review Finding 1；只靠重開頁面碰運氣
+  // 的測試在修正前也常通過）。材質內容（貼圖、參數、著色器 hook）不變，畫面只可能因繪製順序而改變
+  const grab = async (permute) => {
+    const { ctx, page } = await recordPage(1920, 1080);
+    const out = await page.evaluate(({ frames, permute }) => {
+      const d = window.trisolaris.debug, gl = d.renderer.getContext();
+      const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+      const meshes = [];
+      d.scene.traverse((o) => { if (o.isMesh && /^(Platform|Clock)/.test(o.name)) meshes.push(o); });
+      if (permute) {
+        const mats = [...new Set(meshes.map((o) => o.material))].sort((x, y) => y.id - x.id);
+        const map = new Map(mats.map((m) => {
+          const c = m.clone();
+          c.onBeforeCompile = m.onBeforeCompile;
+          c.customProgramCacheKey = m.customProgramCacheKey;
+          return [m, c];
+        }));
+        for (const o of meshes) o.material = map.get(o.material);
+      }
+      const ids = {};
+      for (const o of meshes) if (/^(ClockRoofMesh|ClockWoodMesh|PlatformEarth|PlatformBrick)$/.test(o.name)) ids[o.name] = o.material.id;
+      const px = new Uint8Array(sz.x * sz.y * 4);
+      const shots = frames.map((f) => {
+        window.trisolaris.renderFrame(f);
+        gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);   // 同一個 task 內讀回
+        let s = '';
+        for (let k = 0; k < px.length; k += 0x8000) s += String.fromCharCode.apply(null, px.subarray(k, k + 0x8000));
+        return btoa(s);
+      });
+      return { ids, shots, size: [sz.x, sz.y] };
+    }, { frames: FRAMES, permute });
+    await ctx.close();
+    return { ...out, shots: out.shots.map((s) => Buffer.from(s, 'base64')) };
+  };
+  const a = await grab(false), b = await grab(true);
+  const fmt = (ids) => Object.entries(ids).map(([k, v]) => `${k} ${v}`).join('、');
+  console.log(`      material.id：第一次載入 {${fmt(a.ids)}}；第二次載入、反序重建材質 {${fmt(b.ids)}}`);
+  FRAMES.forEach((f, k) => {
+    const x = a.shots[k], y = b.shots[k];
+    let n = 0, maxD = 0;
+    for (let i = 0; i < x.length; i += 4) {
+      const dm = Math.max(Math.abs(x[i] - y[i]), Math.abs(x[i + 1] - y[i + 1]), Math.abs(x[i + 2] - y[i + 2]));
+      if (dm) { n++; maxD = Math.max(maxD, dm); }
+    }
+    check(n === 0, `幀 ${f}（${a.size.join('×')}）兩次載入（第二次材質 id 反序）：相異像素 ${n}、最大差 ${maxD}/255`);
+  });
+}
+
+// ---------------------------------------------------------------- 遠景人群 LOD
+if (run('lod')) {
+  console.log('=== 遠景人群：幾何（uLod = 0）與體積（uLod = 1）模式的亮度，100 m／h 12 m 與 400 m／h 30 m（review Finding 5）===');
+  const { ctx, page } = await freePage(1280, 720);
+  // 內存部件 (5, 5) 的中央（模組 300 格的第 150 格），四周 100 m 內都是士兵
+  const T = [-3240 + 1650.5 * 1.2, 1.0, 3240 - 1650.5 * 1.2];
+  const res = await page.evaluate(async ({ T }) => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    // 中央 240 × 160（CSS 像素）區域的平均 RGB
+    const W = Math.round(240 * sz.x / 1280), H = Math.round(160 * sz.y / 720);
+    const px = new Uint8Array(W * H * 4);
+    const mean = () => {
+      d.composer.render();
+      gl.readPixels((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const m = [0, 0, 0];
+      for (let k = 0; k < W * H; k++) for (let c = 0; c < 3; c++) m[c] += px[k * 4 + c];
+      return m.map((v) => v / (W * H));
+    };
+    const face = d.army.U.uPal.value[4], face0 = face.clone();
+    // fov 30°：中央區域上下 ±3.3°，俯角 3~10°（距離 70~210 m）全是人群，不含天空
+    d.camera.fov = 30; d.camera.updateProjectionMatrix();
+    const out = [];
+    for (const [dist, hc] of [[100, 12], [400, 30]]) for (const phi of [0, 15, 45, 90, 135, 180]) {
+      // phi：視線方位，0 = 朝北（看士兵正面）、90 = 朝西、180 = 朝南（看後腦）
+      const a = phi * Math.PI / 180, dx = -Math.sin(a), dz = -Math.cos(a);
+      d.camera.position.set(T[0] - dist * dx, hc, T[2] - dist * dz);
+      d.camera.lookAt(T[0], T[1], T[2]);
+      d.camera.updateMatrixWorld();
+      const r = { phi, dist, hc };
+      for (const lod of [0, 1]) {
+        d.army.U.uLod.value = lod;
+        await raf();
+        const base = mean();
+        face.setRGB(0, 0, 0); const f0 = mean();
+        face.setRGB(1, 0, 0); const f1 = mean();
+        face.copy(face0);
+        r[lod ? 'vol' : 'geo'] = base;
+                r[lod ? 'volFace' : 'geoFace'] = f1[0] - f0[0];
+      }
+      out.push(r);
+    }
+    d.army.U.uLod.value = -1;
+    d.camera.fov = 70; d.camera.updateProjectionMatrix();
+    return out;
+  }, { T });
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  for (const r of res) {
+    const dl = lum(r.vol) / lum(r.geo) - 1;
+    const f = (c) => c.map((v) => v.toFixed(1)).join(',');
+    const msg = (bound) => `${r.dist} m、h = ${r.hc} m、phi = ${String(r.phi).padStart(3)}°：geo [${f(r.geo)}] vs vol [${f(r.vol)}]，`
+      + `亮度差 ${(100 * dl).toFixed(1)}%${bound}；臉部訊號 geo ${r.geoFace.toFixed(2)}、vol ${r.volFace.toFixed(2)}`;
+    // 400 m 處士兵在畫面上只有 1~2 px，幾何模式本身已混疊、不是可靠的參考：只列出（review 修前 90°~180° 為 −37~−40%）
+    if (r.dist === 100) check(Math.abs(dl) <= 0.15, msg('（≤ 15%）'));
+    else console.log(`INFO  ${msg('')}`);
+  }
+  // 從北往南看後腦（phi = 180°）：幾何模式頭部的軟邊外環不可著膚色
+  const back = res.find((r) => r.phi === 180 && r.dist === 100);
+  check(back.geoFace <= 3, `phi = 180° 幾何模式的臉部訊號 ${back.geoFace.toFixed(2)}（看後腦，≤ 3；軟邊誤著膚色時 > 10）`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 遠景地形
+if (run('horizon')) {
+  console.log('=== 遠景地形：地面平面邊界的霧、遠平面、鏡頭不出地面平面（review Finding 6）===');
+  const { ctx, page } = await freePage(640, 360);
+  // 1. 遠景片段著色器還原的地形高度 h：地面平面邊緣（內圈 h = 0、往外 163 m 才到第二圈）應為 0。以 horizon 自己的
+  //    著色器（只把輸出換成 h）從正上方正交投影算到浮點貼圖，取北緣中點與東北角各 100 m 見方（修前 70.6 m、141.3 m）
+  const hz = await page.evaluate(() => {
+    const d = window.trisolaris.debug, T = d.THREE, R = d.renderer;
+    let src = null;
+    d.scene.traverse((o) => { if (o.name === 'Horizon') src = o; });
+    const frag = src.material.fragmentShader.replace(/gl_FragColor = vec4\(c, 1\.0\);/, 'gl_FragColor = vec4(h, 0.0, 0.0, 1.0);');
+    if (frag === src.material.fragmentShader) return { err: '找不到 horizon 片段著色器的輸出行' };
+    const mat = new T.ShaderMaterial({ uniforms: src.material.uniforms, vertexShader: src.material.vertexShader, fragmentShader: frag,
+      depthTest: false, depthWrite: false });
+    const mesh = new T.Mesh(src.geometry, mat);
+    mesh.frustumCulled = false;
+    const sc = new T.Scene().add(mesh);
+    const N = 32, rt = new T.WebGLRenderTarget(N, N, { type: T.FloatType });
+    const cam = new T.OrthographicCamera(-50, 50, 50, -50, 1, 10000);
+    const prevRt = R.getRenderTarget(), prevC = R.getClearColor(new T.Color()), prevA = R.getClearAlpha();
+    const at = (x, z) => {
+      cam.position.set(x, 3000, z);
+      cam.up.set(0, 0, -1);
+      cam.lookAt(x, 0, z);
+      cam.updateMatrixWorld();
+      R.setRenderTarget(rt);
+      R.setClearColor(0, 0);
+      R.clear();
+      R.render(sc, cam);
+      const px = new Float32Array(N * N * 4);
+      R.readRenderTargetPixels(rt, 0, 0, N, N, px);
+      let n = 0, maxAbs = 0;
+      for (let k = 0; k < N * N; k++) if (px[k * 4 + 3] > 0.5) { n++; maxAbs = Math.max(maxAbs, Math.abs(px[k * 4])); }
+      return { n, maxAbs };
+    };
+    const out = { mid: at(0, -30050), corner: at(30050, -30050) };
+    R.setRenderTarget(prevRt); R.setClearColor(prevC, prevA);
+    rt.dispose(); mat.dispose();
+    return out;
+  });
+  if (hz.err) check(false, hz.err);
+  else for (const [k, name] of [['mid', '北緣中點'], ['corner', '東北角']])
+    check(hz[k].n > 100 && hz[k].maxAbs < 0.5, `${name}外 100 m 見方（${hz[k].n} px）的地形高度 h 最大 ${hz[k].maxAbs.toFixed(2)} m（應為 0，< 0.5 m）`);
+  // 2. 遠平面涵蓋整個地面平面：從一側邊緣看對角最遠 60·√2 km（修前 60 km，遠望對角時切出一道 22/255 的邊）
+  const far = await page.evaluate(() => window.trisolaris.debug.camera.far);
+  check(far >= 60000 * Math.SQRT2, `camera.far ${far} m（≥ 地面平面對角 ${(60000 * Math.SQRT2).toFixed(0)} m）`);
+  // 3. 自由視角走不出地面平面：從東緣內 1 m 朝東奔跑 3 s
+  const walk = await page.evaluate(() => {
+    const d = window.trisolaris.debug, p = d.player;
+    p.enable(d.camera);
+    p.feet.set(29999, 0, 100);
+    d.camera.lookAt(d.camera.position.x + 10, d.camera.position.y, d.camera.position.z);
+    d.camera.quaternion.setFromAxisAngle(new d.THREE.Vector3(0, 1, 0), -Math.PI / 2);   // 朝東（+X）
+    p.keys.clear(); p.keys.add('KeyW'); p.keys.add('ShiftLeft');
+    let maxX = -Infinity;
+    for (let k = 0; k < 50; k++) { p.update(0.06); maxX = Math.max(maxX, p.feet.x); }
+    p.keys.clear();
+    p.disable();
+    return maxX;
+  });
+  check(walk <= 30000, `自由視角從東緣內 1 m 朝東奔跑 3 s，最遠 x = ${walk.toFixed(2)} m（≤ 30000，地面平面邊緣）`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 天空
+if (run('sky')) {
+  console.log('=== 天空：載入時的暫存資源要釋放（review Finding 9）===');
+  const { ctx, page } = await recordPage(640, 360);
+  const r = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, info = d.renderer.info.memory;
+    const { createSky } = await import('/src/scenes/human_computer/sky_hc.js');
+    const t0 = info.textures;
+    const sky = await createSky({ renderer: d.renderer, sunDir: new d.THREE.Vector3(-0.8, 0.37, 0.46).normalize(), sunColor: [1, 0.9, 0.78] });
+    const dt = info.textures - t0;
+    for (const t of [sky.hazeCube, sky.environment]) t.dispose();
+    return { dt, keep: ['照片', 'hazeCube', 'environment'] };
+  });
+  check(r.dt === 3, `createSky 之後 GPU 上多出 ${r.dt} 個貼圖（應只剩 ${r.keep.join('、')} 3 個）`);
+  await ctx.close();
+}
+
+console.log('=== 主控台 ===');
+check(errors.length === 0, `沒有錯誤訊息${errors.length ? '：\n  ' + [...new Set(errors)].slice(0, 8).join('\n  ') : ''}`);
+await browser.close();
+console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');
+process.exit(fails ? 1 : 0);
