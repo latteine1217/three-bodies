@@ -203,7 +203,10 @@
   - fitShadow（366183c）：陰影中心移到「剛好蓋住視錐內 500 m 內的城樓、鼓樓、近景窗口」離預設中心最近處（取樣用每 2 m
     體素的光空間極值頂點）。依高度的公式不可行：開場外觀鏡頭與城樓近景都在 30 m 高。全片缺影像素 32564 → 2565，近景 0 px 變化。
   - test_hc_interact「沿格線走道前進 3 s」依幀率，GPU 忙或 vite 剛 HMR 重載時會失敗；重跑即過。
-  - 進行中：錄 v5（renders/web_hc_frames_v5）；審查 rv-review-hc-r3-post（agy）等使用者登入 t111。v5 確認後刪 v4 mp4 與 v5 PNG。
+  - 第三輪完成：`renders/web_human_computer_v5.mp4`（唯一保留的影片；v4 與 PNG 已刪）。審查 rv-review-hc-r3-post（agy）approve，
+    bench 10.5~30.1 ms。剩兩項 Low 未修（本機與電影鏡頭不觸發）：maxTextureSize < 8192 時陰影 x 軸 texel 對齊錯半格
+    （應依實際 mapSize 分軸 snap）；fitShadow 只移光空間 x、y 不移深度，自由視角距城樓 ~440~500 m 順光看時遠平面裁掉陰影。
+    可再提升：人物仍偏風格化；加法器鏡頭左半在城樓影中（太陽 22°，物理正確，待使用者決定是否調太陽）。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v4 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
