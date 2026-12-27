@@ -4,22 +4,47 @@
 //   遠景：整個方陣是一個盒子，fragment shader 沿視線做格子 DDA，與每格的「代理士兵」（身體圓柱、頭部球體、兩面旗的矩形）
 //         求交，並以像素足跡做軟邊（遠處次像素的旗子自然平均成灰階，不閃爍）。寫入 gl_FragDepth，與網格正確遮擋。
 //         光照沿用 MeshStandardMaterial（把交點的顏色、法線、粗糙度餵給 three 的光照），陰影以朝太陽的第二道 DDA 解析計算。
-// 兩者共用同一套 GLSL（ARMY）：哪些格子有人、每格的隨機抖動、每名士兵舉白旗或黑旗的程度。
+// 兩者共用同一套 GLSL（ARMY）：哪些格子有人、每格的隨機抖動、每名士兵的外觀（cellLook：舉哪面旗、旗色、持旗或持竹簡），
+// 近景與遠景的顏色因此一致（LOD 交界不跳色）。部件分區（components.js 的 MODULE_MAP）上傳成 18 × 18 的貼圖。
 // 座標：格子 (i, j) 的 i 向東（three +X）、j 向北（three −Z）；士兵面向南（three +Z，觀陣台方向）。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hook } from '../../engine/shaderlib.js';
+import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, isTrunk } from './components.js';
 
 export const WIN = 48;      // 近景網格窗口邊長（格）：57.6 m；2304 名士兵 × 1,492 三角形
-const TOP = 3.6;            // 遠景盒子高度：舉起的旗子頂端 3.35 m＋飄動
+const TOP = 3.6;            // 遠景盒子高度：舉起的旗子頂端 3.35 m（顯示陣列的大旗 3.53 m）＋飄動
+// 顯示陣列的大旗：寬 × 高的倍率（面積 2.6 倍）。寬 2 倍時與東鄰的大旗相接成一整面；高度受 TOP 限制
+const BIG = [2.0, 1.3];
+
+// 待命時各部件只靠戰袍顏色的輕微差異可辨（原著：待命時是「均勻的色彩」）：一半的人穿部件偏好的顏色（uTunics 的索引：
+// 0 紅、1 綠、2 紫、3 藍），其餘隨機；−1 = 不偏好
+const TUNIC_BIAS = {
+  alu: 0, control: 0, register: 0, status: 0, stack: 0, fpu: 0, cache: 3, display: 3, dispctl: 3,
+  ram: 1, diskctl: 1, rom: 2, io: 2, plugin_diff: 2, plugin_fem: 2, plugin_spec: 2, spare: -1, disk: -1,
+};
+const ZONE_GLSL = COMPONENTS.map((c, k) => (c ? `const int Z_${c.key.toUpperCase()} = ${k};` : '')).join('\n')
+  + `\nuniform int uTunicBias[${COMPONENTS.length}];`;   // uniform 陣列（動態索引常數陣列在部分 GPU 會放進區域記憶體）
 
 // ---------------------------------------------------------------- 共用 GLSL
 const ARMY = /* glsl */ `
 uniform float uSp, uHalf, uTime, uStart, uStop;
+uniform float uAlarm;         // 顯示陣列紅色警報的開始時間（1e9 = 關）
 uniform int uN, uPeriod, uAisle;
 uniform sampler2D uZone;      // 電路區：r = 白旗舉起程度、g = 黑旗、b = 有人（1）或空地（0）
 uniform ivec4 uZoneRect;      // i0, j0, 寬, 高
 uniform ivec4 uWin;           // 近景窗口 i0, j0, 邊長, 啟用
+uniform sampler2D uModMap;    // 18 × 18 R8：部件 id（components.js 的 MODULE_MAP，列 = 部件 my）
+uniform ivec4 uTrunkA, uTrunkB;   // 總線主幹（i0, j0, 寬, 高）：輕騎兵的通道，沒有步兵
+uniform vec3 uWhite, uBlack;  // 白旗、黑旗的顏色
+uniform vec3 uTunics[4];
+${ZONE_GLSL}
+// 旗色（線性 RGB）
+const vec3 C_RED = vec3(0.50, 0.035, 0.025), C_YELLOW = vec3(0.62, 0.42, 0.04), C_BLUE = vec3(0.03, 0.08, 0.40),
+           C_GREEN = vec3(0.04, 0.30, 0.06), C_ORANGE = vec3(0.65, 0.20, 0.03), C_CYAN = vec3(0.08, 0.38, 0.50),
+           C_LIME = vec3(0.07, 0.40, 0.05),     // 顯示陣列進度條（比內存的綠亮，遠看仍是綠色）
+           C_SLIPS = vec3(0.52, 0.42, 0.22),    // 文士的竹簡
+           C_CORD = vec3(0.10, 0.07, 0.05);     // 文士的腰帶
 
 uvec2 pcg2d(uvec2 v) {
   v = v * 1664525u + 1013904223u;
@@ -40,87 +65,259 @@ vec3 cellCenter(ivec2 c) {
   return vec3(-uHalf + (float(c.x) + 0.5) * uSp + (hashc(c, 11) - 0.5) * 0.06, 0.0,
               uHalf - (float(c.y) + 0.5) * uSp + (hashc(c, 12) - 0.5) * 0.06);
 }
+int zoneType(ivec2 c) { return int(texelFetch(uModMap, c / uPeriod, 0).r * 255.0 + 0.5); }
+bool inTrunk(ivec2 c) { return inRect(c, uTrunkA) || inRect(c, uTrunkB); }
+// 與 gridHelpers().occupied（JS，碰撞與點選）必須一致：電路區優先，其次是部件西、南側的通道與總線主幹
 bool occupied(ivec2 c) {
   if (c.x < 0 || c.y < 0 || c.x >= uN || c.y >= uN) return false;
   if (inRect(c, uZoneRect)) return texelFetch(uZone, c - uZoneRect.xy, 0).b > 0.5;
   ivec2 m = c - (c / uPeriod) * uPeriod;
-  return m.x >= uAisle && m.y >= uAisle;   // 每個部件的西側與南側留通道
+  return m.x >= uAisle && m.y >= uAisle && !inTrunk(c);
 }
-// 部件類型：中央 2×2 為 CPU（快速、隨機）；其餘依雜湊分成記憶體（逐列掃過）與一般運算（東西向時脈波）
-int moduleType(ivec2 c) {
-  ivec2 mi = c / uPeriod;
-  if ((mi.x == 8 || mi.x == 9) && (mi.y == 8 || mi.y == 9)) return 1;
-  return hashc(mi, 3) < 0.35 ? 2 : 0;
+// 戰袍（uTunics 的索引）：一半的人穿部件偏好的顏色
+int tunicIdx(ivec2 c, int type) {
+  int b = uTunicBias[type];
+  float h = hashc(c, 21);   // 一個雜湊同時決定「是否偏好」與隨機色
+  return (b >= 0 && h < 0.5) ? b : int(fract(h * 2.0) * 4.0);
 }
-// 每名士兵的（白旗, 黑旗）舉起程度 0..1。電路區讀模擬結果；其餘為程序化的運算圖樣：
-// 全陣啟動（uStart）時由中央 CPU 以 400 m/s 向外擴散，每個時脈每人換成新的隨機位元，換旗 0.35 s
-vec2 cellFlags(ivec2 c) {
-  if (inRect(c, uZoneRect)) return texelFetch(uZone, c - uZoneRect.xy, 0).rg;
+// 文士的布袍：本色麻到白
+vec3 robeColor(ivec2 c) { return mix(vec3(0.40, 0.33, 0.22), vec3(0.58, 0.54, 0.44), hashc(c, 23)); }
+
+// 一名士兵此刻的外觀。fl：（左旗, 右旗）舉起程度 0..1；c0、c1：左、右旗的顏色；
+// kind：0 一般（左白右黑兩面旗）、1 顯示陣列（只有左手一面大旗）、2 硬碟文士（不持旗，持竹簡與筆）；
+// type：部件 id；act：啟動波到達後的秒數（文士寫字用；未啟動或已停止為 −1）
+struct Look { vec2 fl; vec3 c0; vec3 c1; int kind; int type; float act; };
+
+// 以 key（一組人）為單位的隨機位元，dev 比例的人與組相反。遠看是一格格黑白馬賽克在閃動
+// （每人獨立隨機的話，一個像素涵蓋多人時只會平均成一片灰）
+float bitAt(ivec2 c, ivec2 key, int k, float dev) {
+  float b = step(0.5, hashc(key, k));
+  return hashc(c, k + 77) < dev ? 1.0 - b : b;
+}
+// 第 floor(s) 拍換成新的位元，換旗費時 sw 拍
+float blockBit(ivec2 c, ivec2 key, float s, float sw, float dev) {
+  float k = floor(s);
+  return mix(bitAt(c, key, int(k) - 1, dev), bitAt(c, key, int(k), dev), smoothstep(0.0, sw, s - k));
+}
+vec2 bitFlags(float b, float up) { return up * vec2(1.0 - b, b); }   // 位元 0 舉白旗（左）、1 舉黑旗（右）
+
+// 多色旗（原著：內存用「多種顏色的旗幟」）：每個字一個 0..5 的符號，偶數舉左旗、奇數舉右旗；15% 的人另取。
+// 快取用偏暖的另一組（藍、綠換成橙、紅），遠看與內存的平均色不同
+vec3 symColor(int s, bool warm) {
+  if (s == 0) return uWhite;
+  if (s == 1) return uBlack;
+  if (s == 2) return C_RED;
+  if (s == 3) return warm ? C_ORANGE : C_BLUE;
+  if (s == 4) return C_YELLOW;
+  return warm ? C_RED : C_GREEN;
+}
+int symAt(ivec2 c, ivec2 key, int k) { return int(hashc(hashc(c, k + 79) < 0.15 ? c : key, k + 500) * 6.0); }
+void colorFlags(ivec2 c, ivec2 key, float s, float sw, float up, bool warm, inout Look L) {
+  float k = floor(s);
+  int s0 = symAt(c, key, int(k) - 1), s1 = symAt(c, key, int(k));
+  float a = smoothstep(0.0, sw, s - k);
+  int arm0 = s0 % 2, arm1 = s1 % 2;
+  if (arm0 == arm1) {   // 同一隻手換色：放下再舉起
+    float r = s0 == s1 ? 1.0 : abs(1.0 - 2.0 * a);
+    vec3 col = symColor(a < 0.5 ? s0 : s1, warm);
+    if (arm0 == 0) { L.fl = vec2(r, 0.0); L.c0 = col; } else { L.fl = vec2(0.0, r); L.c1 = col; }
+  } else if (arm0 == 0) { L.fl = vec2(1.0 - a, a); L.c0 = symColor(s0, warm); L.c1 = symColor(s1, warm); }
+  else { L.fl = vec2(a, 1.0 - a); L.c0 = symColor(s1, warm); L.c1 = symColor(s0, warm); }
+  L.fl *= up;
+}
+
+// 顯示陣列（大旗）：全陣啟動 12 s 後，綠色大旗進度條由西向東延伸 10 s（自檢）；24 s 起各色標誌此起彼伏。
+// 警報（uAlarm 起）時全體紅旗閃動，優先於其他狀態
+void displayLook(ivec2 c, float t, float lag, float up, inout Look L) {
+  if (uTime >= uAlarm) {
+    float ph = fract((uTime - uAlarm - lag * 0.4) * 1.2);
+    L.c0 = C_RED;
+    L.fl = vec2(smoothstep(0.0, 0.12, ph) * (1.0 - smoothstep(0.5, 0.62, ph)), 0.0);
+    return;
+  }
+  if (t <= 0.0) return;
+  float T = uTime - uStart;
+  if (T < 24.0) {
+    L.c0 = C_LIME;
+    float bar = (T - 12.0) / 10.0 - (float(c.x) + 0.5) / float(uN);
+    L.fl = vec2(up * smoothstep(0.0, 0.003, bar), 0.0);
+    return;
+  }
+  // 標誌：每 100 × 100 人一塊，各有圖形（圓、環、菱形、方框）、顏色與明滅週期
+  ivec2 tile = c / 100;
+  vec2 q = vec2(c - tile * 100) - 49.5;
+  float sh = hashc(tile, 41), R = 30.0 + 14.0 * hashc(tile, 42), rq = length(q);
+  float m = sh < 0.3 ? step(rq, R)
+          : sh < 0.55 ? step(abs(rq - 0.75 * R), 0.25 * R)
+          : sh < 0.8 ? step(abs(q.x) + abs(q.y), 1.2 * R)
+          : step(0.55 * R, max(abs(q.x), abs(q.y))) * step(max(abs(q.x), abs(q.y)), R);
+  int ci = int(hashc(tile, 43) * 5.0);
+  L.c0 = ci == 0 ? C_RED : ci == 1 ? C_YELLOW : ci == 2 ? C_BLUE : ci == 3 ? C_LIME : uWhite;
+  float ph = fract((T - 24.0 - lag) / (3.0 + 4.0 * hashc(tile, 44)) + hashc(tile, 45));
+  L.fl = vec2(up * m * smoothstep(0.0, 0.06, ph) * (1.0 - smoothstep(0.55, 0.61, ph)), 0.0);
+}
+
+// 每名士兵的外觀。電路區讀模擬結果；其餘依部件類型（MODULE_MAP）的程序化運算圖樣。
+// 全陣啟動（uStart）時由中央以 400 m/s 向外擴散；啟動前所有旗子放下
+Look cellLook(ivec2 c) {
+  Look L = Look(vec2(0.0), uWhite, uBlack, 0, 0, -1.0);
+  if (inRect(c, uZoneRect)) { L.fl = texelFetch(uZone, c - uZoneRect.xy, 0).rg; L.type = Z_IO; return L; }
+  int type = zoneType(c);
+  L.type = type;
+  if (type == Z_DISK) L.kind = 2;
+  else if (type == Z_DISPLAY) L.kind = 1;
+  if (uTime <= uStart && uTime < uAlarm) return L;   // 待命（城樓待命鏡頭的大部分格子）：旗子全部放下，省下以下的計算
   float lag = hashc(c, 7) * 0.25;   // 每個人的反應時間不同
   vec2 fromCpu = (vec2(c) - float(uN) * 0.5) * uSp;
   float t = uTime - uStart - length(fromCpu) / 400.0 - lag;
-  if (t <= 0.0) return vec2(0.0);
-  int type = moduleType(c);
-  ivec2 lc = c - (c / uPeriod) * uPeriod;
-  float rate = type == 1 ? 2.5 : (type == 2 ? 0.7 : 1.3);
-  // 位元以區塊為單位一起換（CPU 3×3、記憶體 8×4 的「字」、一般運算 12×2），另有 12% 的人與區塊相反：
-  // 遠看是一格格黑白馬賽克在閃動（每人獨立隨機的話，一個像素涵蓋多人時只會平均成一片灰）
-  ivec2 key = type == 1 ? c / 3 : (type == 2 ? ivec2(c.x / 8, c.y / 4) : ivec2(c.x / 12, c.y / 2));
-  float ph = type == 2 ? float(lc.y / 4) / 12.0 : (type == 0 ? float(lc.x / 12) / 10.0 : 0.0);
-  float s = t * rate - ph;
-  float k = floor(s);
-  int ki = int(k);
-  float cur = step(0.5, hashc(key, ki)), prev = step(0.5, hashc(key, ki - 1));
-  if (hashc(c, ki + 77) < 0.12) cur = 1.0 - cur;
-  if (hashc(c, ki + 76) < 0.12) prev = 1.0 - prev;
-  float b = mix(prev, cur, smoothstep(0.0, min(0.35 * rate, 0.9), s - k));
   float up = smoothstep(0.0, 0.6, t) * (1.0 - smoothstep(0.0, 0.8, uTime - uStop - lag));
-  return up * vec2(1.0 - b, b);
+  if (type == Z_DISK) { if (t > 0.0 && uTime < uStop) L.act = t; return L; }
+  if (type == Z_DISPLAY) { displayLook(c, t, lag, up, L); return L; }
+  if (t <= 0.0 || type == Z_SPARE) return L;   // 備用擴展槽：待命，旗放下
+  ivec2 mi = c / uPeriod, lc = c - mi * uPeriod;
+  int row = lc.y - uAisle;                      // 部件內第幾排（0..289，由南往北）
+  if (type == Z_ALU) {
+    // 運算器：2 × 2 人一組、每秒 4 拍，全陣最劇烈（原著：「像一片燃燒的火藥」）
+    L.fl = bitFlags(blockBit(c, c / 2, t * 4.0, 0.25, 0.2), up);
+  } else if (type == Z_RAM) {
+    // 內存：8 人一個字、4 排一列，字逐列寫入（寫入點由南往北掃過）
+    colorFlags(c, ivec2(c.x / 8, c.y / 4), t * 0.7 - float(row / 4) / 12.0, 0.25, up, false, L);
+  } else if (type == Z_CACHE) {
+    // 快取：同樣多色（偏暖），字較小、寫得更快
+    colorFlags(c, ivec2(c.x / 8, c.y / 2), t * 2.0 - float(row / 2) / 24.0, 0.5, up, true, L);
+  } else if (type == Z_CONTROL) {
+    // 控制器：指令（每 10 排一行）每拍一行依序掃過，每 16 拍跳到別處（分支）；其餘各行放下
+    float st = t * 3.0, k = floor(st);
+    int ki = int(k), line = row / 10;
+    int pc1 = (int(hashc(mi, ki / 16 + 900) * 29.0) + ki % 16) % 29;
+    int pc0 = (int(hashc(mi, (ki - 1) / 16 + 900) * 29.0) + (ki + 15) % 16) % 29;
+    float a = smoothstep(0.0, 0.3, st - k);
+    ivec2 key = ivec2(c.x / 3, line);
+    L.fl = up * ((line == pc1 ? a : 0.0) * bitFlags(bitAt(c, key, ki, 0.0), 1.0)
+               + (line == pc0 && ki > 0 ? 1.0 - a : 0.0) * bitFlags(bitAt(c, key, ki - 1, 0.0), 1.0));
+  } else if (type == Z_REGISTER) {
+    // 寄存器組：8 位元一個字（每 9 人一組，第 9 人放下作為字間空隙），每個字在自己的時刻換值
+    int col = lc.x - uAisle, w = col / 9;
+    if (col - w * 9 == 8) return L;
+    float s = t * 0.8 + hashc(ivec2(mi.x * 40 + w, c.y), 31) * 7.0;
+    L.fl = bitFlags(blockBit(c, c, s, 0.3, 0.0), up);
+  } else if (type == Z_STATUS) {
+    // 狀態寄存器：每 4 × 4 人一個旗標，各自 6~16 s 才翻一次
+    ivec2 key = c / 4;
+    L.fl = bitFlags(blockBit(c, key, t / (6.0 + 10.0 * hashc(key, 33)) + hashc(key, 34), 0.08, 0.0), up);
+  } else if (type == Z_STACK) {
+    // 堆棧：棧底在部件南緣，棧頂隨呼叫與返回起落（一次推入或彈出 10 排）；已用部分舉旗、其餘放下
+    float h = 0.5 + 0.28 * sin(0.45 * t + hashc(mi, 35) * 6.28) + 0.17 * sin(1.3 * t + hashc(mi, 36) * 6.28);
+    float top = floor(clamp(h, 0.04, 0.96) * 29.0) * 10.0;
+    L.fl = bitFlags(bitAt(c, ivec2(c.x / 8, c.y / 2), 0, 0.12), up * step(float(row), top - 0.5));
+  } else if (type == Z_ROM) {
+    // 唯讀記憶體：引導程序，啟動後圖樣固定不變
+    L.fl = bitFlags(bitAt(c, ivec2(c.x / 4, c.y / 2), 0, 0.1), up);
+  } else if (type == Z_IO || type == Z_DISPCTL || type == Z_DISKCTL) {
+    // 輸入輸出、顯示與硬碟控制器：掃描線由南往北走過部件，線後 40% 的排舉旗顯示這一輪的資料，其餘放下
+    float P = type == Z_IO ? 3.0 : (type == Z_DISPCTL ? 2.0 : 5.0);
+    float sc = t / P, k = floor(sc);
+    float d = (sc - k) * 1.4 * 290.0 - float(row);
+    float r = smoothstep(0.0, 2.0, d) * (1.0 - smoothstep(112.0, 116.0, d));
+    L.fl = bitFlags(bitAt(c, ivec2(c.x / 6, c.y), int(k), 0.1), up * r);
+  } else {
+    // 插件與浮點協處理器：一般運算（12 × 2 人一組，東西向的時脈波），以旗色區分
+    float rate = type == Z_FPU ? 2.0 : 1.3;
+    L.fl = bitFlags(blockBit(c, ivec2(c.x / 12, c.y / 2), t * rate - float(lc.x / 12) / 10.0, 0.35, 0.12), up);
+    if (type == Z_PLUGIN_DIFF) L.c0 = C_YELLOW;
+    else if (type == Z_PLUGIN_FEM) L.c0 = C_CYAN;
+    else if (type == Z_PLUGIN_SPEC) L.c0 = C_ORANGE;
+    else L.c1 = C_RED;   // 浮點協處理器：白與紅
+  }
+  return L;
 }
 `;
 
 // ---------------------------------------------------------------- 近景：網格士兵
 const POSE = /* glsl */ `
 uniform vec2 uShoulder, uHand;     // 肩、手（x 取絕對值，高度）
-uniform float uRaise, uTilt, uFurl, uFlagX0, uFlagW;
+uniform float uRaise, uTilt, uFurl, uFlagX0, uFlagW, uFlagZ0, uFlagZ1, uPoleBig;
 uniform vec3 uPalette[9];
 uniform float uRough[9];
-uniform vec3 uTunics[4];
 attribute float _part;
 attribute float _seg;
 attribute float aSide;             // 0 身體、+1 左臂與白旗、−1 右臂與黑旗
 varying vec3 vAlbedo;
 varying float vRough;
+const vec2 BIG = vec2(${BIG[0].toFixed(2)}, ${BIG[1].toFixed(2)});
 mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1, 0, 0, 0, c, s, 0, -s, c); }
+// 硬碟文士：兩臂前伸（−55°），左手的旗面改成胸前的竹簡、右手的旗桿縮成一支直立的筆，左旗桿與右旗面隱藏；
+// 啟動後右臂小幅起落（寫字）。回傳 false = 這個頂點隱藏
+bool scribePose(inout vec3 p, inout vec3 n, Look L, float phase, vec3 pivot, vec3 hand) {
+  float ang = -0.95;
+  if (aSide < 0.0 && L.act > 0.0) ang += 0.05 * sin(L.act * 9.0 + phase) + 0.03 * sin(L.act * 3.1 + 2.0 * phase);
+  mat3 Ra = rotX(ang);
+  if (_seg < 0.5) { p = pivot + Ra * (p - pivot); n = Ra * n; return true; }
+  if (aSide > 0.0) {
+    if (_part < 3.5) return false;
+    float u = (p.x - hand.x - uFlagX0) / uFlagW, v = (p.y - uFlagZ0) / (uFlagZ1 - uFlagZ0);
+    p = vec3(-0.21 + 0.42 * u, 1.04 + 0.12 * v, 0.47 - 0.13 * v);   // 竹簡：下緣離身體較遠，朝上方的臉傾斜
+    n = (n.z >= 0.0 ? 1.0 : -1.0) * vec3(0.0, 0.735, 0.678);
+    return true;
+  }
+  if (_part > 3.5) return false;
+  p = pivot + Ra * (hand - pivot) + (p - hand) * vec3(1.0, 0.08, 1.0);   // 筆：旗桿以手為中心縮成 17 cm
+  return true;
+}
 // 與 blender/scenes/human_computer/build.py 的 pose() 相同：手臂繞肩轉 uRaise·r；旗桿隨手移動並前傾 uTilt·r；
-// 旗面寬度 mix(uFurl, 1, r)，舉起時隨風飄動
-void poseLocal(inout vec3 p, inout vec3 n, vec2 fl, float phase) {
-  if (abs(aSide) < 0.5) return;
-  float r = aSide > 0.0 ? fl.x : fl.y;
+// 旗面寬度 mix(uFurl, 1, r)，舉起時隨風飄動。顯示陣列只有左手一面大旗（旗面放大 BIG 倍、旗桿加長到旗面頂端）。
+// 回傳 false = 這個頂點隱藏
+bool poseLocal(inout vec3 p, inout vec3 n, Look L, float phase) {
+  if (abs(aSide) < 0.5) return true;
   vec3 pivot = vec3(aSide * uShoulder.x, uShoulder.y, 0.0);
   vec3 hand = vec3(aSide * uHand.x, uHand.y, 0.0);
+  if (L.kind == 2) return scribePose(p, n, L, phase, pivot, hand);
+  if (L.kind == 1 && aSide < 0.0 && _seg > 0.5) return false;
+  float r = aSide > 0.0 ? L.fl.x : L.fl.y;
   mat3 Ra = rotX(uRaise * r);
-  if (_seg < 0.5) { p = pivot + Ra * (p - pivot); n = Ra * n; return; }
+  if (_seg < 0.5) { p = pivot + Ra * (p - pivot); n = Ra * n; return true; }
+  float x0 = hand.x + uFlagX0, fw = uFlagW;
+  if (L.kind == 1) {
+    if (_part > 3.5) { p.x = x0 + (p.x - x0) * BIG.x; p.y = uFlagZ0 + (p.y - uFlagZ0) * BIG.y; fw *= BIG.x; }
+    else if (p.y > hand.y) p.y = hand.y + (p.y - hand.y) * uPoleBig;
+  }
   if (_part > 3.5) {
-    float x0 = hand.x + uFlagX0;
-    float w = (p.x - x0) / uFlagW;
-    p.x = x0 + (p.x - x0) * mix(uFurl, 1.0, r);
+    float w = (p.x - x0) / fw;
+    // 大旗放下時整面捲在旗桿上（寬度 0）：遠景代理不畫放下的旗，收起的大旗若留 12 cm 寬的色條，近景與遠景交界會跳色
+    p.x = x0 + (p.x - x0) * mix(L.kind == 1 ? 0.0 : uFurl, 1.0, r);
     p.z += r * 0.07 * w * sin(9.0 * w - uTime * 5.0 + phase);
   }
   mat3 Rp = rotX(uTilt * r);
   p = pivot + Ra * (hand - pivot) + Rp * (p - hand);
   n = Rp * n;
+  return true;
 }
-// 第 gl_InstanceID 名士兵：窗口內的格子 → 世界座標與法線；格子沒人時整個士兵縮到地底一點（退化三角形不會被畫出）
-vec3 soldierWorld(inout vec3 n, out ivec2 c) {
+// 各部位的顏色：戰袍依部件偏好、旗面依 cellLook；文士換成布袍、腰帶、竹簡與筆
+vec3 partAlbedo(int part, ivec2 c, Look L) {
+  if (L.kind == 2) {
+    if (part == 1) return robeColor(c);
+    if (part == 2) return robeColor(c) * 0.85;
+    if (part == 8) return C_CORD;
+    if (part == 4) return C_SLIPS;
+    if (part == 3) return vec3(0.03);
+  }
+  if (part == 1) return uTunics[tunicIdx(c, L.type)];
+  if (part == 4) return L.c0;
+  if (part == 5) return L.c1;
+  return uPalette[part];
+}
+// 第 gl_InstanceID 名士兵：窗口內的格子 → 世界座標與法線；格子沒人時整個士兵縮到地底一點（退化三角形不會被畫出），
+// 不持有的旗桿、旗面同樣整塊縮到地底
+vec3 soldierWorld(inout vec3 n, out ivec2 c, out Look L) {
   c = uWin.xy + ivec2(gl_InstanceID % uWin.z, gl_InstanceID / uWin.z);
+  L = cellLook(c);
   vec3 p = position;
-  poseLocal(p, n, cellFlags(c), hashc(c, 5) * 6.283);
+  bool vis = poseLocal(p, n, L, hashc(c, 5) * 6.283);
   float yaw = (hashc(c, 13) - 0.5) * 0.14;
   mat3 Ry = mat3(cos(yaw), 0, -sin(yaw), 0, 1, 0, sin(yaw), 0, cos(yaw));
   p = Ry * p + cellCenter(c);
   n = Ry * n;
-  if (uWin.w == 0 || !occupied(c)) p = vec3(0.0, -1.0e4, 0.0);
+  if (uWin.w == 0 || !occupied(c) || !vis) p = vec3(0.0, -1.0e4, 0.0);
   return p;
 }
 `;
@@ -130,10 +327,22 @@ const TRACE = /* glsl */ `
 uniform vec3 uSunW;                // 指向太陽
 uniform float uPixAng;             // 每像素張角（rad）：距離 t 處的像素足跡 = t·uPixAng
 uniform float uLod;                // 剖析用：< 0 依距離自動；0..1 強制幾何／體積的比例
-uniform vec3 uPal[8];              // 遠景代理用色（戰袍另見 uTunicsF）：腿、漆甲、腰帶、頸、臉、頭髮、白旗、黑旗
-uniform vec3 uTunicsF[4];
+uniform vec3 uPal[8];              // 遠景代理用色（戰袍見 uTunics、旗色見 cellLook）：腿、漆甲、腰帶、頸、臉、頭髮、白旗、黑旗
 uniform vec4 uFlagLo, uFlagHi;     // 旗面（前移 z, 下緣 y, 上緣 y, 寬）放下／舉起
-uniform sampler2D uDirtD, uDirtN, uDirtR;
+uniform vec4 uFlagLoB, uFlagHiB;   // 顯示陣列的大旗
+uniform sampler2D uDirtD, uDirtN, uDirtR;      // 地面基底：dirt（2 m 一張）
+uniform sampler2D uGrassD, uGrassN, uGrassR;   // 平原的草地：aerial_grass_rock
+uniform sampler2D uMudD, uMudN, uMudR;         // 總線主幹馬蹄翻起的土：brown_mud_dry（1.3 m）
+uniform sampler2D uNoise;                      // 四個通道各一張可無縫重複的 fBm（見 noiseTexture）
+// 大尺度雜訊：以貼圖取代逐像素的 fbm()（地面每像素原本要算 ~20 次 value noise）。uv 1 = 基本八度的 8 個晶格，
+// 故 N(xz · f / 8) 的晶格間距 = 1/f 公尺，與 fbm(xz · f) 相當；分支內呼叫，故固定取 mip 0
+vec4 N(vec2 uv) { return textureLod(uNoise, uv, 0.0); }
+// 2k 照片貼圖只留 1/16 張以下尺度的細節（除以 mip 7 的模糊版本、乘全圖平均色）：貼圖本身的大塊明暗每張重複一次，
+// 遠看成格紋；大尺度的變化交給 N()。像素足跡大於 1/16 張時比值趨近 1，只剩平均色（不閃爍）
+vec3 detailTex(sampler2D t, vec2 uv, vec2 gx, vec2 gy) {
+  float l = max(7.0, log2(max(length(gx), length(gy)) * 2048.0));
+  return textureLod(t, vec2(0.5), 11.0).rgb * textureGrad(t, uv, gx, gy).rgb / max(textureLod(t, uv, l).rgb, 0.01);
+}
 const float TOP = ${TOP.toFixed(2)};
 // 幾何 → 體積模式的比例（0 = 逐人求交、1 = 均勻介質）。兩個條件取大者：
 //   士兵在畫面上不到 ~3 px 寬（q = 像素足跡 / 格距 > 0.1~0.3）；
@@ -145,13 +354,25 @@ float lodMix(float t, float rdy) {
   return max(smoothstep(0.1, 0.3, q), smoothstep(2.0, 0.8, uSp * abs(rdy) / fp) * smoothstep(0.02, 0.05, q));
 }
 
-// 身體依高度分段上色（與網格的部位對應）：腿、戰袍、甲裙、腰帶、胸甲、頸
-vec3 torsoAlbedo(ivec2 c, float y) {
+// 身體依高度分段上色（與網格的部位對應）：腿、戰袍、甲裙、腰帶、胸甲、頸；文士是布袍與腰帶
+vec3 torsoAlbedo(ivec2 c, float y, Look L) {
   if (y < 0.5) return uPal[0];
-  if (y < 0.8) return uTunicsF[int(hashc(c, 21) * 4.0)];
+  bool belt = y > 0.99 && y <= 1.04;
+  if (L.kind == 2) return y >= 1.43 ? uPal[3] : belt ? C_CORD : robeColor(c) * (y < 0.8 ? 1.0 : 0.85);
+  if (y < 0.8) return uTunics[tunicIdx(c, L.type)];
   if (y < 0.99 || (y > 1.04 && y < 1.43)) return uPal[1];
-  if (y <= 1.04) return uPal[2];
+  if (belt) return uPal[2];
   return uPal[3];
+}
+// 第 s 面旗（0 左、1 右）的代理矩形：F =（前移 z, 下緣 y, 上緣 y, 寬），x0 = 左緣的世界 x；沒有這面旗時回傳 false。
+// 大旗的代理置中在格內（網格的大旗跨到東鄰格、與東鄰的大旗相接成一整面；代理不可跨格，DDA 一次只看一格）
+bool flagProxy(Look L, int s, vec3 C, out vec4 F, out float x0) {
+  F = vec4(0.0); x0 = 0.0;
+  if (L.kind == 2 || (L.kind == 1 && s == 1)) return false;
+  float r = s == 0 ? L.fl.x : L.fl.y;
+  if (L.kind == 1) { F = mix(uFlagLoB, uFlagHiB, r); x0 = C.x - 0.5 * F.w; }
+  else { F = mix(uFlagLo, uFlagHi, r); x0 = C.x + (s == 0 ? 0.0 : -0.55); }
+  return true;
 }
 
 struct Prim { float t; float a; vec3 c; vec3 n; float r; };
@@ -193,7 +414,7 @@ float sunShadowVol(float y0, float flags);
 void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, inout vec3 A, inout vec3 N,
                inout float R, inout float AO, inout float SH, inout float tDepth) {
   vec3 C = cellCenter(c);
-  vec2 fl = cellFlags(c);
+  Look L = cellLook(c);
   float m = lodMix(tLo, rd.y);
   Prim ps[4];
   int n = 0;
@@ -225,7 +446,7 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
     Prim p = mixPrim(g, v, m);
     if (p.a > 0.003) {
       float y = clamp(ro.y + rd.y * p.t, 0.0, 1.44);
-      p.c = torsoAlbedo(c, y); p.r = y > 0.8 ? 0.4 : 0.85;
+      p.c = torsoAlbedo(c, y, L); p.r = (y > 0.8 && L.kind != 2) ? 0.4 : 0.85;
       ps[n++] = p;
     }
   }
@@ -255,17 +476,16 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
     Prim p = mixPrim(g, v, m);
     if (p.a > 0.003) ps[n++] = p;
   }
-  // 兩面旗：垂直矩形（法線 ±Z），白旗在 x 0..w、黑旗在 x −0.55..−0.55+w；寬度與高度依舉起程度內插
+  // 兩面旗：垂直矩形（法線 ±Z），左旗在 x 0..w、右旗在 x −0.55..−0.55+w（大旗見 flagProxy）；寬度與高度依舉起程度內插
   for (int s = 0; s < 2; s++) {
-    float r = s == 0 ? fl.x : fl.y;
-    if (r < 0.02 || abs(rd.z) < 1e-5) continue;
-    vec4 F = mix(uFlagLo, uFlagHi, r);
+    float r = s == 0 ? L.fl.x : L.fl.y;
+    vec4 F; float x0;
+    if (!flagProxy(L, s, C, F, x0) || r < 0.02 || abs(rd.z) < 1e-5) continue;
     vec3 nn = vec3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
     Prim g = NONE;
     if (m < 0.999) {
       float tf = (C.z + F.x - ro.z) / rd.z;
       vec3 P = ro + rd * tf;
-      float x0 = C.x + (s == 0 ? 0.0 : -0.55);
       float fw = uPixAng * max(tf, 0.05);
       float a = smoothstep(-fw, fw, P.x - x0) * smoothstep(-fw, fw, x0 + F.w - P.x)
               * smoothstep(-fw, fw, P.y - F.y) * smoothstep(-fw, fw, F.z - P.y);
@@ -279,7 +499,7 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
       if (a > 0.003) v = Prim(sp.y, a, vec3(0.0), nn, 0.9);
     }
     Prim p = mixPrim(g, v, m);
-    if (p.a > 0.003) { p.c = uPal[6 + s]; ps[n++] = p; }
+    if (p.a > 0.003) { p.c = s == 0 ? L.c0 : L.c1; ps[n++] = p; }
   }
   for (int i = 1; i < 4; i++) {
     if (i >= n) break;
@@ -330,15 +550,14 @@ float sunShadow(vec3 p) {
       vec3 oc = p - C - vec3(0.0, 1.62, 0.0);
       float th = max(-dot(oc, rd), 0.0);
       if (length(oc + rd * th) < 0.115) return 0.0;
-      vec2 fl = cellFlags(c);
+      Look L = cellLook(c);
       for (int s = 0; s < 2; s++) {
-        float r = s == 0 ? fl.x : fl.y;
-        if (r < 0.3 || abs(rd.z) < 1e-5) continue;
-        vec4 F = mix(uFlagLo, uFlagHi, r);
+        float r = s == 0 ? L.fl.x : L.fl.y;
+        vec4 F; float x0;
+        if (!flagProxy(L, s, C, F, x0) || r < 0.3 || abs(rd.z) < 1e-5) continue;
         float tf = (C.z + F.x - p.z) / rd.z;
         if (tf <= 0.0) continue;
         vec3 P = p + rd * tf;
-        float x0 = C.x + (s == 0 ? 0.0 : -0.55);
         if (P.x > x0 && P.x < x0 + F.w && P.y > F.y && P.y < F.z) return 0.0;
       }
     }
@@ -348,14 +567,117 @@ float sunShadow(vec3 p) {
   return 1.0;
 }
 
-// 地面（與地面網格共用）：Poly Haven dirt，UV = Blender 世界 XY / 2 m，加大尺度明暗變化打散重複
+// 補給道路（原著：「從主板各個邊緣，有幾十條白線在大地上輻射向各個方向，消失在遙遠的天邊」）：從方陣中心出發的
+// 射線（方位角均分 44 份、各自偏移），出了方陣後沿途緩慢蜿蜒，半寬 3~5 m；城樓所在的正南方 ±11° 不設路。
+// 回傳路面覆蓋率（以像素足跡 fw 做盒狀濾波，遠處細路自然變淡）；rut = 車轍（輪距 1.4 m）
+float roadMask(vec2 xz, float fw, out float rut) {
+  rut = 0.0;
+  float d = max(abs(xz.x), abs(xz.y)) - uHalf;
+  if (d < -2.0) return 0.0;
+  const float K = 44.0, TAU = 6.2831853;
+  float r = length(xz), th = atan(xz.x, xz.y);   // th = 0：正南（+Z，城樓方向）
+  float u = th / TAU * K, m = 0.0;
+  for (int dk = -1; dk <= 1; dk++) {
+    float k = floor(u) + float(dk), kk = mod(k, K);
+    float h1 = hash13(vec3(kk, 3.7, 1.3)), h2 = hash13(vec3(kk, 8.1, 2.9));
+    float thk = (k + 0.5 + (h1 - 0.5) * 0.7) * TAU / K;
+    if (abs(mod(thk + 3.14159265, TAU) - 3.14159265) < 0.19) continue;
+    float off = r * sin(th - thk) + 40.0 * (N(vec2(r * 0.0015 / 8.0, kk * 0.173)).g - 0.5) * smoothstep(0.0, 400.0, d);
+    float hw = 3.0 + 2.0 * h2;
+    m = max(m, clamp((hw + 0.5 * fw - abs(off)) / fw, 0.0, 1.0) * min(1.0, 2.0 * hw / fw));
+    float ro = abs(abs(off) - 0.7);
+    rut = max(rut, clamp((0.15 + 0.5 * fw - ro) / fw, 0.0, 1.0) * min(1.0, 0.3 / fw));
+  }
+  return m * smoothstep(-2.0, 2.0, d);
+}
+
+// 地面（與地面網格共用）：Poly Haven dirt（UV = Blender 世界 XY / 2 m），加上
+//   大尺度（數十到數百公尺）的色調、明暗與粗糙度變化；
+//   方陣外：草地與裸土交錯的平原、方陣邊緣被踩實的暗土、輻射狀的補給道路；
+//   方陣內：通道是踩實的土，總線主幹是馬蹄翻起的土（較暗、較粗糙、散布蹄印）
 void groundSurf(vec2 xz, vec2 dx, vec2 dy, out vec3 alb, out vec3 nW, out float rough) {
   vec2 uv = vec2(xz.x, -xz.y) * 0.5;
   vec2 gx = vec2(dx.x, -dx.y) * 0.5, gy = vec2(dy.x, -dy.y) * 0.5;
-  alb = textureGrad(uDirtD, uv, gx, gy).rgb * mix(0.78, 1.12, fbm(vec3(xz * 0.025, 0.0), 3));
-  vec3 tn = textureGrad(uDirtN, uv, gx, gy).xyz * 2.0 - 1.0;
+  vec3 tn = vec3(0.0, 0.0, 1.0);
+  alb = textureLod(uDirtD, vec2(0.5), 11.0).rgb;
+  rough = textureLod(uDirtR, vec2(0.5), 11.0).g;
+  // 像素在兩個方向都超過 0.6 m（遠處）：貼圖細節已平均掉（detailTex 只剩平均色），省下 10 次取樣
+  if (min(length(dx), length(dy)) < 0.6) {
+    alb = detailTex(uDirtD, uv, gx, gy);
+    tn = textureGrad(uDirtN, uv, gx, gy).xyz * 2.0 - 1.0;
+    rough = textureGrad(uDirtR, uv, gx, gy).g;
+    // 同一張 dirt 以 3.1 倍尺度、旋轉 63° 再取一次，依雜訊混合：打散 2 m 一張的重複（低角度看平原時成格紋）
+    mat2 R = rot2(1.1);
+    vec2 u2 = R * uv / 3.1 + 0.43, h2x = R * gx / 3.1, h2y = R * gy / 3.1;
+    float w2 = smoothstep(0.35, 0.65, N(xz * (0.06 / 8.0) + 0.21).r);
+    alb = mix(alb, detailTex(uDirtD, u2, h2x, h2y), w2);
+    tn = mix(tn, textureGrad(uDirtN, u2, h2x, h2y).xyz * 2.0 - 1.0, w2);
+    rough = mix(rough, textureGrad(uDirtR, u2, h2x, h2y).g, w2);
+  }
+  // 像素足跡（m）：取長軸（低角度時沿視線方向拉長），細路與車轍橫過畫面時才不會斷成虛線
+  float fw = max(max(length(dx), length(dy)), 1e-3);
+  // 黃土與較濕的暗褐土交錯（~900 m）、明暗（~110 m，兩個不同尺度與方向的取樣平均，避免 890 m 的重複週期）、細部（~25 m）
+  float big = N(xz * (0.0011 / 8.0)).r, fine = N(xz * (0.04 / 8.0)).a;
+  float mid = 0.5 * (N(rot2(0.7) * xz * (0.009 / 8.0)).g + N(rot2(2.3) * xz * (0.0063 / 8.0) + 0.31).b);
+  mid = clamp(0.5 + (mid - 0.5) * 1.6, 0.0, 1.0);   // 兩個取樣平均後對比變小，拉回來
+  alb *= mix(vec3(1.1, 1.0, 0.84), vec3(0.84, 0.84, 0.86), big) * mix(0.78, 1.16, mid) * mix(0.9, 1.08, fine);
+  rough = clamp(rough * mix(0.8, 1.12, mid), 0.0, 1.0);
+  float d = max(abs(xz.x), abs(xz.y)) - uHalf;   // 到方陣邊緣的距離（外側為正）
+  if (d > 0.0) {
+    // 方陣邊緣 30~90 m 內被踩實：較暗、較平滑、沒有草
+    float e = 1.0 - smoothstep(30.0, 90.0, d + 40.0 * (mid - 0.5));
+    float rut;
+    float road = roadMask(xz, fw, rut);
+    // 草地：aerial_grass_rock（實景 15 m 一張，放大成 23 m、61 m 兩種尺度旋轉取樣，與裸土的紋理不同向）
+    float g = 0.85 * smoothstep(0.42, 0.66, N(rot2(1.3) * xz * (0.0035 / 8.0) + 0.57).r + 0.3 * (fine - 0.5)) * (1.0 - e) * (1.0 - road);
+    if (g > 0.01) {
+      // 兩種尺度與方向各取一次、依雜訊混合，消除 15 m 一張的重複格紋；降低飽和度（秋冬的關中平原）
+      float wm = smoothstep(0.3, 0.7, N(xz * (0.012 / 8.0) + 0.77).b);
+      mat2 R1 = rot2(0.6), R2 = rot2(2.1);
+      vec2 b = vec2(xz.x, -xz.y), u1 = R1 * b / 23.0, u2 = R2 * b / 61.0 + 0.37;
+      vec2 g1x = R1 * vec2(dx.x, -dx.y) / 23.0, g1y = R1 * vec2(dy.x, -dy.y) / 23.0;
+      vec2 g2x = R2 * vec2(dx.x, -dx.y) / 61.0, g2y = R2 * vec2(dy.x, -dy.y) / 61.0;
+      // 大尺度的草地分布交給雜訊 g，貼圖只取細節
+      vec3 ga = mix(detailTex(uGrassD, u1, g1x, g1y), detailTex(uGrassD, u2, g2x, g2y), wm);
+      ga = mix(vec3(dot(ga, vec3(0.3, 0.55, 0.15))), ga, 0.65) * mix(0.85, 1.1, mid);
+      vec3 gn = mix(textureGrad(uGrassN, u1, g1x, g1y).xyz, textureGrad(uGrassN, u2, g2x, g2y).xyz, wm) * 2.0 - 1.0;
+      float gr = mix(textureGrad(uGrassR, u1, g1x, g1y).g, textureGrad(uGrassR, u2, g2x, g2y).g, wm);
+      alb = mix(alb, ga, g); tn = mix(tn, gn, g); rough = mix(rough, gr, g);
+    }
+    alb *= mix(1.0, 0.72, e);
+    rough = mix(rough, rough * 0.85, e);
+    // 道路：淺色壓實土，較平滑；車轍較暗
+    alb = mix(alb, vec3(0.47, 0.41, 0.32) * mix(0.9, 1.08, fine) * (1.0 - 0.25 * rut), road);
+    tn = mix(tn, vec3(0.0, 0.0, 1.0), road * 0.7);
+    rough = mix(rough, 0.82, road);
+  } else {
+    ivec2 c = cellAt(vec3(xz.x, 0.0, xz.y));
+    if (inTrunk(c)) {
+      vec2 um = vec2(xz.x, -xz.y) / 1.3, gmx = vec2(dx.x, -dx.y) / 1.3, gmy = vec2(dy.x, -dy.y) / 1.3;
+      alb = textureGrad(uMudD, um, gmx, gmy).rgb * 0.82 * mix(0.85, 1.1, mid);
+      tn = textureGrad(uMudN, um, gmx, gmy).xyz * 2.0 - 1.0;
+      tn.xy *= 1.4;
+      rough = min(textureGrad(uMudR, um, gmx, gmy).g * 1.1, 1.0);
+      // 沿主幹方向翻起的土痕（南北主幹沿 z、東西主幹沿 x）
+      float along = N((inRect(c, uTrunkA) ? xz : xz.yx) * vec2(2.5, 0.12) / 8.0).g;
+      alb *= mix(0.82, 1.06, along);
+      // 蹄印：每 0.45 m 一格、六成的格子有一個馬蹄形（橢圓去掉後緣）的凹痕，方向隨機；
+      // 像素足跡大於 ~10 cm 時淡出（平均成整體較暗）
+      vec2 hp = xz / 0.45, hc = floor(hp);
+      vec2 hr = hash22(hc + 31.0);
+      vec2 dw = (hp - hc - (hash22(hc) * 0.6 + 0.2)) * 0.45, dv = rot2(hr.x * 6.2832) * dw;
+      float e0 = length(dv / vec2(0.06, 0.07)), e1 = length((dv - vec2(0.0, 0.035)) / vec2(0.035, 0.05));
+      float dent = (1.0 - smoothstep(0.8, 1.0, e0)) * smoothstep(0.8, 1.0, e1) * step(hr.y, 0.6)
+                 * (1.0 - smoothstep(0.05, 0.15, fw));
+      alb *= 1.0 - 0.4 * dent;
+      tn.xy += dent * 0.8 * vec2(-dw.x, dw.y) / max(length(dw), 1e-3);   // 坑壁的法線朝坑心（切線 y = 世界 −z）
+    } else if (!occupied(c)) {
+      alb *= 1.06;   // 通道：踩實的土，較平滑
+      rough *= 0.85;
+      tn = mix(tn, vec3(0.0, 0.0, 1.0), 0.35);
+    }
+  }
   nW = normalize(vec3(tn.x, tn.z, -tn.y));
-  rough = textureGrad(uDirtR, uv, gx, gy).g;
 }
 
 // 沿視線追蹤整個方陣；回傳 false 代表這個像素交給其他物件（地面網格、天空）
@@ -448,9 +770,49 @@ export function fixHaze(shader) {
 
 // ---------------------------------------------------------------- 建構
 // meta：public/scenes/human_computer/meta.json；zone：{ tex, rect: [i0, j0, w, h] }
-export function createArmy({ meta, soldierGlb, zone, dirt, sunDir }) {
+// 地面用的大尺度雜訊：256 × 256 RGBA，每個通道一張可無縫重複的 value-noise fBm（晶格週期 8、16、32、64，權重減半），
+// 平均 ~0.5。確定性（固定種子），每次載入相同
+function noiseTexture() {
+  const S = 256, data = new Uint8Array(S * S * 4);
+  let seed = 352143;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const sm = (t) => t * t * (3 - 2 * t);
+  for (let ch = 0; ch < 4; ch++) {
+    const acc = new Float32Array(S * S);
+    let amp = 1, tot = 0;
+    for (const P of [8, 16, 32, 64]) {
+      const lat = Float32Array.from({ length: P * P }, rnd), cell = S / P;
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+        const fx = x / cell, fy = y / cell, x0 = Math.floor(fx), y0 = Math.floor(fy);
+        const u = sm(fx - x0), v = sm(fy - y0), x1 = (x0 + 1) % P, y1 = (y0 + 1) % P;
+        const a = lat[y0 * P + x0] + (lat[y0 * P + x1] - lat[y0 * P + x0]) * u;
+        const b = lat[y1 * P + x0] + (lat[y1 * P + x1] - lat[y1 * P + x0]) * u;
+        acc[y * S + x] += amp * (a + (b - a) * v);
+      }
+      tot += amp; amp *= 0.5;
+    }
+    for (let k = 0; k < S * S; k++) data[k * 4 + ch] = Math.round(255 * acc[k] / tot);
+  }
+  const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = t.minFilter = THREE.LinearFilter;   // 只取 mip 0（見 GLSL 的 N()）
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
+}
+
+// dirt、grass、mud：地面貼圖 { diff, nor, rough }
+export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, sunDir }) {
+  if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
   const pal = (k) => new THREE.Color(...meta.palette[k].color);
   const arm = meta.arm;
+  // 部件分區：每列 18 bytes，不是 4 的倍數，上傳時需 unpackAlignment = 1
+  const modTex = new THREE.DataTexture(MODULE_MAP, GRID, GRID, THREE.RedFormat, THREE.UnsignedByteType);
+  modTex.unpackAlignment = 1;
+  modTex.magFilter = modTex.minFilter = THREE.NearestFilter;
+  modTex.needsUpdate = true;
+  const rect = ([i0, j0, i1, j1]) => new THREE.Vector4(i0, j0, i1 - i0, j1 - j0);
+  if (BUS.trunks.length !== 2) throw new Error('army.js 只接受兩條總線主幹（uTrunkA、uTrunkB）');
   const U = {
     uSp: { value: meta.spacing }, uHalf: { value: meta.half }, uN: { value: meta.n_side },
     uPeriod: { value: meta.module + meta.aisle }, uAisle: { value: meta.aisle },
@@ -464,24 +826,36 @@ export function createArmy({ meta, soldierGlb, zone, dirt, sunDir }) {
     uPalette: { value: Object.keys(meta.palette).map(pal) },
     uRough: { value: Object.values(meta.palette).map((p) => p.rough) },
     uTunics: { value: meta.tunics.map((c) => new THREE.Color(...c)) },
-    uTunicsF: { value: meta.tunics.map((c) => new THREE.Color(...c)) },
+    uTunicBias: { value: COMPONENTS.map((c) => (c ? TUNIC_BIAS[c.key] : -1)) },
     uPal: { value: [7, 2, 8, 0, 0, 6, 4, 5].map(pal) },
+    uWhite: { value: pal(4) }, uBlack: { value: pal(5) },
+    uFlagZ0: { value: arm.flag.z0 }, uFlagZ1: { value: arm.flag.z1 },
+    // 大旗的旗桿：手以上的部分加長到旗面頂端（旗桿頂端比旗面高 4 cm，與 build.py 相同）
+    uPoleBig: { value: (arm.flag.z0 + (arm.flag.z1 - arm.flag.z0) * BIG[1] + 0.04 - arm.hand[2]) / (arm.flag.z1 + 0.04 - arm.hand[2]) },
+    uModMap: { value: modTex }, uTrunkA: { value: rect(BUS.trunks[0].rect) }, uTrunkB: { value: rect(BUS.trunks[1].rect) },
+    uAlarm: { value: 1e9 },
     uSunW: { value: sunDir.clone() }, uPixAng: { value: 0.001 }, uLod: { value: -1 },
     uDirtD: { value: dirt.diff }, uDirtN: { value: dirt.nor }, uDirtR: { value: dirt.rough },
+    uGrassD: { value: grass.diff }, uGrassN: { value: grass.nor }, uGrassR: { value: grass.rough },
+    uMudD: { value: mud.diff }, uMudN: { value: mud.nor }, uMudR: { value: mud.rough },
+    uNoise: { value: noiseTexture() },
   };
   // 旗面代理：由與 vertex shader 相同的舉旗變換算出（放下：貼著身體；舉起：手前上方）。
-  // 前移量上限 0.5 m、寬 0.55 m，讓代理旗留在自己的格子內（DDA 一次只看一格）
-  const flagAt = (r) => {
+  // 前移量上限 0.5 m、寬 0.55 m（大旗 1.1 m、置中），讓代理旗留在自己的格子內（DDA 一次只看一格）
+  const flagAt = (r, [bw, bh] = [1, 1], furl = arm.furl) => {
     const ra = arm.raise * r, rp = arm.pole_tilt * r;
     const sy = arm.shoulder[1], hy = arm.hand[2];
     const hdy = hy - sy;
     const handY = sy + hdy * Math.cos(ra), handZ = hdy * Math.sin(ra);
-    const lo = arm.flag.z0 - hy, hi = arm.flag.z1 - hy;
+    const lo = arm.flag.z0 - hy, hi = arm.flag.z0 + (arm.flag.z1 - arm.flag.z0) * bh - hy;
     return new THREE.Vector4(Math.min(handZ + Math.sin(rp) * (lo + hi) / 2, 0.5),
-      handY + Math.cos(rp) * lo, handY + Math.cos(rp) * hi, 0.55 * (arm.furl + (1 - arm.furl) * r));
+      handY + Math.cos(rp) * lo, handY + Math.cos(rp) * hi, 0.55 * bw * (furl + (1 - furl) * r));
   };
   U.uFlagLo = { value: flagAt(0) };
   U.uFlagHi = { value: flagAt(1) };
+  U.uFlagLoB = { value: flagAt(0, BIG, 0) };   // 大旗放下時整面捲起（見 poseLocal）
+  U.uFlagHiB = { value: flagAt(1, BIG, 0) };
+  if (U.uFlagHiB.value.z > TOP - 0.05) throw new Error(`大旗頂端 ${U.uFlagHiB.value.z.toFixed(2)} m 超出遠景盒子 ${TOP} m`);
 
   // 近景網格：身體＋兩臂合併，aSide 標示部位
   const parts = [['SoldierBody_L0', 0], ['SoldierArmW_L0', 1], ['SoldierArmB_L0', -1]].map(([name, side]) => {
@@ -503,13 +877,14 @@ export function createArmy({ meta, soldierGlb, zone, dirt, sunDir }) {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + ARMY + POSE)
       .replace('#include <begin_vertex>', withNormal ? 'vec3 transformed = gSp;'
-        : 'vec3 gN = vec3(0.0, 1.0, 0.0); ivec2 gC; vec3 transformed = soldierWorld(gN, gC);');
+        : 'vec3 gN = vec3(0.0, 1.0, 0.0); ivec2 gC; Look gL; vec3 transformed = soldierWorld(gN, gC, gL);');
     if (withNormal) {
       shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
         ivec2 gC;
-        vec3 gSp = soldierWorld(objectNormal, gC);
+        Look gL;
+        vec3 gSp = soldierWorld(objectNormal, gC, gL);
         int gPart = int(_part + 0.5);
-        vAlbedo = gPart == 1 ? uTunics[int(hashc(gC, 21) * 4.0)] : uPalette[gPart];
+        vAlbedo = partAlbedo(gPart, gC, gL);
         vRough = uRough[gPart];`);
     }
   };
@@ -601,10 +976,55 @@ export function createArmy({ meta, soldierGlb, zone, dirt, sunDir }) {
     U.uWin.value.set(ci - WIN / 2, cj - WIN / 2, WIN, 1);
   }
 
-  return { near, far, ground, U, update };
+  // 顯示陣列的紅色警報：從場景時間 t 起閃動；null = 關（鏡頭腳本與測試用）
+  const alarm = (t) => { U.uAlarm.value = t ?? 1e9; };
+
+  // 測試用：在 GPU 上以與算圖相同的 GLSL 計算指定格子的 cellLook 與 occupied，回傳 [{ fl, c0, c1, kind, type, act, occ }]。
+  // at：暫時覆寫 { time, start, stop, alarm }（場景時間，秒）
+  const PROBE_MAX = 256;
+  const probeMat = new THREE.ShaderMaterial({
+    uniforms: { ...U, uCells: { value: new Int32Array(PROBE_MAX * 2) } },
+    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: ARMY + `
+      uniform ivec2 uCells[${PROBE_MAX}];
+      void main() {
+        ivec2 c = uCells[int(gl_FragCoord.x)];
+        Look L = cellLook(c);
+        int row = int(gl_FragCoord.y);
+        gl_FragColor = row == 0 ? vec4(L.fl, float(L.kind), occupied(c) ? 1.0 : 0.0)
+                     : row == 1 ? vec4(L.c0, float(L.type)) : vec4(L.c1, L.act);
+      }`,
+  });
+  const probeMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), probeMat);
+  probeMesh.frustumCulled = false;
+  const probeCam = new THREE.OrthographicCamera();
+  function probe(renderer, cells, at = {}) {
+    if (cells.length > PROBE_MAX) throw new Error(`probe 一次最多 ${PROBE_MAX} 格`);
+    const keys = { time: 'uTime', start: 'uStart', stop: 'uStop', alarm: 'uAlarm' };
+    const saved = Object.fromEntries(Object.values(keys).map((k) => [k, U[k].value]));
+    for (const [k, u] of Object.entries(keys)) if (at[k] !== undefined) U[u].value = at[k];
+    probeMat.uniforms.uCells.value.set(cells.flat());
+    const rt = new THREE.WebGLRenderTarget(cells.length, 3, { type: THREE.FloatType });
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(rt);
+    renderer.render(probeMesh, probeCam);
+    const px = new Float32Array(cells.length * 3 * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, cells.length, 3, px);
+    renderer.setRenderTarget(prev);
+    rt.dispose();
+    for (const [k, v] of Object.entries(saved)) U[k].value = v;
+    const at4 = (row, k) => [...px.slice((row * cells.length + k) * 4, (row * cells.length + k) * 4 + 4)];
+    return cells.map((_, k) => {
+      const [f0, f1, kind, occ] = at4(0, k), [r0, g0, b0, type] = at4(1, k), [r1, g1, b1, act] = at4(2, k);
+      return { fl: [f0, f1], c0: [r0, g0, b0], c1: [r1, g1, b1], kind, type, act, occ: occ > 0.5 };
+    });
+  }
+
+  return { near, far, ground, U, update, alarm, probe };
 }
 
 // ---------------------------------------------------------------- JS 端的格子查詢（碰撞、點選士兵）
+// occupied 與 GLSL 的 occupied() 必須一致（測試以 probe 比對）
 export function gridHelpers(meta, zone) {
   const { spacing: S, half: H, n_side: N, aisle } = meta;
   const period = meta.module + meta.aisle;
@@ -612,7 +1032,7 @@ export function gridHelpers(meta, zone) {
   const occupied = (i, j) => {
     if (i < 0 || j < 0 || i >= N || j >= N) return false;
     if (i >= zi0 && j >= zj0 && i < zi0 + zw && j < zj0 + zh) return zone.occ[(j - zj0) * zw + (i - zi0)] > 0;
-    return i % period >= aisle && j % period >= aisle;
+    return i % period >= aisle && j % period >= aisle && !isTrunk(i, j);
   };
   const center = (i, j) => new THREE.Vector3(-H + (i + 0.5) * S, 0, H - (j + 0.5) * S);
   const cellOf = (x, z) => [Math.floor((x + H) / S), Math.floor((H - z) / S)];
