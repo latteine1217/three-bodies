@@ -185,7 +185,11 @@
   gl_FragDepth 使 early-z 失效（城樓地板後的像素仍跑 DDA，要救回需 composer 開 stencil，改 engine/post.js）。
 - 人列計算機第三輪（寫實度）：三個 worker 都已合併（天空 de9e1f5、地面兩輪、人物兩輪）。正在錄
   `renders/web_hc_frames_v3/` → `renders/web_human_computer_v3.mp4`（v1、v2 保留）。待做：天空與地面的 review
-  rv-review-hc-r3-env（agy，需使用者登入 t10n 後送任務；送任務時加上人物的 diff 與下列確定性問題）。
+  rv-review-hc-r3-env（agy）已完成：changes-requested，10 項＋1 項既有 bug（`~/.local/state/agent-team/runs/review-hc-r3-env/result.md`）。
+  最重要的既有 bug：index.js 陰影相機 snap 先覆寫 center 再讀，陰影貼圖落在 2.8 km 外，城樓與近景從來沒有陰影。
+  修正派給 w-hc-fix-render（陰影、material.id 順序造成的跨載入不確定、遠景人群方位亮度、horizon 高度公式、PMREM 釋放）
+  與 w-hc-fix-figures（sweep／drape_arm 法線朝內、H 層 6 m 跳變與接縫、腰帶穿模、色帶 /10、背中線、唇）。
+  v3 影片（renders/web_human_computer_v3.mp4）是修正前的版本；修好後錄 v4。磁碟曾滿（v1、v2 的 PNG 經使用者同意已刪，mp4 保留）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
     舊引擎 LUT 每列 2.8°、地平線上下兩列差 10 倍且有取樣雜訊，就是地平線帶直紋橫帶的根因。環境光因此變亮（0.38→0.63）。
