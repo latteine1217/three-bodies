@@ -419,6 +419,20 @@ await page.keyboard.down('KeyW');
 for (let k = 0; k < 40; k++) { maxY = Math.max(maxY, await page.evaluate(() => window.trisolaris.debug.camera.position.y)); await sleep(100); }
 await page.keyboard.up('KeyW');
 check(maxY > 3.9, `朝北走上鼓樓台基：最高眼高 ${maxY.toFixed(2)} m（> 3.9 m）`);
+// 再審查 1、2：鼓手手臂（每幀擺動）不在碰撞網格內；鼓樓南面階梯走到台面的地面高度一路不下降（頂階與收分台基之間不可有縫）
+const clockGeo = await page.evaluate(() => {
+  const d = window.trisolaris.debug, P = d.player, root = d.clock.root;
+  const isArm = (o) => { for (let p = o; p; p = p.parent) if (/^ClockArm/.test(p.name)) return true; return false; };
+  const arms = []; root.traverse((o) => { if (o.isMesh && isArm(o)) arms.push(o); });
+  const cx = root.position.x, cz = root.position.z;
+  const prof = [];
+  for (let dz = 11.2; dz >= 7.0; dz -= 0.02) prof.push(P.groundAt(cx, 3.0, cz + dz) ?? -1);
+  let drop = 0;
+  for (let k = 1; k < prof.length; k++) drop = Math.max(drop, prof[k - 1] - prof[k]);
+  return { arms: arms.length, armSolid: [...P.ground, ...(P.obstacles ?? [])].filter(isArm).length, drop, top: Math.max(...prof) };
+});
+check(clockGeo.arms > 0 && clockGeo.armSolid === 0, `鼓手手臂 ${clockGeo.arms} 個網格都不參與碰撞（${clockGeo.armSolid} 個在碰撞清單內）`);
+check(clockGeo.drop < 0.05 && clockGeo.top > 2.3, `鼓樓南面階梯到台面的地面高度不下降（最大下降 ${clockGeo.drop.toFixed(2)} m，最高 ${clockGeo.top.toFixed(2)} m）`);
 // 5：勾選「部件標籤」後，C 仍能切回電影鏡頭
 await page.click('#hc-labels').catch(() => {});
 await page.keyboard.press('KeyC');

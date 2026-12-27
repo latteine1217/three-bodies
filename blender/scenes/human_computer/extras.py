@@ -498,11 +498,14 @@ def build_clock():
     box("ClockFloor", (BASE * 0.96 - 0.6, BASE * 0.96 - 0.6, 0.12), (0, 0, BASE_H + 0.06), mats["wood"], root)
     steps = 10  # 每階 0.24 m：自由視角的擋路射線在腳上 0.5 m，兩階合計須 < 0.5 m 才走得上去（見 STATUS.md）
     rise = BASE_H / steps
+    # 階梯內緣嵌進台基頂緣（收分後半寬 BASE·0.96/2，再扣 0.3 m 倒角與餘裕）：對齊底緣 BASE/2 的話，
+    # 頂階與收分台基之間留下 0.32 m 寬、近 2 m 深的縫，玩家在頂階停步會掉進去出不來
+    inner = BASE * 0.96 / 2 - 0.4
     for side in range(4):
         rot = Matrix.Rotation(side * math.pi / 2, 3, "Z")
         for i in range(steps):
             depth = 0.36
-            c = rot @ Vector((0, -BASE / 2 - depth * (steps - i) + depth / 2, rise * (i + 1) / 2))
+            c = rot @ Vector((0, -inner - depth * (steps - i) + depth / 2, rise * (i + 1) / 2))
             size = (3.2, depth, rise * (i + 1)) if side % 2 == 0 else (depth, 3.2, rise * (i + 1))
             box(f"ClockStep{side}{i}", size, tuple(c), mats["stone"], root)
     floor = BASE_H + 0.12

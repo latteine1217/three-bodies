@@ -214,9 +214,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     }
     return false;
   };
-  // 鼓樓與城樓一樣可站上、會擋路（台基階梯每階 0.24 m，走得上去）
-  for (const o of clock.meshes) o.geometry.computeBoundsTree();
-  const solid = [...platformMeshes, ...clock.meshes];
+  // 鼓樓與城樓一樣可站上、會擋路（台基階梯每階 0.24 m，走得上去）。鼓手手臂每幀擺動，不參與碰撞：
+  // 擊鼓時手臂落到台面上方 1.2 m 內，地面射線會打到它而把玩家抬到手臂上
+  const clockSolid = clock.meshes.filter((o) => !/^ClockArm/.test(o.name));
+  for (const o of clockSolid) o.geometry.computeBoundsTree();
+  const solid = [...platformMeshes, ...clockSolid];
   const player = new Player(camera, canvas, [army.ground, ...solid], solid, blocked);
   const idOfCell = new Map(layout.cells.map((c, id) => [cellIJ(c.x, c.y).join(','), id]));
   // 準星（畫面中央）的視線沿途每 5 cm 取樣，找第一個被身體圓柱（半徑 0.3、高 1.8 m）擋住的電路區士兵
