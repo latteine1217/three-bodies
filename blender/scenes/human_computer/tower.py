@@ -528,8 +528,12 @@ def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085):
     faces = []
 
     def roof_uv(co, n):
-        # 瓦壟沿坡：前後坡 u = x（沿簷口）、兩山坡 u = y；依面法線主軸投影的話兩山坡的瓦壟會與簷口平行
-        return (co.y, co.x) if abs(n.x) > abs(n.y) else (co.x, co.y)
+        # 瓦壟沿坡：前後坡 u 沿簷口（x）、兩山坡 u 沿 y；依面法線主軸投影的話兩山坡的瓦壟會與簷口平行。
+        # 瓦片有上下搭接的方向（貼圖上端 = +v 為上瓦窄頭），四坡都要沿坡向上 +v、從坡外看 +u 向右（不鏡射）：
+        # 北坡、東坡向上是 −y、−x，原本取 v = y、x 使搭接上下顛倒（review r4 Finding 4）
+        if abs(n.x) > abs(n.y):
+            return (co.y, -co.x) if n.x > 0 else (-co.y, co.x)
+        return (-co.x, -co.y) if n.y > 0 else (co.x, co.y)
 
     for k in range(K):
         a, b = 4 * k, 4 * (k + 1)

@@ -224,6 +224,13 @@
     - 旗色依原著已合併（b894032）：內存多色旗、顯示陣列綠色進度條／紅色警報／各色標誌；快取、插件、浮點、騎兵黑白。
     - 效能疑點：同時段交替量，合併人物材質與旗色前後，幀 600 約 29 → 35 ms、1850 約 27 → 32 ms（機器整體偏慢，3300 兩者都約
       39 ms）。待審查 rv-review-hc-r4（agy，2026-12-28 審查中）找出成本來源，之後派 worker 優化。
+    - r4 審查五項的修正（w-hc-r4-fix，分支 agent/hc-r4-fix，待合併；platform.glb、clock.glb 已重建，需複製回主 repo）：
+      人物貼圖各向異性上限 4、三平面權重 |n|⁸、依像素足跡淡出兩個尺度（遠處不取樣）、騎兵遠景改用不貼圖的材質
+      （同時段交錯量測幀 1100 −2.6 ms、1850 −2.3 ms）；FigLacquer 金屬度加上限（文官的笏不再是青銅）；風化的髒污與雨痕改以
+      世界座標 (x, z) 取樣（圓柱上原本放大 R/r 倍而混疊）；屋瓦 UV 四坡沿坡向上 +v、鼓樓屋頂 v = z − |x| 不再對摺；
+      figPlatformPatch 錨點缺少時丟錯。回歸測試：test_hc_figures 第 6、7 節、test_hc_render 的 figflags（各向異性 = min(4, 上限)）
+      與新段 wxgrime。另發現未修：鼓樓朱漆柱（ClockColumn）的頂點法線上下傾斜約 45°（|n.y| 0.6~0.8，側面與端面共用頂點的平滑著色），
+      光照與風化的「垂直度」都受影響。
     - test_hc_interact「沿格線走道前進 3 s」偶發失敗（依幀率），重跑即過；應改成依模擬時間判定。
     - v6 已錄好：`renders/web_human_computer_v6.mp4`（115 s，唯一保留的影片；v5 mp4 與 v6 PNG 已刪）。
     - 已刪六個未使用的舊貼圖（concrete_layers、oak_wood_planks、grey_roof_tiles_02、dark_wood、clay_roof_tiles_02、

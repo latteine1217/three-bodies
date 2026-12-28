@@ -4,6 +4,7 @@
 //   3. 雨痕：牆面在上方台緣下幾公尺內的垂直暗紋
 //   4. 朝上面的積塵（台面、瓦面、欄杆頂）：混入黃土色
 //   5. 夯層（只有夯土）：每 0.11 m 一層、每 2.6 m 一版，各自略深略淺；一層不到兩個像素時淡出，遠處不出摩爾紋
+// 2、3 以世界座標的水平分量 (x, z) 取樣，不依賴法線：圓柱上也不會混疊
 // 不需要的材質（人物、旗、青銅）不在 WEATHER 表內，維持原樣。本檔不匯入 three，給 scripts/test_hc_figures.mjs 直接讀表。
 
 // 各材質的強度：macro 色差、grime 牆腳髒污（> 1 時髒污帶加高，夯土牆腳在 1.2 m 高的包磚台基之上）、
@@ -54,12 +55,13 @@ const APPLY = /* glsl */ `
   float m1 = fbm(P * 0.33, 3), m2 = vnoise(P * 0.06 + 11.3);
   c *= 1.0 + uWx.x * ((m1 - 0.5) * 1.1 + (m2 - 0.5) * 0.7);
   c = mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), uWx.x * 0.6 * smoothstep(0.45, 0.85, m2));
-  // 牆面的水平座標（沿牆）：雨痕與夯層用
-  vec2 tw = normalize(vec2(-Nw.z, Nw.x) + 1e-5);
-  float s = dot(P.xz, tw);
   vec2 span = hcWxSpan(P.y);
 #ifdef HC_WX_LIFTS
   {
+    // 沿牆的水平座標 s（夯層的版縫）：只用於平的夯土牆。s 隨法線轉動，在圓柱上 ds/d弧長 ≈ 到原點距離 / 半徑
+    // （3.3 km 外 0.34 m 的柱子約 9,700 倍），故髒污與雨痕改以世界座標的水平分量取樣（review r4 Finding 3）
+    vec2 tw = normalize(vec2(-Nw.z, Nw.x) + 1e-5);
+    float s = dot(P.xz, tw);
     float ly = P.y / 0.11;
     float fw = fwidth(ly);
     float a = (1.0 - smoothstep(0.3, 0.7, fw)) * vert;
@@ -72,15 +74,15 @@ const APPLY = /* glsl */ `
   float grime = 0.0;
   if (uWx.y > 0.0 && vert > 0.3) {
     float hb = P.y - span.x;
-    float edge = (0.4 + 0.9 * fbm(vec3(s * 0.9, 0.0, 3.1), 2)) * max(uWx.y, 1.0);
+    float edge = (0.4 + 0.9 * fbm(vec3(P.x * 0.9, 3.1, P.z * 0.9), 2)) * max(uWx.y, 1.0);
     grime = (1.0 - smoothstep(0.0, edge, hb)) * vert * min(uWx.y, 1.0);
-    grime *= 0.75 + 0.5 * vnoise(vec3(s * 6.0, P.y * 9.0, 1.7));
+    grime *= 0.75 + 0.5 * vnoise(vec3(P.x * 6.0, P.y * 9.0, P.z * 6.0) + 1.7);
     c = mix(c, c * vec3(0.58, 0.52, 0.46), clamp(grime, 0.0, 1.0));
   }
   // 3. 雨痕：上方台緣下 ~3.5 m 內最明顯；窄的垂直暗紋 + 台緣正下方一條滴水帶
   if (uWx.z > 0.0 && vert > 0.5 && span.y < 1e3) {
     float below = span.y - P.y;
-    float sn = vnoise(vec3(s * 2.2, P.y * 0.12, 3.7)) * 0.7 + vnoise(vec3(s * 7.0, P.y * 0.3, 9.1)) * 0.3;
+    float sn = vnoise(vec3(P.x * 2.2, P.y * 0.12, P.z * 2.2) + 3.7) * 0.7 + vnoise(vec3(P.x * 7.0, P.y * 0.3, P.z * 7.0) + 9.1) * 0.3;
     float streak = smoothstep(0.5, 0.82, sn) * exp(-below / 3.5) + 0.35 * exp(-below / 0.5);
     c *= 1.0 - uWx.z * 0.32 * clamp(streak, 0.0, 1.0) * vert;
   }
