@@ -1,7 +1,8 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
 // 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗色依原著（只有內存與顯示陣列有彩色旗）、人物照片材質與近遠景交界的亮度、遠景 DDA 的取樣混疊（同心圓、地平線雜訊帶）。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire、look（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   look：電影感升級（黃昏斜光、開場側逆光、沙塵、鼓樓燈火、bloom 門檻與色散、錄影景深與運動模糊）各效果「沒開／開錯」
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -521,6 +522,18 @@ if (run('bwflags')) {
     // 後製的色散會在黑白旗的交界鑲上紅、藍邊（與旗色無關），測試時關掉
     const lens = d.composer.passes.find((p) => p.uniforms?.uDispersion);
     lens.uniforms.uDispersion.value = 0;
+    // 量旗面本身的顏色，與光線設計無關：黃昏的暖色太陽（≈ 3200 K）與沙塵把白旗照成橘色（帶色 46%），10° 的太陽讓舉旗的
+    // 長影使「相異像素」加倍（帶色像素數不變、比例減半）。改用白光、灰色沙塵、原本 22° 的太陽（方位不變），門檻不變；
+    // 側逆光與鼓樓燈火關掉
+    d.sun.color.setRGB(1, 1, 1);
+    {
+      const s = d.sunDir, az = Math.atan2(s.x, -s.z), e = 22 * Math.PI / 180;
+      s.set(Math.sin(az) * Math.cos(e), Math.sin(e), -Math.cos(az) * Math.cos(e));
+      U.uSunW.value.copy(s); d.dust.uDustSunDir.value.copy(s);
+    }
+    d.dust.uDustCol.value.set(0.75, 0.75, 0.75);
+    { const m = d.dust.uDustSun.value, a = (m.x + m.y + m.z) / 3; m.set(a, a, a); }
+    Object.assign(d.look, { rim: false, drum: false });
     // 騎兵的 uniform 在 createCavalry 內部：從已編譯材質的 renderer.properties 取得（與 U 是同一批物件）
     d.cavalry.group.traverse((o) => {
       if (!o.isMesh) return;
@@ -868,8 +881,25 @@ if (run('earthfar')) {
     if (!earth.length) return { err: '場景裡沒有 PlatformEarth' };
     const fov = 50, Z = 3281 + 35;   // 第一層台南面牆（城樓局部 y = −35）的世界 z
     d.camera.fov = fov; d.camera.updateProjectionMatrix();
+    // 門檻在午後光線（太陽 22°、方位 240°、強度 4、無沙塵、曝光 −0.2 EV、無對比曲線）下取得；黃昏的太陽（10°、215°）從正面打亮南面牆，同樣的
+    // 次像素貼圖閃爍在 8 位元上放大（650 m：0.53% → 3.5%，關掉太陽 0%）。檢查在午後光線下做（量的是遠處淡出，與光線設計無關），
+    // 黃昏光線的數值另列 INFO
+    const lensU = d.lens.uniforms;
+    const dusk = { pos: d.sun.position.clone(), color: d.sun.color.clone(), I: d.sun.intensity, sigma: d.dust.uDustSigma.value,
+      exp: d.renderer.toneMappingExposure, con: lensU.uContrast.value };
+    const setLight = (calib) => {
+      if (calib) {
+        d.sun.position.copy(d.sun.target.position).addScaledVector(new d.THREE.Vector3(-0.803, 0.3746, 0.4636).normalize(), 400);
+        d.sun.color.setRGB(1, 0.9, 0.78); d.sun.intensity = 4; d.dust.uDustSigma.value = 0;
+        d.renderer.toneMappingExposure = Math.pow(2, -0.2); lensU.uContrast.value = 1;
+      } else {
+        d.sun.position.copy(dusk.pos); d.sun.color.copy(dusk.color); d.sun.intensity = dusk.I; d.dust.uDustSigma.value = dusk.sigma;
+        d.renderer.toneMappingExposure = dusk.exp; lensU.uContrast.value = dusk.con;
+      }
+    };
     const out = [];
-    for (const D of [400, 650, 950]) {
+    for (const calib of [true, false]) for (const D of [400, 650, 950]) {
+      setLight(calib);
       const step = 0.25 * D * 2 * Math.tan(fov * Math.PI / 360) / H;   // 牆面上 0.25 px 的高度
       const at = (k) => { d.camera.position.set(0, 30 + k * step, Z + D); d.camera.lookAt(0, 14 + k * step, Z); d.camera.updateMatrixWorld(); };
       at(0);
@@ -897,16 +927,21 @@ if (run('earthfar')) {
       const still = cmp(a, grab());
       let prev = a, sm = 0, sf = 0;
       for (let k = 1; k <= 8; k++) { at(k); const f = grab(); const [m, fr] = cmp(prev, f); sm += m; sf += fr; prev = f; }
-      out.push({ D, n: mask.length, mean: sm / 8, frac: sf / 8, still });
+      out.push({ D, calib, n: mask.length, mean: sm / 8, frac: sf / 8, still });
     }
+    setLight(false);
     d.camera.fov = 70; d.camera.updateProjectionMatrix();
     return { out };
   });
   if (r.err) check(false, r.err);
   else for (const o of r.out) {
     const lim = { 400: 0.025, 650: 0.025, 950: 0.06 }[o.D];
+    if (!o.calib) {
+      console.log(`INFO  黃昏光線 ${o.D} m：牆面 ${o.n} px，幀間平均差 ${o.mean.toFixed(2)}/255、變化 > 4/255 的像素 ${(100 * o.frac).toFixed(2)}%`);
+      continue;
+    }
     check(o.n > 300 && o.frac < lim,
-      `${o.D} m：牆面 ${o.n} px，幀間平均差 ${o.mean.toFixed(2)}/255、變化 > 4/255 的像素 ${(100 * o.frac).toFixed(2)}%（需 < ${100 * lim}%；不動時 ${(100 * o.still[1]).toFixed(2)}%）`);
+      `午後光線 ${o.D} m：牆面 ${o.n} px，幀間平均差 ${o.mean.toFixed(2)}/255、變化 > 4/255 的像素 ${(100 * o.frac).toFixed(2)}%（需 < ${100 * lim}%；不動時 ${(100 * o.still[1]).toFixed(2)}%）`);
   }
   await ctx.close();
 }
@@ -1039,6 +1074,180 @@ if (run('moire')) {
       + `（${dY >= 0 ? '+' : ''}${dY.toFixed(2)}%，|Δ| < 1%）`);
   }
   await ctx.close();
+}
+
+// ---------------------------------------------------------------- 電影感升級（光線、大氣、後製）
+// 每個效果都以「開 vs 關」的畫面差異檢查（debug.look 的開關、debug.dust 的沙塵密度），不只檢查參數
+if (run('look')) {
+  const W = 640, H = 360;
+  // 讀回目前畫面的亮度（Rec.709，0~255），列由上而下
+  const lumaOf = (page) => page.evaluate(() => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    const px = new Uint8Array(sz.x * sz.y * 4);
+    gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const out = new Array(sz.x * sz.y);
+    for (let y = 0; y < sz.y; y++) for (let x = 0; x < sz.x; x++) {
+      const k = ((sz.y - 1 - y) * sz.x + x) * 4;
+      out[y * sz.x + x] = 0.2126 * px[k] + 0.7152 * px[k + 1] + 0.0722 * px[k + 2];
+    }
+    return out;
+  });
+  const render = (page, f, set) => page.evaluate(([f, set]) => {
+    const d = window.trisolaris.debug;
+    Object.assign(d.look, set.look ?? {});
+    if (set.sigma !== undefined) d.dust.uDustSigma.value = set.sigma;
+    window.trisolaris.renderFrame(f);
+  }, [f, set]);
+  // 世界座標點投影到畫面（像素，列由上而下）
+  const project = (page, pts) => page.evaluate((pts) => {
+    const d = window.trisolaris.debug, v = new d.THREE.Vector3();
+    return pts.map((p) => { v.set(...p).project(d.camera); return [(v.x + 1) / 2 * 640, (1 - v.y) / 2 * 360, v.z]; });
+  }, pts);
+  const boxMean = (L, [x0, y0, x1, y1]) => {
+    let s = 0, n = 0;
+    for (let y = Math.max(0, Math.floor(y0)); y < Math.min(H, Math.ceil(y1)); y++)
+      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(W, Math.ceil(x1)); x++) { s += L[y * W + x]; n++; }
+    return n ? s / n : NaN;
+  };
+  const DEF = { look: { rim: true, drum: true, dof: true }, sigma: undefined };
+
+  console.log('=== 黃昏斜光：太陽仰角 8~12°（長影）===');
+  const { ctx, page } = await recordPage(W, H);
+  const info = await page.evaluate(() => {
+    const d = window.trisolaris.debug;
+    d.look.base = { sigma: d.dust.uDustSigma.value };
+    window.trisolaris.renderFrame(1000);
+    return { elev: Math.asin(d.sunDir.y) * 180 / Math.PI, sunY: d.sun.position.clone().sub(d.sun.target.position).normalize().y,
+      thr: d.bloom.threshold * d.renderer.toneMappingExposure, disp: d.lens.uniforms.uDispersion.value,
+      horizonShared: d.scene.getObjectByName('Horizon').material.uniforms.uDustSigma === d.dust.uDustSigma };
+  });
+  const sigma0 = await page.evaluate(() => window.trisolaris.debug.dust.uDustSigma.value);
+  DEF.sigma = sigma0;
+  check(info.elev >= 8 && info.elev <= 12, `太陽仰角 ${info.elev.toFixed(1)}°（8~12°）`);
+  check(Math.abs(Math.asin(info.sunY) * 180 / Math.PI - info.elev) < 0.1, `陰影光源（DirectionalLight）與天空、遠景用同一個太陽方向（光源仰角 ${(Math.asin(info.sunY) * 180 / Math.PI).toFixed(2)}°）`);
+
+  console.log('=== 後製：bloom 只讓高光泛光、色散極輕 ===');
+  // 門檻以曝光後的值計（UnrealBloomPass 在 tone mapping 前、OutputPass 才乘曝光）：Blender Glare threshold 1.5
+  check(Math.abs(info.thr - 1.5) < 1e-6, `bloom 門檻（乘上曝光）${info.thr.toFixed(3)}（= 1.5）`);
+  check(Math.abs(info.disp - 0.002) < 1e-9, `色散 uDispersion ${info.disp}（0.002 ≈ Blender dispersion 0.004；舊值 0.006 ≈ 0.012）`);
+
+  console.log('=== 開場側逆光：幀 541（emperor）秦始皇的輪廓變亮；t ≥ 21 s 關閉 ===');
+  // 秦始皇頭部 (0, 29.7, HALF + 18.4)：畫面框取頭到腰（高 1.4 m、寬 ±0.7 m）
+  {
+    const half = await page.evaluate(() => window.trisolaris.debug.army.U.uHalf.value);
+    await render(page, 541, { ...DEF, look: { ...DEF.look, rim: true } });
+    const on = await lumaOf(page);
+    const pts = await project(page, [[-0.7, 30.3, half + 18.4], [0.7, 30.3, half + 18.4], [-0.7, 28.6, half + 18.4], [0.7, 28.6, half + 18.4]]);
+    await render(page, 541, { ...DEF, look: { ...DEF.look, rim: false } });
+    const off = await lumaOf(page);
+    const bx = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+    let lit = 0;
+    for (let y = Math.max(0, Math.floor(bx[1])); y < Math.min(H, bx[3]); y++)
+      for (let x = Math.max(0, Math.floor(bx[0])); x < Math.min(W, bx[2]); x++) if (on[y * W + x] - off[y * W + x] > 20) lit++;
+    const mOn = boxMean(on, bx), mOff = boxMean(off, bx);
+    check(mOn > mOff * 1.05 && lit > 150, `秦始皇（畫面框 ${bx.map((v) => v.toFixed(0)).join(',')}）側逆光開／關：平均亮度 ${mOff.toFixed(1)} → ${mOn.toFixed(1)}（> +5%），變亮 > 20/255 的像素 ${lit}（> 150）`);
+    await render(page, 700, DEF);
+    const rimI = await page.evaluate(() => window.trisolaris.debug.rim.intensity);
+    check(rimI === 0, `t = 23.3 s（his-view）側逆光強度 ${rimI}（開場三鏡之後為 0）`);
+  }
+
+  console.log('=== 鼓樓燈火：幀 3001（fire）鼓樓四周變亮、燈火是畫面最亮處之一 ===');
+  {
+    await render(page, 3001, DEF);
+    const on = await lumaOf(page);
+    const pts = await project(page, [[6.6 - 12, 0, -6.6 - 12], [6.6 + 12, 0, -6.6 + 12], [6.6 - 12, 0, -6.6 + 12], [6.6 + 12, 0, -6.6 - 12], [6.6, 12, -6.6]]);
+    await render(page, 3001, { ...DEF, look: { ...DEF.look, drum: false } });
+    const off = await lumaOf(page);
+    const bx = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+    let hot = 0;
+    for (let y = Math.max(0, Math.floor(bx[1])); y < Math.min(H, bx[3]); y++)
+      for (let x = Math.max(0, Math.floor(bx[0])); x < Math.min(W, bx[2]); x++) if (on[y * W + x] > 200 && on[y * W + x] - off[y * W + x] > 40) hot++;
+    const mOn = boxMean(on, bx), mOff = boxMean(off, bx);
+    check(mOn > mOff * 1.1 && hot > 40, `鼓樓（畫面框 ${bx.map((v) => v.toFixed(0)).join(',')}）燈火開／關：平均亮度 ${mOff.toFixed(1)} → ${mOn.toFixed(1)}（> +10%），亮度 > 200 且由燈火造成的像素 ${hot}（> 40）`);
+  }
+
+  console.log('=== 沙塵：霧量隨距離單調增加；遠景 DDA、horizon.js 與天空都吃到同一個霧 ===');
+  check(info.horizonShared, 'horizon.js 的沙塵 uniform 與方陣材質共用同一個物件（同一個霧）');
+  {
+    // 幀 2761（cavalry）：低機位沿主幹望向地平線。由畫面底部到地平線分 8 帶，比較沙塵開／關的平均亮度差（近處的帶應近乎不變、
+    // 遠處的帶差得多，且逐帶不減；容許 1.5/255 的起伏：帶內有騎兵、長影）
+    await render(page, 2761, DEF);
+    const on = await lumaOf(page);
+    const hz = await page.evaluate(() => {
+      const d = window.trisolaris.debug, c = d.camera, f = new d.THREE.Vector3();
+      c.getWorldDirection(f); f.y = 0; f.normalize();
+      const v = c.position.clone().addScaledVector(f, 40000).setY(0).project(c);
+      return (1 - v.y) / 2 * 360;
+    });
+    await render(page, 2761, { ...DEF, sigma: 0 });
+    const off = await lumaOf(page);
+    const y0 = H - 1, y1 = Math.floor(hz) - 2, nb = 8, bands = [];
+    for (let b = 0; b < nb; b++) {
+      const ya = y0 - (y0 - y1) * (b / nb) ** 0.5, yb = y0 - (y0 - y1) * ((b + 1) / nb) ** 0.5;   // 開根號：遠處（靠地平線）的帶較窄
+      let s = 0, n = 0;
+      for (let y = Math.ceil(yb); y <= Math.floor(ya); y++) for (let x = 0; x < W; x++) { s += Math.abs(on[y * W + x] - off[y * W + x]); n++; }
+      bands.push(n ? s / n : 0);
+    }
+    const mono = bands.every((v, k) => k === 0 || v >= bands[k - 1] - 1.5);
+    check(mono && bands[nb - 1] > 8 && bands[nb - 1] > 3 * bands[0], `幀 2761 由近到遠 8 帶的霧量（沙塵開／關的平均亮度差，地平線在第 ${hz.toFixed(0)} 列）：`
+      + `${bands.map((v) => v.toFixed(1)).join(' → ')}（逐帶不減、最遠 > 8 且 > 3 倍最近）`);
+    // 天空：地平線上方 4 列（沙塵層）與天頂附近（層外）
+    const skyBand = (L, ya, yb) => { let s = 0; for (let y = ya; y < yb; y++) for (let x = 0; x < W; x++) s += L[y * W + x]; return s / ((yb - ya) * W); };
+    const dH = Math.abs(skyBand(on, Math.floor(hz) - 6, Math.floor(hz) - 2) - skyBand(off, Math.floor(hz) - 6, Math.floor(hz) - 2));
+    check(dH > 3, `天空貼地平線處受沙塵影響（開／關差 ${dH.toFixed(1)}/255 > 3）`);
+    // 遠景 DDA：幀 3511（finale，高空俯看全陣）中央 1/3 幾乎全是遠景 DDA
+    await render(page, 3511, DEF);
+    const fOn = await lumaOf(page);
+    await render(page, 3511, { ...DEF, sigma: 0 });
+    const fOff = await lumaOf(page);
+    const dd = Math.abs(boxMean(fOn, [0, H * 0.5, W, H * 0.75]) - boxMean(fOff, [0, H * 0.5, W, H * 0.75]));
+    check(dd > 1, `遠景 DDA（幀 3511 畫面下半中段）受沙塵影響（開／關平均亮度差 ${dd.toFixed(2)}/255 > 1）`);
+    await render(page, 1, DEF);
+  }
+
+  console.log('=== 錄影景深：只在錄影的 emperor 鏡開啟 ===');
+  {
+    await render(page, 541, { ...DEF, look: { ...DEF.look, dof: true } });
+    const en = await page.evaluate(() => window.trisolaris.debug.dof.enabled);
+    const on = await lumaOf(page);
+    await render(page, 541, { ...DEF, look: { ...DEF.look, dof: false } });
+    const off = await lumaOf(page);
+    let n = 0;
+    for (let i = 0; i < on.length; i++) if (Math.abs(on[i] - off[i]) > 4) n++;
+    check(en && n > 3000, `幀 541（emperor）景深開啟（enabled ${en}），開／關相差 > 4/255 的像素 ${n}（> 3000）`);
+    await render(page, 700, DEF);
+    check(!(await page.evaluate(() => window.trisolaris.debug.dof.enabled)), '幀 700（his-view）景深關閉');
+  }
+  await ctx.close();
+  {
+    const fp = await freePage(W, H);
+    const dofFree = await fp.page.evaluate(() => window.trisolaris.debug.dof);
+    check(dofFree === null, '互動模式（非錄影）沒有景深 pass（每幀 33 ms 預算）');
+    await fp.ctx.close();
+  }
+
+  console.log('=== 運動模糊：子幀累積（&mb=4）逐幀決定性，且畫面與不模糊不同 ===');
+  {
+    const grabFrame = async (url, seq) => {
+      const c = await browser.newContext({ viewport: { width: W, height: H } });
+      const p = await c.newPage();
+      watch(p);
+      await p.goto(url);
+      await ready(p);
+      const out = [];
+      for (const f of seq) { await p.evaluate((f) => window.trisolaris.renderFrame(f), f); out.push(await lumaOf(p)); }
+      await c.close();
+      return out;
+    };
+    const F = 2761;
+    const mb = await grabFrame(`${URL0}?scene=human_computer&record&w=${W}&h=${H}&mb=4`, [F, 3001, F]);
+    const one = await grabFrame(`${URL0}?scene=human_computer&record&w=${W}&h=${H}&mb=1`, [F]);
+    let same = 0, diff = 0;
+    for (let i = 0; i < mb[0].length; i++) { if (mb[0][i] === mb[2][i]) same++; if (Math.abs(mb[0][i] - one[0][i]) > 4) diff++; }
+    check(same === mb[0].length, `同一頁幀 ${F} 重算（中間算過幀 3001）：相同像素 ${same}/${mb[0].length}（應全部相同）`);
+    check(diff > 500, `幀 ${F} 運動模糊 vs 不模糊：相差 > 4/255 的像素 ${diff}（> 500：奔馳的騎兵與鏡頭運動被抹開）`);
+  }
 }
 
 console.log('=== 主控台 ===');

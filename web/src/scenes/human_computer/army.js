@@ -12,6 +12,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hook } from '../../engine/shaderlib.js';
 import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, isTrunk } from './components.js';
 import { FIGTEX } from './figtex.js';
+import { DUST_GLSL, dustUniforms } from './sky_hc.js';
 
 export const WIN = 48;      // 近景網格窗口邊長（格）：57.6 m；2304 名士兵 × 1,524 三角形
 // 高細節窗口（近景窗口內、鏡頭周圍 WIN_HI × WIN_HI 格，12 m 見方）：寫實的頭臉、手與方口履（SoldierBody_H 等，
@@ -911,6 +912,9 @@ Prim mixPrim(Prim g, Prim v, float m) {
 }
 
 float sunShadowVol(float y0, float flags);
+// 體積模式的旗子是否舉起（與 sunShadow 的 flagsUp 相同的判斷，電路區除外）：待命時旗子放下、不擋光。
+// 原本一律當作舉起：午後 22° 時旗帶的影子 τ ≈ 0.7，黃昏 10° 時 τ ≈ 1.8，待命的遠景比逐人幾何暗 16~25%（test_hc_render lod）
+float volFlagsUp() { return uTime > uStart || uTime >= uAlarm ? 1.0 : 0.0; }
 // 前到後合成一個表面；p.a ≤ 0.003 視為沒有
 // SH：以各表面自己的高度累積體積陰影（遠處一個像素混了旗子與身體，共用深度點的陰影會讓 3 m 高的旗子也被壓暗）。
 // x = Σ w·Lambert·陰影、y = Σ w·Lambert（Lambert = max(n·L, 0)，見 armyTrace 結尾）
@@ -922,7 +926,7 @@ void compPrim(Prim p, vec3 ro, vec3 rd, inout float T, inout vec3 A, inout vec3 
   A += w * p.c; N += w * p.n; R += w * p.r;
   AO += w * mix(0.45, 1.0, smoothstep(0.0, 2.2, y));   // 人群裡越低越暗（與網格士兵相同）
   float lam = max(dot(p.n, uSunW), 0.0);
-  SH += w * lam * vec2(sunShadowVol(y, 1.0), 1.0);
+  SH += w * lam * vec2(sunShadowVol(y, volFlagsUp()), 1.0);
   T *= 1.0 - p.a;
   if (tDepth < 0.0 && T < 0.5) tDepth = p.t;
 }
@@ -1162,7 +1166,8 @@ float sunShadowVol(float y0, float flags) {
   return exp(-tau);
 }
 
-// 朝太陽的陰影：沿格子走最多 9 格（3.6 m 高的旗子在 22° 太陽下影長 ~9 m），遇到身體、頭或舉起的旗子即在陰影中
+// 朝太陽的陰影：沿格子走最多 24 格（3.6 m 高的旗子在 10° 黃昏太陽下影長 ~20 m、斜向走格 ~24 格；射線高過最高的
+// 遮擋物即提早結束，成本隨實際影長），遇到身體、頭或舉起的旗子即在陰影中
 float sunShadow(vec3 p) {
   vec3 rd = uSunW;
   ivec2 c = cellAt(p);
@@ -1172,11 +1177,11 @@ float sunShadow(vec3 p) {
   float bx = -uHalf + float(c.x + (stp.x > 0 ? 1 : 0)) * uSp;
   float bz = uHalf - float(c.y + (stp.y > 0 ? 1 : 0)) * uSp;
   vec2 tMax = vec2(abs(rd.x) > 1e-6 ? (bx - p.x) / rd.x : 1e30, abs(rd.z) > 1e-6 ? (bz - p.z) / rd.z : 1e30);
-  // 待命時旗子全部放下（電路區除外，射線最多走 9 格）：射線高過頭頂後就碰不到任何東西
-  bool flagsUp = uTime > uStart || uTime >= uAlarm || inRect(c, ivec4(uZoneRect.xy - 9, uZoneRect.zw + 18));
+  // 待命時旗子全部放下（電路區除外，射線最多走 24 格）：射線高過頭頂後就碰不到任何東西
+  bool flagsUp = uTime > uStart || uTime >= uAlarm || inRect(c, ivec4(uZoneRect.xy - 24, uZoneRect.zw + 48));
   float yCap = flagsUp ? uFlagBand.y : 1.735;
   float tIn = 0.0;   // 射線進入目前這一格的 t
-  for (int it = 0; it < 9; it++) {
+  for (int it = 0; it < 24; it++) {
     float tOut = min(tMax.x, tMax.y);
     // 身體、頭、旗面代理都在自己的格子內，擋到的話交點在 [tIn, tOut]：依射線在這一格的高度決定要檢查哪些
     // （cellPattern 佔每格成本的大半）
@@ -1286,7 +1291,7 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
     if (gOcc) {
       float lh; int k;
       latticeGap(rd, 0.05, 1.45, 0.25, lh, k);
-      sV = mix(sunShadowVol(0.0, 1.0), gapShadow(k), gGapShare);
+      sV = mix(sunShadowVol(0.0, volFlagsUp()), gapShadow(k), gGapShare);
     }
     sG = mix(mG < 0.999 ? sunShadow(gP + vec3(0.0, 0.02, 0.0)) : 0.0, sV, mG);
   }
@@ -1345,12 +1350,16 @@ export function enableConservativeDepth(renderer) {
 const HAZE = /* glsl */ `
 vec3 hazeDir(vec3 v) { v = normalize(v); v.y = max(v.y, 0.03); return normalize(v); }
 `;
+// 沙塵（sky_hc.js DUST）接在空氣透視之後：所有人列計算機材質都經過這裡（遠景 DDA 的 vWPos 是 #define 的命中點）
+const HAZE_MIX = 'gl_FragColor.rgb = mix(gl_FragColor.rgb, textureLod(uSkyCube, hazeDir(toFrag), 0.0).rgb, fogF);';
 export function fixHaze(shader) {
   shader.fragmentShader = shader.fragmentShader
-    .replace('void main() {', HAZE + SHADOW_EDGE + 'void main() {')
+    .replace('void main() {', HAZE + DUST_GLSL + SHADOW_EDGE + 'void main() {')
     .replace('textureLod(uSkyCube, normalize(toFrag), 0.0)', 'textureLod(uSkyCube, hazeDir(toFrag), 0.0)')
     .replace('#include <lights_fragment_begin>', LIGHTS_SHADOW_EDGE);
-  Object.assign(shader.uniforms, SHADOW_U);
+  if (!shader.fragmentShader.includes(HAZE_MIX)) throw new Error('shaderlib.js 的 FOG 改了：沙塵接不上');
+  shader.fragmentShader = shader.fragmentShader.replace(HAZE_MIX, HAZE_MIX + '\n  gl_FragColor.rgb = dustApply(gl_FragColor.rgb, cameraPosition, vWPos);');
+  Object.assign(shader.uniforms, SHADOW_U, dustUniforms);
 }
 
 // 陰影貼圖邊緣淡出（每個人列計算機材質都經過 fixHaze，所以掛在這裡）。陰影貼圖只涵蓋鏡頭前方 160 m × 80 m（光空間，

@@ -569,7 +569,8 @@ console.log('=== 電影鏡頭的分段全陣狀態與切換（review hc-cinemati
   const toFree = async () => { await page.keyboard.press('KeyC'); await sleep(300); await raf2(); return state(); };
   // 自由視角的時鐘跳到 t（之後每幀再加實際的 dt）
   const freeAt = async (t) => { await page.evaluate((t) => { window.trisolaris.debug.live.t = t; }, t); await raf2(); return state(); };
-  const EXPOSURE = 2 ** -0.2;
+  // 場景的基準曝光（index.js EXPOSURE；黃昏光線改為 +0.4 EV）：由場景提供，不在測試裡寫死
+  const EXPOSURE = await page.evaluate(() => window.trisolaris.debug.EXPOSURE);
 
   // HUD：啟動當幀（t = 52.0）已是運算中；鎖死期間顯示鎖死
   check((await cinemaAt(1561)).era === '全陣運算中', `電影第 1561 幀（t = 52.0，啟動當幀）HUD「${(await state()).era}」（應為 全陣運算中）`);
