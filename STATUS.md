@@ -293,6 +293,16 @@
       送回修青銅器顏色與中遠景版築可讀性。w-hc-polish-court 完成（MPFB2 寫實人體＋布料模擬袍服；人物 284k→494k 三角形，
       npz 在 assets/models/hc_figures）。兩者都會重建 platform.glb：先合併建築，再把主線併進人物分支由人物 worker 重建，
       之後派一位 reviewer 審合併後的整體，並在 GPU 空閒時量效能。
+      整合（efaa934）：傳令兵前兩排移出新散水石牙（原 88 人腳陷 8.6 cm），platform.glb 69.8 MB、724k 三角形。整體審查
+      rv-review-hc-polish changes-requested 9 項（High：鼓樓上層斗栱穿出屋頂、南面石階走不上去、華蓋侍從破面與手構不到傘柄、
+      馮·諾伊曼腳踝與袖口斷開），全部交 w-hc-polish-court 在同一 worktree 修並補檢查。web-artifacts 已合併（76fc44e）。
+      Round 3 修正完成（3672f57），複審 rv-review-hc-polish-r3 進行中。
+    - 電影感升級（2026-12-29，使用者轉貼 Gemini 提案）：提案以 Blender Cycles 為前提，但成片由網頁 ?record 錄製、遠景 DDA 不在 Blender，
+      改在網頁端實作；提案的時間碼來自舊版 v6 運鏡，已對應到新鏡頭表。分兩位 worker（打磨合併後派）：hc-look-light（黃昏 8~12° 斜光、
+      開場暖色逆光與 record 景深、沙塵霧、鼓樓燈火、bloom 門檻與色散、record 子幀運動模糊）、hc-look-color（v6 70 s 純綠模組根因、
+      旗與華蓋降飽和、柱磚粗糙度、軍陣隨機微擾、騎兵揚塵、極簡標註）。先出預覽 PNG 給使用者確認再錄 v7。
+      同日使用者改為「用 Blender 進行」，網頁版計畫暫停、未派工。待使用者決定範圍（機器 Apple M3 10 核 GPU、16 GB、磁碟剩 24.5 GB；
+      Blender 端沒有三千萬人的運算動畫）。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
@@ -301,6 +311,20 @@
       stone_pavers、clay_plaster（CC0）。platform.glb 46.0→55.2 MB（368k→500k 三角形，含人物），clock.glb 22.2→25.3 MB
       （15.5k→40.1k）。bench 量測時 GPU 有其他負載（主線兩次相差達 1.5 倍），正式效能待 GPU 空閒時量。
     - 2026-12-28 晚：Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效，Downloads 正常）；使用者在系統設定重設後恢復。
+    - 網頁遠景瑕疵（w-hc-web-artifacts，分支 agent/hc-web-artifacts，只改 army.js 與 test_hc_render）：
+      (1) 650 m 空拍同心圓：體積模式身體以「格內射線段中點高度」取色，斜看時中點落在戰袍或漆甲由格線相位決定 → 摩爾紋。
+      改為依穿透率加權的色帶平均（torsoVolColor，與格線無關；向下的視線出口 0.05 m、向上與水平的出口 1.45 m）；
+      純體積模式戰袍取期望值（uTunicMean，JS 每幀由 uTunics 算）。
+      (2) 地平線彩色雜訊帶：每條視線只合成前幾面旗，像素隨機取到一兩面旗的顏色。改為依像素涵蓋的圖樣塊數 N 把旗色
+      與期望值混合（k = 1 − 1/√N，flagMeanK；顯示陣列不做；電路區不另排除）。純體積模式兩面旗合成一個表面
+      （flagPairVol），密度為兩面依舉起程度的寬度相加（同 flagPrim 總寬），0.02 以下線性降到 0。
+      test_hc_render 新段 moire（自由視角機位）：HEAD 失敗（色度 1.66、亮度 1.31；地平線 5.69 / 12.07），新版通過
+      （0.09 / 0.54；0.74 / 1.49）。審查（review-hc-web-artifacts）抓到兩個新引入的問題，已修並加進 moire：
+      低機位（0.6 m）過曝（向上視線的分母落到下限，72~75% 像素 ≥ 250 → 0%）；m = 0.999 交界的亮度跳變
+      （兩面旗權重用 step(0.02)，CACHE/ALU/RAM +3.02/+1.17/+0.81% → +0.59/+0.05/+0.11%，門檻 1%）。
+      效能：第一輪同時段交替量 8 幀與 HEAD 差 −0.5~+0.2 ms；審查修正後量一次，受干擾，見 result.md。
+      否決的做法（實測慢 1~2 ms）：權重存成跨 DDA 迴圈的全域值；純體積模式只在單手舉旗時合併兩面旗（分支發散）；
+      每格做 inRect 排除電路區。DDA 每格約 200 個運算、佔幀時間 ~20 ms，每格多 5% 運算就多 ~1 ms。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
