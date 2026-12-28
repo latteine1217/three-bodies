@@ -6,7 +6,6 @@
 // 錨點來自 components.js（labelAnchors 保證落在自己的部件內；BUS、CLOCK）。
 import * as THREE from 'three';
 import { BUS, CLOCK, COMPONENTS, labelAnchors } from './components.js';
-import { BUS_COLORS } from './cavalry.js';
 
 const FONT = '"PingFang TC", "Heiti TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
 const LIFT = 26;       // 標籤底邊在錨點上方的最小距離 [px]
@@ -14,8 +13,10 @@ const MAX_PUSH = 80;   // 為了避開別的標籤最多再往上推 [px]
 const CPU = new Set(['alu', 'control', 'register', 'status', 'stack', 'clock']);
 const PAD = 3;         // 標籤之間的間隔 [px]
 const FADE = [7000, 9500];   // 距離淡出 [m]（方陣對角 9.2 km）
+// 總線標籤的色塊（線性 RGB）：只在 UI 疊加層區分三條總線；場景裡騎兵的矛上小旗一律是黑旗（cavalry.js）
+const BUS_COLORS = { address: [0.80, 0.55, 0.06], data: [0.06, 0.28, 0.70], control: [0.65, 0.06, 0.04] };
 
-// 標籤貼圖：深色半透明圓角底＋白色中文＋淺灰英文；總線另加一塊小旗顏色
+// 標籤貼圖：深色半透明圓角底＋白色中文＋淺灰英文；總線另加一塊色塊
 function drawLabel(zh, en, color) {
   const dpr = 2, h = 30, fz = 17, fe = 13;
   const ctx = document.createElement('canvas').getContext('2d');

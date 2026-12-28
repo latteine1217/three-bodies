@@ -13,11 +13,6 @@ import { BUS, CLOCK } from './components.js';
 import { hook } from '../../engine/shaderlib.js';
 import { fixHaze } from './army.js';
 
-// 小旗顏色（線性 RGB）：地址黃、數據青、控制赤、環線綠。labels.js 的總線標籤用同一組顏色
-export const BUS_COLORS = {
-  address: [0.80, 0.55, 0.06], data: [0.06, 0.28, 0.70], control: [0.65, 0.06, 0.04], ring: [0.10, 0.45, 0.16],
-};
-const BUS_IDS = ['address', 'data', 'control', 'ring'];
 const COATS = [[0.28, 0.13, 0.06], [0.38, 0.17, 0.07], [0.10, 0.06, 0.035], [0.46, 0.42, 0.37]];   // 騮、栗、黑、青
 
 const FILE = 3.0;          // 兩列與通道中線的距離 [m]（通道 12 m 寬；馬寬 ~0.6 m）＝折返半徑
@@ -127,7 +122,7 @@ function busLoops(S, HALF) {
 }
 
 // 騎兵的步態（three 座標：Y 向上、馬頭朝 −Z）。_rig：0 身體、1~4 上肢（左前、右前、左後、右後）、5~8 下肢、
-// 9 頭頸、10 矛與小旗、11 尾。aGait = (步態相位［步］, 奔馳程度 0..1, 總線編號, 毛色亂數)
+// 9 頭頸、10 矛與小旗、11 尾。aGait = (步態相位［步］, 奔馳程度 0..1, 未用, 毛色亂數)
 const POSE = /* glsl */ `
 attribute float _part, _rig;
 attribute vec4 aGait;
@@ -177,7 +172,7 @@ export function createCavalry({ meta, glb, sunDir }) {
     for (let k = 0; k < n; k++) {
       const id = riders.length;
       riders.push({ loop: li, s0: (k + (hash(id, 1) - 0.5) * 0.2) * (L.len / n), lag: hash(id, 2) * 0.25,
-        bus: BUS_IDS.indexOf(L.bus), coat: hash(id, 3) });
+        coat: hash(id, 3) });
     }
   });
   const N = riders.length;
@@ -201,21 +196,21 @@ export function createCavalry({ meta, glb, sunDir }) {
     uCavPal: { value: Array.from({ length: 13 }, (_, k) => new THREE.Color(...pal[k].slice(0, 3))) },
     uCavRough: { value: Array.from({ length: 13 }, (_, k) => pal[k][3]) },
     uCoats: { value: COATS.map((c) => new THREE.Color(...c)) },
-    uBusCol: { value: BUS_IDS.map((k) => new THREE.Color(...BUS_COLORS[k])) },
+    uFlagBlack: { value: new THREE.Color(...meta.palette[5].color) },   // 矛上小旗一律黑旗（秦尚黑），與步兵的黑旗同色
     uCavTime: { value: 0 },
   };
   const mat = hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
     Object.assign(shader.uniforms, U);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + POSE + `
-        uniform vec3 uCavPal[13], uCoats[4], uBusCol[4];
+        uniform vec3 uCavPal[13], uCoats[4], uFlagBlack;
         uniform float uCavRough[13];
         varying vec3 vAlbedo; varying float vRough;`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
         vec3 cavP = position;
         cavPose(cavP, objectNormal);
         int cavPart = int(_part + 0.5);
-        vAlbedo = cavPart == 0 ? uCoats[int(aGait.w * 4.0)] : (cavPart == 10 ? uBusCol[int(aGait.z + 0.5)] : uCavPal[cavPart]);
+        vAlbedo = cavPart == 0 ? uCoats[int(aGait.w * 4.0)] : (cavPart == 10 ? uFlagBlack : uCavPal[cavPart]);
         vRough = uCavRough[cavPart];`)
       .replace('#include <begin_vertex>', 'vec3 transformed = cavP;');
     shader.fragmentShader = shader.fragmentShader
@@ -308,7 +303,7 @@ export function createCavalry({ meta, glb, sunDir }) {
       const c = -state[o + 3], s = -state[o + 2], M = m.instanceMatrix.array, q = i * 16;
       M[q] = c; M[q + 2] = -s; M[q + 5] = 1; M[q + 8] = s; M[q + 10] = c; M[q + 12] = x; M[q + 14] = z; M[q + 15] = 1;
       const G = m.geometry.attributes.aGait.array, r = i * 4;
-      G[r] = state[o + 4]; G[r + 1] = state[o + 5]; G[r + 2] = riders[k].bus; G[r + 3] = riders[k].coat;
+      G[r] = state[o + 4]; G[r + 1] = state[o + 5]; G[r + 2] = 0; G[r + 3] = riders[k].coat;
     }
     for (const [m, n] of [[near, nn], [far, nf]]) {
       m.count = n;
