@@ -303,7 +303,9 @@
       開場暖色逆光與 record 景深、沙塵霧、鼓樓燈火、bloom 門檻與色散、record 子幀運動模糊）、hc-look-color（v6 70 s 純綠模組根因、
       旗與華蓋降飽和、柱磚粗糙度、軍陣隨機微擾、騎兵揚塵、極簡標註）。先出預覽 PNG 給使用者確認再錄 v7。
       同日使用者改為「用 Blender 進行」，網頁版計畫暫停、未派工。待使用者決定範圍（機器 Apple M3 10 核 GPU、16 GB、磁碟剩 24.5 GB；
-      Blender 端沒有三千萬人的運算動畫）。
+      Blender 端沒有三千萬人的運算動畫）。Blender 切片（分支 agent/hc-blender-look，保留作參考、未合併）出了 4 張預覽：
+      Cycles 標準檔 107~300 s/幀（全片 8 天以上），霧太濃使旗陣看不清、紅色發褐。使用者看過後決定回到網頁版，以 Blender 預覽為畫面目標
+      （renders/hc_look_preview/target_*.png、blender_result.md），並把顯示陣列的彩色幾何圖形改成點陣螢幕。已派 w-hc-look-light、w-hc-look-color。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
