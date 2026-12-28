@@ -238,6 +238,12 @@
       對照圖用自由視角的固定機位，不用電影幀號（運鏡會重做）。
     - 使用者要求運鏡從零重新設計：worker w-hc-cinematic（t11m，分支 agent/hc-cinematic）依原著第十八章的敘事重寫分鏡，
       鏡頭搬到新檔 shots.js；可調既有事件時間，不加新場景內容；片長 100~130 s；同步更新 bench 與 test_hc_render 的幀號。
+      w-hc-cinematic 完成：17 鏡、122 s（3660 幀），依原著加入鎖死（77.5）與熱啟動（88）；總表
+      ~/.herdr/worktrees/three-bodies/agent-hc-cinematic/.agent-team/hc_cinematic_contact.jpg；審查 rv-review-hc-cinematic（agy）進行中。
+    - 素材調查完成（~/.local/state/agent-team/runs/assets-figures/、assets-arch-env/ 的 result.md，抽查 Sketchfab API 授權屬實）：
+      免登入可用：0 A.D. 漢代步兵與馬（CC-BY-SA 3.0）、MPFB2／MakeHuman（CC0）、Poly Haven／ambientCG 貼圖與散布物、DEM。
+      最好的寫實素材（兵馬俑掃描、斗拱、鴟尾、石階、鼎、寫實馬、先秦直裾）在 Sketchfab，下載需使用者登入。
+      找不到現成的寫實秦始皇（十二旒冕）與秦代文官，需以 MPFB2 人體＋古裝網格＋自建冠冕組合。待使用者決定 Sketchfab 是否手動下載。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
