@@ -228,7 +228,7 @@
     - v6 已錄好：`renders/web_human_computer_v6.mp4`（115 s，唯一保留的影片；v5 mp4 與 v6 PNG 已刪）。
     - 已刪六個未使用的舊貼圖（concrete_layers、oak_wood_planks、grey_roof_tiles_02、dark_wood、clay_roof_tiles_02、
       excavated_soil_wall；assets/textures 與 web/public/common/textures 各 19 個，兩邊一致）。
-    - 使用者：這批做完後準備下一個場景。
+    - 使用者（2026-12-28）：下一個場景先不選；目前場景仍太粗糙，先在 Blender 打磨。打磨範圍與完成標準待對齊。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
