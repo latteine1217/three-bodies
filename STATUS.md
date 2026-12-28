@@ -239,7 +239,8 @@
     - 使用者要求運鏡從零重新設計：worker w-hc-cinematic（t11m，分支 agent/hc-cinematic）依原著第十八章的敘事重寫分鏡，
       鏡頭搬到新檔 shots.js；可調既有事件時間，不加新場景內容；片長 100~130 s；同步更新 bench 與 test_hc_render 的幀號。
       w-hc-cinematic 完成：17 鏡、122 s（3660 幀），依原著加入鎖死（77.5）與熱啟動（88）；總表
-      ~/.herdr/worktrees/three-bodies/agent-hc-cinematic/.agent-team/hc_cinematic_contact.jpg；審查 rv-review-hc-cinematic（agy）進行中。
+      ~/.herdr/worktrees/three-bodies/agent-hc-cinematic/.agent-team/hc_cinematic_contact.jpg；審查 rv-review-hc-cinematic（agy）changes-requested 6 項
+      （雙點 spline 退化多套一層緩動、t<52 切自由視角會漏帶啟動、bench／shadowedge 代表幀失效、鎖死時 HUD 錯、缺切換測試），已送回原 worker 修。
     - 素材調查完成（~/.local/state/agent-team/runs/assets-figures/、assets-arch-env/ 的 result.md，抽查 Sketchfab API 授權屬實）：
       免登入可用：0 A.D. 漢代步兵與馬（CC-BY-SA 3.0）、MPFB2／MakeHuman（CC0）、Poly Haven／ambientCG 貼圖與散布物、DEM。
       最好的寫實素材（兵馬俑掃描、斗拱、鴟尾、石階、鼎、寫實馬、先秦直裾）在 Sketchfab，下載需使用者登入。
