@@ -253,29 +253,26 @@ const zones = await page.evaluate(async () => {
   const flagColor = (x) => (x.fl[0] > x.fl[1] ? x.c0 : x.c1).map((v) => v.toFixed(2)).join(',');
   const W = d.army.U.uWhite.value.toArray().map((v) => v.toFixed(2)).join(','), B = d.army.U.uBlack.value.toArray().map((v) => v.toFixed(2)).join(',');
   const ram = look('ram', 200, RUN);
-  const ramCols = ram.filter(raised).map(flagColor);
-  out.ramColors = new Set(ramCols).size;
-  out.ramBW = ramCols.filter((c) => c === W || c === B).length;
+  out.ramColors = new Set(ram.filter(raised).map(flagColor)).size;
   out.ramRaised = ram.filter(raised).length;
   out.ramStandby = Math.max(...look('ram', 50, { time: 100, start: 1e9 }).map((x) => Math.max(...x.fl)));
   const disk = look('disk', 50, RUN);
   out.diskScribes = disk.filter((x) => x.kind === 2 && Math.max(...x.fl) === 0 && x.act > 0).length;
   out.diskN = disk.length;
   out.spareMax = Math.max(...look('spare', 50, RUN).map((x) => Math.max(...x.fl)));
-  // 顯示陣列：啟動後 17 s，進度條走到一半（西半部舉白色大旗、東半部放下）
+  // 顯示陣列：啟動後 17 s，進度條走到一半（西半部舉綠色大旗、東半部放下；原著「由无数面绿色大旗构成的进度条」）
   const disp = look('display', 200, { time: 57, start: 40 });
   const xf = (k) => cellsOf('display', 200)[k][0] / 5400;
   const col = (c) => c.map((v) => v.toFixed(2)).join(',');
+  const green = (c) => c[1] > 2 * c[0] && c[1] > 2 * c[2];
   out.dispWest = disp.filter((x, k) => xf(k) < 0.4);
-  out.dispWestOk = out.dispWest.filter((x) => x.kind === 1 && x.fl[0] > 0.95 && col(x.c0) === W).length;
+  out.dispWestOk = out.dispWest.filter((x) => x.kind === 1 && x.fl[0] > 0.95 && green(x.c0)).length;
   out.dispEast = disp.filter((x, k) => xf(k) > 0.6);
   out.dispEastOk = out.dispEast.filter((x) => x.fl[0] < 0.05).length;
   out.dispWest = out.dispWest.length; out.dispEast = out.dispEast.length;
-  // 警報：每 1/1.2 s 起落一次、黑白交替：0.3 s 後全體舉白旗，再過 1/1.2 s 全體舉黑旗
+  // 警報：0.3 s 後全體舉紅旗（原著「显示阵列中出现了闪动的红色」）
   const alarm = look('display', 100, { ...RUN, alarm: RUN.time - 0.3 });
-  out.alarmOk = alarm.filter((x) => x.fl[0] > 0.9 && col(x.c0) === W).length;
-  const alarm2 = look('display', 100, { ...RUN, alarm: RUN.time - 0.3 - 1 / 1.2 });
-  out.alarmOk2 = alarm2.filter((x) => x.fl[0] > 0.9 && col(x.c0) === B).length;
+  out.alarmOk = alarm.filter((x) => x.fl[0] > 0.9 && x.c0[0] > 4 * x.c0[1] && x.c0[0] > 4 * x.c0[2]).length;
   out.alarmN = alarm.length;
   // 差分插件：舉起的旗只有左白右黑；唯讀記憶體：啟動後圖樣固定
   const diff = look('plugin_diff', 100, RUN).filter(raised);
@@ -290,15 +287,13 @@ check(zones.jsTrunk === 0 && zones.glTrunk === 0,
 check(zones.jsBeside === zones.besideN && zones.glBeside === zones.besideN,
   `主幹兩側 ${zones.besideN} 個部件格有人（JS ${zones.jsBeside}、GLSL ${zones.glBeside ?? zones.err}）`);
 check(zones.modMismatch === 0, `部件貼圖讀回與 components.js 的 MODULE_MAP 一致（不符 ${zones.modMismatch ?? '貼圖不存在'} / 324 格）`);
-check(zones.ramColors === 2 && zones.ramBW === zones.ramRaised && zones.ramRaised > 150,
-  `內存舉旗 ${zones.ramRaised}/200 人、${zones.ramColors} 種旗色（只有白、黑兩種：${zones.ramBW}/${zones.ramRaised}）`);
+check(zones.ramColors >= 5 && zones.ramRaised > 150, `內存舉旗 ${zones.ramRaised}/200 人、${zones.ramColors} 種旗色（至少 5 種；原著「多種顏色的旗幟」）`);
 check(zones.ramStandby === 0, `全陣啟動前內存的旗子全部放下（最大舉起程度 ${zones.ramStandby}）`);
 check(zones.diskN === 50 && zones.diskScribes === 50, `硬碟 ${zones.diskScribes}/${zones.diskN} 人是不持旗、在寫字的文士`);
 check(zones.spareMax === 0, `備用擴展槽啟動後仍待命（最大舉起程度 ${zones.spareMax}）`);
 check(zones.dispWest > 20 && zones.dispWestOk === zones.dispWest && zones.dispEast > 20 && zones.dispEastOk === zones.dispEast,
-  `顯示陣列啟動後 17 s：西側 ${zones.dispWestOk}/${zones.dispWest} 舉白色大旗、東側 ${zones.dispEastOk}/${zones.dispEast} 放下`);
-check(zones.alarmN === 100 && zones.alarmOk === 100 && zones.alarmOk2 === 100,
-  `警報時顯示陣列黑白交替：第一次 ${zones.alarmOk}/${zones.alarmN} 舉白旗、第二次 ${zones.alarmOk2}/${zones.alarmN} 舉黑旗`);
+  `顯示陣列啟動後 17 s：西側 ${zones.dispWestOk}/${zones.dispWest} 舉綠色大旗、東側 ${zones.dispEastOk}/${zones.dispEast} 放下`);
+check(zones.alarmN === 100 && zones.alarmOk === 100, `警報時顯示陣列 ${zones.alarmOk}/${zones.alarmN} 舉紅旗`);
 check(zones.diffN > 20 && zones.diffBW === zones.diffN, `差分插件舉起的旗 ${zones.diffBW}/${zones.diffN} 為左白右黑`);
 check(zones.romSame > 90, `唯讀記憶體在啟動後 60 s 與 90 s 的圖樣相同（${zones.romSame}/100）`);
 
@@ -405,7 +400,7 @@ const cav = await page.evaluate(() => {
 });
 check(cav.jump < 1, `騎兵減速途中重啟，單幀最大位移 ${cav.jump.toFixed(2)} m（< 1 m）`);
 check(cav.moved > cav.n * 0.9, `改回待命再啟動後步態相位仍在 [0, 1) 並前進（${cav.moved}/${cav.n}）`);
-// 6：顯示陣列由進度條換成逐列掃描時不可單幀突變（start = 40：T = 24 s 即 t = 64）
+// 6：顯示陣列由進度條換成標誌時不可單幀突變（start = 40：T = 24 s 即 t = 64）
 const dispPop = await page.evaluate(async () => {
   const d = window.trisolaris.debug;
   const C = await import('/src/scenes/human_computer/components.js');

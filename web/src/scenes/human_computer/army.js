@@ -46,7 +46,7 @@ const ZONE_GLSL = COMPONENTS.map((c, k) => (c ? `const int Z_${c.key.toUpperCase
 // ---------------------------------------------------------------- 共用 GLSL
 const ARMY_SRC = /* glsl */ `
 uniform float uSp, uHalf, uTime, uStart, uStop;
-uniform float uAlarm;         // 顯示陣列警報的開始時間（1e9 = 關）
+uniform float uAlarm;         // 顯示陣列紅色警報的開始時間（1e9 = 關）
 // 格網的整數常數（建構時代入 meta）：除以 uniform 的整數除法在 GPU 上是模擬的（每格好幾次），除以常數則編成乘法與位移
 const int uN = __N_SIDE__, uPeriod = ${PERIOD}, uAisle = __AISLE__;
 uniform sampler2D uZone;      // 電路區：r = 白旗舉起程度、g = 黑旗、b = 有人（1）或空地（0）
@@ -58,8 +58,14 @@ uniform ivec4 uTrunkA, uTrunkB;   // 總線主幹（i0, j0, 寬, 高）：輕騎
 uniform vec3 uWhite, uBlack;  // 白旗、黑旗的顏色
 uniform vec3 uTunics[4];
 ${ZONE_GLSL}
-// 旗子只有 uWhite、uBlack 兩色（原著：士兵以白旗、黑旗表示 0、1）。以下為非旗物件的顏色（線性 RGB）
-const vec3 C_SLIPS = vec3(0.52, 0.42, 0.22),    // 文士的竹簡
+// 旗色（線性 RGB）。原著（第十八章）：主板士兵以白旗、黑旗表示 0、1（uWhite、uBlack）；內存的士兵拿「多種顏色的旗幟」；
+// 顯示陣列有「由无数面绿色大旗构成的进度条」、鎖死時「闪动的红色」、運算時「各色标志此起彼伏地闪动」。
+// 只有內存與顯示陣列用以下彩色旗，其餘部件與騎兵一律黑白（原著無據）
+const vec3 C_RED = vec3(0.50, 0.035, 0.025), C_YELLOW = vec3(0.62, 0.42, 0.04), C_BLUE = vec3(0.03, 0.08, 0.40),
+           C_GREEN = vec3(0.04, 0.30, 0.06),
+           C_LIME = vec3(0.07, 0.40, 0.05),     // 顯示陣列進度條（比內存的綠亮，遠看仍是綠色）
+// 以下為非旗物件的顏色
+           C_SLIPS = vec3(0.52, 0.42, 0.22),    // 文士的竹簡
            C_CORD = vec3(0.10, 0.07, 0.05);     // 文士的腰帶
 
 uvec2 pcg2d(uvec2 v) {
@@ -99,8 +105,8 @@ int tunicIdx(ivec2 c, int type) {
 // 文士的布袍：本色麻到白
 vec3 robeColor(ivec2 c) { return mix(vec3(0.40, 0.33, 0.22), vec3(0.58, 0.54, 0.44), hashc(c, 23)); }
 
-// 一名士兵此刻的外觀。fl：（左旗, 右旗）舉起程度 0..1；c0、c1：左、右旗的顏色（一般士兵固定左白右黑；顯示陣列的大旗
-// 依位元取白或黑）；
+// 一名士兵此刻的外觀。fl：（左旗, 右旗）舉起程度 0..1；c0、c1：左、右旗的顏色（一般士兵固定左白右黑；內存多色；
+// 顯示陣列的大旗綠、紅或各色標誌）；
 // kind：0 一般（左白右黑兩面旗）、1 顯示陣列（只有左手一面大旗）、2 硬碟文士（不持旗，持竹簡與筆）；
 // type：部件 id；act：啟動波到達後的秒數（文士寫字用；未啟動或已停止為 −1）
 struct Look { vec2 fl; vec3 c0; vec3 c1; int kind; int type; float act; };
@@ -118,31 +124,63 @@ float blockBit(ivec2 c, ivec2 key, float s, float sw, float dev) {
 }
 vec2 bitFlags(float b, float up) { return up * vec2(1.0 - b, b); }   // 位元 0 舉白旗（左）、1 舉黑旗（右）
 
-// 顯示陣列（大旗，只有左手一面）：全陣啟動 12 s 後，白色大旗進度條由西向東延伸 10 s（自檢），22.6~23.8 s 收旗；
-// 24 s 起逐列掃描顯示資料：掃描線每 2.5 s 由南往北走過部件，線後 40% 的排舉旗，每 10 × 10 人一個位元（0 白、1 黑），
-// 每一輪換一幅新的資料（換色時旗子都已放下，與輸入輸出控制器同一套掃描）。
-// 警報（uAlarm 起）時全體大旗黑白交替快速起落（一起一落換一次顏色），優先於其他狀態
+// 內存的多色旗（原著第十八章：人手不夠，內存的士兵拿「多種顏色的旗幟」，一人可完成最初二十人的操作；具體顏色原著未寫，
+// 本專案取白、黑、紅、藍、黃、綠六色）：每個字一個 0..5 的符號，偶數舉左旗、奇數舉右旗；15% 的人另取
+vec3 symColor(int s) {
+  if (s == 0) return uWhite;
+  if (s == 1) return uBlack;
+  if (s == 2) return C_RED;
+  if (s == 3) return C_BLUE;
+  if (s == 4) return C_YELLOW;
+  return C_GREEN;
+}
+int symAt(ivec2 c, ivec2 key, int k) { return int(hashc(hashc(c, k + 79) < 0.15 ? c : key, k + 500) * 6.0); }
+void colorFlags(ivec2 c, ivec2 key, float s, float sw, float up, inout Look L) {
+  float k = floor(s);
+  int s0 = symAt(c, key, int(k) - 1), s1 = symAt(c, key, int(k));
+  float a = smoothstep(0.0, sw, s - k);
+  int arm0 = s0 % 2, arm1 = s1 % 2;
+  if (arm0 == arm1) {   // 同一隻手換色：放下再舉起
+    float r = s0 == s1 ? 1.0 : abs(1.0 - 2.0 * a);
+    vec3 col = symColor(a < 0.5 ? s0 : s1);
+    if (arm0 == 0) { L.fl = vec2(r, 0.0); L.c0 = col; } else { L.fl = vec2(0.0, r); L.c1 = col; }
+  } else if (arm0 == 0) { L.fl = vec2(1.0 - a, a); L.c0 = symColor(s0); L.c1 = symColor(s1); }
+  else { L.fl = vec2(a, 1.0 - a); L.c0 = symColor(s1); L.c1 = symColor(s0); }
+  L.fl *= up;
+}
+
+// 顯示陣列（大旗，只有左手一面）。原著第十八章：自檢時「一条由无数面绿色大旗构成的进度条」、系統鎖死時「显示阵列中出现了
+// 闪动的红色」、正式運算時「显示阵列上的各色标志此起彼伏地闪动」。
+// 全陣啟動 12 s 後，綠色大旗進度條由西向東延伸 10 s（自檢），22.6~23.8 s 收旗；24 s 起各色標誌淡入、此起彼伏。
+// 警報（uAlarm 起）時全體紅旗閃動，優先於其他狀態
 void displayLook(ivec2 c, float t, float lag, float up, inout Look L) {
   if (uTime >= uAlarm) {
-    float ph = (uTime - uAlarm - lag * 0.4) * 1.2, f = fract(ph);
-    if (fract(ph * 0.5) >= 0.5) L.c0 = uBlack;   // 奇數次起落用黑旗（ph 可能略小於 0，不用整數取餘數）
-    L.fl = vec2(smoothstep(0.0, 0.12, f) * (1.0 - smoothstep(0.5, 0.62, f)), 0.0);
+    float ph = fract((uTime - uAlarm - lag * 0.4) * 1.2);
+    L.c0 = C_RED;
+    L.fl = vec2(smoothstep(0.0, 0.12, ph) * (1.0 - smoothstep(0.5, 0.62, ph)), 0.0);
     return;
   }
   if (t <= 0.0) return;
   float T = uTime - uStart;
   if (T < 24.0) {
+    L.c0 = C_LIME;
     float bar = (T - 12.0) / 10.0 - (float(c.x) + 0.5) / float(uN);
-    L.fl = vec2(up * smoothstep(0.0, 0.003, bar) * (1.0 - smoothstep(22.6, 23.8, T)), 0.0);   // 滿格後收旗，再開始掃描
+    L.fl = vec2(up * smoothstep(0.0, 0.003, bar) * (1.0 - smoothstep(22.6, 23.8, T)), 0.0);   // 滿格後收旗，再換標誌
     return;
   }
-  float sc = (T - 24.0 - lag) / 2.5;
-  if (sc <= 0.0) return;
-  float k = floor(sc);
-  int row = c.y - (c.y / uPeriod) * uPeriod - uAisle;
-  float d = (sc - k) * 1.4 * 290.0 - float(row);
-  if (bitAt(c, c / 10, int(k), 0.0) > 0.5) L.c0 = uBlack;
-  L.fl = vec2(up * smoothstep(0.0, 2.0, d) * (1.0 - smoothstep(112.0, 116.0, d)), 0.0);
+  // 標誌：每 100 × 100 人一塊，各有顏色與明滅週期。「各色标志」是原著；圖形（圓、環、菱形、方框）、顏色的選擇與
+  // 明滅節奏是本專案的詮釋
+  ivec2 tile = c / 100;
+  vec2 q = vec2(c - tile * 100) - 49.5;
+  float sh = hashc(tile, 41), R = 30.0 + 14.0 * hashc(tile, 42), rq = length(q);
+  float m = sh < 0.3 ? step(rq, R)
+          : sh < 0.55 ? step(abs(rq - 0.75 * R), 0.25 * R)
+          : sh < 0.8 ? step(abs(q.x) + abs(q.y), 1.2 * R)
+          : step(0.55 * R, max(abs(q.x), abs(q.y))) * step(max(abs(q.x), abs(q.y)), R);
+  int ci = int(hashc(tile, 43) * 5.0);
+  L.c0 = ci == 0 ? C_RED : ci == 1 ? C_YELLOW : ci == 2 ? C_BLUE : ci == 3 ? C_LIME : uWhite;
+  float ph = fract((T - 24.0 - lag) / (3.0 + 4.0 * hashc(tile, 44)) + hashc(tile, 45));
+  L.fl = vec2(up * m * smoothstep(0.0, 0.06, ph) * (1.0 - smoothstep(0.55, 0.61, ph)) * smoothstep(24.0, 24.8, T), 0.0);
 }
 
 // 每名士兵的外觀 = cellBase（部件類型；電路區直接讀模擬結果）＋ cellPattern（其餘依部件類型的程序化運算圖樣）。
@@ -175,8 +213,8 @@ void cellPattern(ivec2 c, inout Look L) {
     // 運算器：2 × 2 人一組、每秒 4 拍，全陣最劇烈（原著：「像一片燃燒的火藥」）
     L.fl = bitFlags(blockBit(c, c / 2, t * 4.0, 0.25, 0.2), up);
   } else if (type == Z_RAM) {
-    // 內存：8 人一個字、4 排一列，字逐列寫入（寫入點由南往北掃過）；15% 的人與所屬的字相反
-    L.fl = bitFlags(blockBit(c, ivec2(c.x / 8, c.y / 4), t * 0.7 - float(row / 4) / 12.0, 0.25, 0.15), up);
+    // 內存：8 人一個字、4 排一列，字逐列寫入（寫入點由南往北掃過）；多色旗（見 colorFlags）
+    colorFlags(c, ivec2(c.x / 8, c.y / 4), t * 0.7 - float(row / 4) / 12.0, 0.25, up, L);
   } else if (type == Z_CACHE) {
     // 快取：同樣逐列寫入，字較小、寫得更快
     L.fl = bitFlags(blockBit(c, ivec2(c.x / 8, c.y / 2), t * 2.0 - float(row / 2) / 24.0, 0.5, 0.15), up);
@@ -1574,7 +1612,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
     far.material = out && farFront ? farFront : farBack;
   }
 
-  // 顯示陣列的警報：從場景時間 t 起黑白旗交替起落；null = 關（鏡頭腳本與測試用）
+  // 顯示陣列的紅色警報：從場景時間 t 起閃動；null = 關（鏡頭腳本與測試用）
   const alarm = (t) => { U.uAlarm.value = t ?? 1e9; };
 
   // 測試用：在 GPU 上以與算圖相同的 GLSL 計算指定格子的 cellLook 與 occupied，回傳 [{ fl, c0, c1, kind, type, act, occ }]。
