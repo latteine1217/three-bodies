@@ -32,8 +32,9 @@ PLINTH = (0.3, 1.2)  # 包磚台基：比夯土牆腳外凸 0.3 m、高 1.2 m
 BAND = 0.35  # 台緣磚砌壓沿高
 BALCONY = (10.0, 10.0, 24.0)  # 北面觀台頂面：x 半寬、y 南（接第三層）、y 北；頂高 = TOP
 TOP = TIERS[-1][3]  # 觀台與台頂高度 28 m
-# 踏步：自由視角的擋路射線在腳上 0.5 m、前瞻「本幀步長 + 0.4 m」；兩階合計 < 0.5 m 時射線只會碰到第三階之後的踢面
-# （≥ 2 × TREAD = 0.8 m 外），低幀率（dt 0.1 s）或奔跑時也不會被台階卡住
+# 踏步：自由視角的擋路射線在腳上 0.5 m、前瞻「子步長（≤ 0.3 m，engine/player.js）+ 0.4 m」；兩階合計 < 0.5 m 時
+# 射線只會碰到第三階之後的踢面（≥ 2 × TREAD − NOSE = 0.77 m 外），低幀率（dt 0.1 s）或奔跑時也不會被台階卡住
+# （test_hc_interact 由南面大階梯步行、奔跑上台頂）
 STAIR_W, TREAD, RISE = 10.0, 0.4, 0.245  # RISE 為上限，各段取整數階
 CHEEK = 1.0  # 階梯兩側的磚砌垂帶寬
 LANDING = 2.5  # 第一段階梯的中途平台深
@@ -583,11 +584,21 @@ def step(acc, y, z_base, z_top, rng, depth=TREAD):
     前緣的陰影讓遠看也分得出一階一階。各塊各取一段貼圖、高度差 ±4 mm（踏面高度上限仍為 RISE）。"""
     hw = STAIR_W / 2
     g = 0.006
-    for a0, a1 in split_run(-hw, hw, rng, 1.6, 3.2, first=rng.uniform(0.4, 1.0)):
+    runs = split_run(-hw, hw, rng, 1.6, 3.2, first=rng.uniform(0.4, 1.0))
+    for a0, a1 in runs:
         uv = uv_shift(rng.uniform(0, 4), rng.uniform(0, 4))
         zt = z_top - rng.uniform(0.0, 0.008)
         block(acc, "Stone", a0 + g, a1 - g, y, y + depth, z_base, zt - SLAB, skip=("b", "t", "N"), uv=uv)
         block(acc, "Stone", a0 + g, a1 - g, y - NOSE, y + depth, zt - SLAB, zt, uv=uv)
+    for _, x in runs[:-1]:
+        seam_bed(acc, x, g, y - NOSE, y + depth, z_top - SLAB, z_top - 0.008)
+
+
+def seam_bed(acc, x, g, y0, y1, z0, z_low):
+    """石縫底的灰漿條：比兩側最低的石面再低 4 mm（縫看得出來），左右各伸入石塊 1 cm。踏步石原本只隔 1.2 cm 的縫、
+    縫一路通到階底，自由視角的貼地射線落進縫裡就往下掉、卡在下一階的鼻緣（review hc-polish 第 2 項）。
+    灰漿條與石塊互相穿插而不共面：前後各內縮 4 mm，側面在石塊裡。"""
+    block(acc, "Stone", x - g - 0.01, x + g + 0.01, y0 + 0.004, y1 - 0.004, z0 + 0.004, z_low - 0.004)
 
 
 def stair_flight(acc, y_start, z_base, height, rng, landing_at=None):
@@ -608,9 +619,12 @@ def stair_flight(acc, y_start, z_base, height, rng, landing_at=None):
             z += rise
         rail_pts.append(((y_a, z_a), (y, z)))
         if k < len(parts) - 1:  # 中途平台：大塊石板
-            for a0, a1 in split_run(-hw, hw, rng, 2.0, 3.4):
+            runs = split_run(-hw, hw, rng, 2.0, 3.4)
+            for a0, a1 in runs:
                 block(acc, "Stone", a0 + 0.006, a1 - 0.006, y, y + LANDING, z_base, z, skip=("b",),
                       uv=uv_shift(rng.uniform(0, 4), rng.uniform(0, 4)))
+            for _, x in runs[:-1]:
+                seam_bed(acc, x, 0.006, y, y + LANDING, z - SLAB, z)
             rail_pts.append(((y, z), (y + LANDING, z)))
             y += LANDING
     for s in (-1, 1):  # 垂帶：頂面高出踏步 0.3 m，順著階梯斜上
@@ -1677,7 +1691,13 @@ def build_platform(origin_y, soldier, palette, tunics):
     objs = acc.build(mats, root)
     stats = {"messengers": n_soldiers, "flag_bearers": n_flags, "banners": n_banners, "figure_tris": fig_tris,
              "messenger_tris": msg_tris}
+    loose = {}
     for o in objs:
         o.data.calc_loop_triangles()
         stats[o.name] = len(o.data.loop_triangles)
+        used = {i for p in o.data.polygons for i in p.vertices}
+        if len(used) < len(o.data.vertices):
+            loose[o.name] = len(o.data.vertices) - len(used)
+    if loose:  # 不連任何面的孤點（review hc-polish 第 8 項）：glTF 匯出會丟掉，但掃 .blend 頂點的腳本會被干擾
+        raise RuntimeError(f"城樓物件有孤立頂點：{loose}")
     return root, objs, stats

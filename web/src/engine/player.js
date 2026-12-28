@@ -5,6 +5,9 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js';
 
 const EYE = 1.7, WALK = 4, RUN = 14, JUMP = 5.5, GRAVITY = 12, STEP = 0.7;
+// 每幀的水平移動切成 ≤ SUBSTEP 的子步，每步各自檢查擋路與貼地：擋路射線前瞻「步長 + 0.4 m」，奔跑（14 m/s、dt 0.05 s
+// 一步 0.7 m）時會碰到第三階的踢面而停在台階前（人列計算機城樓南面大階梯，review hc-polish 第 2 項）
+const SUBSTEP = 0.3;
 const DOWN = new THREE.Vector3(0, -1, 0);
 
 export class Player {
@@ -79,18 +82,23 @@ export class Player {
     if (k.has('KeyD')) move.add(right);
     if (k.has('KeyA')) move.sub(right);
     if (move.lengthSq() > 0) {
-      const dist = (k.has('ShiftLeft') || k.has('ShiftRight') ? RUN : WALK) * dt;
+      const total = (k.has('ShiftLeft') || k.has('ShiftRight') ? RUN : WALK) * dt;
+      const n = Math.ceil(total / SUBSTEP), dist = total / n;
       move.normalize();
-      // 先整體移動，不行再沿兩軸分別嘗試（貼牆滑動）
-      for (const d of [move, new THREE.Vector3(move.x, 0, 0), new THREE.Vector3(0, 0, move.z)]) {
-        if (d.lengthSq() < 1e-6) continue;
-        const dn = d.clone().normalize();
-        const nx = this.feet.x + dn.x * dist, nz = this.feet.z + dn.z * dist;
-        const g = this.groundAt(nx, this.feet.y, nz);
-        if (this.blocked(this.feet, dn, dist) || g === null || g > this.feet.y + STEP) continue;
-        this.feet.x = nx;
-        this.feet.z = nz;
-        break;
+      for (let i = 0; i < n; i++) {
+        // 先整體移動，不行再沿兩軸分別嘗試（貼牆滑動）
+        for (const d of [move, new THREE.Vector3(move.x, 0, 0), new THREE.Vector3(0, 0, move.z)]) {
+          if (d.lengthSq() < 1e-6) continue;
+          const dn = d.clone().normalize();
+          const nx = this.feet.x + dn.x * dist, nz = this.feet.z + dn.z * dist;
+          const g = this.groundAt(nx, this.feet.y, nz);
+          if (this.blocked(this.feet, dn, dist) || g === null || g > this.feet.y + STEP) continue;
+          this.feet.x = nx;
+          this.feet.z = nz;
+          // 站在地上時跨上台階：下一子步的擋路射線要從新的腳高出發（下階交給下方的重力）
+          if (this.onGround && g > this.feet.y) this.feet.y = g;
+          break;
+        }
       }
     }
     if (this.jumpQueued && this.onGround) {

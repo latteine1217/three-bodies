@@ -443,6 +443,36 @@ console.log('=== 7. 建築材質：貼圖、UV 與風化表 ===');
     const py = m ? m.slice(1).map(Number) : null;
     check(py && WX_GRID && py[0] === WX_GRID.lift0 && py[1] === WX_GRID.lift && py[2] === WX_GRID.panel,
       `版築格網 tower.py ${JSON.stringify(py)} 與 weathering.js WX_GRID ${JSON.stringify(WX_GRID)} 一致`);
+    // 只比常數抓不到「改了程式沒重建 glb」或著色器座標公式與幾何錯開（review hc-polish 第 6、9 項：切向加 1e-5 使
+    // 南北牆的 s 偏 3.3 cm）。改以 platform.glb 的夯土版塊頂點核對：牆面上的版界高度落在 lift0 + k·lift，
+    // 版塊的豎邊在著色器的豎縫上（s 以 weathering.js 的 WX_TANGENT 運算式在 JS 求值；世界座標 = 網格座標 + 根節點平移）
+    const { WX_TANGENT } = await import('../src/scenes/human_computer/weathering.js');
+    const glsl = { vec2: (a, b) => [a, b], dot: (a, b) => a[0] * b[0] + a[1] * b[1],
+      normalize: (a) => { const l = Math.hypot(a[0], a[1]); return [a[0] / l, a[1] / l]; } };
+    const tangent = new Function('h', 'vec2', 'dot', 'normalize', `return ${WX_TANGENT};`);
+    const b = fs.readFileSync(path.join(DIR, 'platform.glb'));
+    const jj = JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString());
+    const rootT = (jj.nodes.find((n) => n.name === 'Platform')?.translation) ?? [0, 0, 0];
+    const earth = readGlb(path.join(DIR, 'platform.glb')).PlatformEarth;
+    let nv = 0, onGrid = 0, nj = 0, onJoint = 0;
+    const fr = (x) => Math.abs(x - Math.round(x));
+    for (let t = 0; t < earth.I.length; t += 3) {
+      const P3 = [0, 1, 2].map((k) => vtx(earth, earth.I[t + k]).map((x, c) => x + rootT[c]));
+      const n = cross(sub(P3[1], P3[0]), sub(P3[2], P3[0])), len = Math.hypot(...n);
+      // 只看版塊朝外（與背面）的大面（牆面收分 8%，|n.y| ≈ 0.08）：版與版之間 2.5 cm 寬的側面法線沿牆，不是著色器畫豎縫的面
+      if (len < 0.2 || Math.abs(n[1] / len) > 0.15) continue;
+      const tw = tangent([-n[2] / len, n[0] / len], glsl.vec2, glsl.dot, glsl.normalize);
+      const li = Math.floor(((P3[0][1] + P3[1][1] + P3[2][1]) / 3 - WX_GRID.lift0) / WX_GRID.lift);
+      for (const p of P3) {
+        nv++;
+        if (fr((p[1] - WX_GRID.lift0) / WX_GRID.lift) < 0.002) onGrid++;
+        nj++;
+        if (fr((p[0] * tw[0] + p[2] * tw[1]) / WX_GRID.panel + 0.5 * (((li % 2) + 2) % 2)) < 0.002) onJoint++;
+      }
+    }
+    check(nv > 5000 && onGrid / nv > 0.85 && onJoint / nj > 0.8,
+      `platform.glb 夯土牆面 ${nv} 個頂點：高度在版界上 ${(100 * onGrid / nv).toFixed(1)}%（需 > 85%）、`
+      + `在著色器豎縫上（±6 mm）${(100 * onJoint / nj).toFixed(1)}%（需 > 80%；其餘為牆角；切向偏 1e-5 時約 32%）`);
   }
   const missing = WEATHER ? Object.keys(WEATHER).filter((k) => !found.has(k)) : [];
   check(WEATHER !== null && missing.length === 0, `WEATHER 表的材質都在 glb 內（找不到：${JSON.stringify(missing)}）`);
@@ -482,6 +512,190 @@ console.log('=== 8. 鼓樓朱漆柱的頂點法線：側面水平（不與端面
   }
   check(mi >= 0 && side > 100 && tilted === 0,
     `clock.glb ClockColumn（網格 ${names.join('、') || '無'}）：${side} 個側面三角形中頂點法線 |n.y| > 0.1 的 ${tilted} 個（需 0；最大 |n.y| ${worst.toFixed(2)}）`);
+}
+
+console.log('=== 9. 城樓人物與鼓樓的離線幾何（review hc-polish 第 1、3、4、5、7 項）===');
+{
+  // glb 的網格名是 mesh 資料名，鼓樓上檐物件叫 ClockRoof（mesh 另有名字）：以節點名取網格
+  const byNode = (file) => {
+    const b = fs.readFileSync(file);
+    const j = JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString());
+    const meshes = readGlb(file), out = {};
+    for (const n of j.nodes) if (n.mesh !== undefined) out[n.name] = meshes[j.meshes[n.mesh].name];
+    return out;
+  };
+  const tris = (m) => { const T = []; for (let t = 0; t < m.I.length; t += 3) T.push([vtx(m, m.I[t]), vtx(m, m.I[t + 1]), vtx(m, m.I[t + 2])]); return T; };
+  // 鉛直射線用的 xz 格子索引：三角形登記在它 xz 外框涵蓋的格子
+  const grid = (T, cell = 0.25) => {
+    const G = new Map(), key = (i, k) => `${i},${k}`;
+    T.forEach((t, n) => {
+      const xs = t.map((p) => p[0]), zs = t.map((p) => p[2]);
+      for (let i = Math.floor(Math.min(...xs) / cell); i <= Math.floor(Math.max(...xs) / cell); i++)
+        for (let k = Math.floor(Math.min(...zs) / cell); k <= Math.floor(Math.max(...zs) / cell); k++) {
+          if (!G.has(key(i, k))) G.set(key(i, k), []);
+          G.get(key(i, k)).push(n);
+        }
+    });
+    // (x, z) 處由上往下第一個表面的高度（沒有時 null）；below：只找低於此高度的表面
+    return (x, z, below = 1e9) => {
+      let best = null;
+      for (const n of G.get(key(Math.floor(x / cell), Math.floor(z / cell))) ?? []) {
+        const t = rayTri([x, below, z], [0, -1, 0], ...T[n]);
+        if (t >= 0 && (best === null || below - t > best)) best = below - t;
+      }
+      return best;
+    };
+  };
+
+  // 1. 鼓樓：斗栱、撩檐枋、椽、牆、柱（匯出時依材質併成 Clock{Black,Column,Wood,Plaster}Mesh）不可穿出瓦面
+  //    （ClockRoofMesh，上檐與腰檐各為一個連通塊）。只看低於該屋面最高點的頂點：上層屋身穿過腰檐的開口往上長，
+  //    高過腰檐屋脊線，不算。舊版上層斗栱與撩檐枋穿出上檐 55 cm
+  {
+    const C = byNode(path.join(DIR, 'clock.glb'));
+    const parts = ['ClockBlackMesh', 'ClockColumnMesh', 'ClockWoodMesh', 'ClockPlasterMesh'];
+    const R = C.ClockRoofMesh;
+    if (!R || parts.some((k) => !C[k])) check(false, `clock.glb 缺少 ClockRoofMesh 或 ${parts.join('、')}`);
+    else {
+      const comp = components(R), G = new Map();
+      for (let t = 0; t < comp.length; t++) { if (!G.has(comp[t])) G.set(comp[t], []); G.get(comp[t]).push(t); }
+      const roofs = [...G.values()].filter((ts) => ts.length > 200).map((ts) => ts.map((t) => [0, 1, 2].map((k) => vtx(R, R.I[3 * t + k]))));
+      for (const T of roofs) {
+        const top = grid(T), ymax = Math.max(...T.flat().map((p) => p[1])), ymin = Math.min(...T.flat().map((p) => p[1]));
+        let n = 0, out = 0, worst = 0;
+        for (const name of parts) {
+          const m = C[name];
+          for (let i = 0; i < m.P.length / 3; i++) {
+            const p = vtx(m, i);
+            if (p[1] >= ymax) continue;
+            const y = top(p[0], p[2]);
+            if (y === null) continue;
+            n++;
+            if (p[1] > y + 0.01) { out++; worst = Math.max(worst, p[1] - y); }
+          }
+        }
+        check(roofs.length >= 2 && n > 100 && out === 0, `clock.glb 屋面（簷口 ${ymin.toFixed(2)} m、頂 ${ymax.toFixed(2)} m）下方 ${n} 個構件頂點中穿出瓦面 ${out} 個（需 0；最多 ${(100 * worst).toFixed(1)} cm）`);
+      }
+    }
+  }
+
+  // 人物站位（figures.py build_figures；城樓局部座標 x、y、繞 z 轉角）。glb 網格座標 = (x, z, −y)，台頂 y = 28
+  const TOP = 28, ex = 0, ey = 22.6;
+  const FIGS = {
+    emperor: [ex, ey, 0], canopy_bearer: [ex - 0.75, ey - 0.75, -45], guard0: [-2.3, ey - 0.3, 0], guard1: [2.3, ey - 0.3, 0],
+    guard2: [-4.6, ey - 3.6, 0.2 * 180 / Math.PI], guard3: [4.6, ey - 3.6, -0.2 * 180 / Math.PI],
+    official0: [-1.4, ey - 3.4, 0.15 * 180 / Math.PI], official1: [0.3, ey - 3.9, 0], official2: [1.9, ey - 3.3, -0.2 * 180 / Math.PI],
+    signal_officer: [4.3, ey + 0.4, -25], newton: [-5.0, 16.6, 160], von_neumann: [-6.0, 17.4, -128],
+  };
+  const Pm = byNode(path.join(DIR, 'platform.glb'));
+  const FIGMAT = ['PlatformFigSkin', 'PlatformFigures', 'PlatformFigSilk', 'PlatformFigLacquer', 'PlatformBronze'];
+  // 人物局部座標（面向 +y、腳底 z = 0）：glb 點 → [x, y, z]
+  const local = (name, p) => {
+    const [fx, fy, deg] = FIGS[name], a = -deg * Math.PI / 180, dx = p[0] - fx, dy = -p[2] - fy;
+    return [dx * Math.cos(a) - dy * Math.sin(a), dx * Math.sin(a) + dy * Math.cos(a), p[1] - TOP];
+  };
+  const near = (name, p, r) => { const q = local(name, p); return Math.hypot(q[0], q[1]) < r; };
+
+  // 4. 每個主要人物在腳底到 1.6 m 間每 4 mm 的水平切片都有三角形（舊版馮·諾伊曼褲管回縮，鞋與褲之間 8 mm 全空）
+  {
+    const H = 1.6, dz = 0.004, gaps = [];
+    for (const name of Object.keys(FIGS)) {
+      const cov = new Uint8Array(Math.round(H / dz));
+      for (const mn of FIGMAT) {
+        const m = Pm[mn];
+        for (let t = 0; t < m.I.length; t += 3) {
+          const ps = [0, 1, 2].map((k) => vtx(m, m.I[t + k]));
+          if (!ps.every((p) => near(name, p, 0.45))) continue;
+          const ys = ps.map((p) => p[1] - TOP);
+          for (let k = Math.max(0, Math.ceil(Math.min(...ys) / dz)); k <= Math.min(cov.length - 1, Math.floor(Math.max(...ys) / dz)); k++) cov[k] = 1;
+        }
+      }
+      const empty = [...cov.keys()].filter((k) => k > 0 && !cov[k]);
+      if (empty.length) gaps.push(`${name} ${(empty[0] * dz).toFixed(3)}~${(empty[empty.length - 1] * dz).toFixed(3)} m（${empty.length} 片）`);
+    }
+    check(gaps.length === 0, `12 名主要人物 0~1.6 m 的水平切片沒有空帶（${gaps.join('；') || '無'}）`);
+  }
+
+  // 3. 華蓋侍從兩手握住傘柄：柄是 FigLacquer 中顏色 (0.25, 0.04, 0.02)、高 > 1.5 m 的連通塊（同色的傘骨是橫的），
+  //    以上下兩端環的中心為軸。軸 2.1 cm 半徑外 1.5 cm 內的皮膚頂點沿柄分成上下兩群（兩隻手）。
+  //    舊版侍從為兒童體型，握點超出臂長，手離柄最近 4.6 cm
+  {
+    const L = Pm.PlatformFigLacquer, comp = components(L), G = new Map();
+    for (let t = 0; t < comp.length; t++) {
+      const i = L.I[3 * t], c = [0, 1, 2].map((k) => L.color[i * L.cn + k]);
+      if (Math.abs(c[0] - 0.25) > 0.01 || Math.abs(c[1] - 0.04) > 0.01 || Math.abs(c[2] - 0.02) > 0.01 || !near('canopy_bearer', vtx(L, i), 1.5)) continue;
+      if (!G.has(comp[t])) G.set(comp[t], []);
+      G.get(comp[t]).push(...[0, 1, 2].map((k) => vtx(L, L.I[3 * t + k])));
+    }
+    const poles = [...G.values()].filter((ps) => Math.max(...ps.map((p) => p[1])) - Math.min(...ps.map((p) => p[1])) > 1.5);
+    let msg = `傘柄 ${poles.length} 支`, ok = poles.length === 1;
+    if (ok) {
+      const pole = poles[0], ylo = Math.min(...pole.map((p) => p[1])), yhi = Math.max(...pole.map((p) => p[1]));
+      const mean = (sel) => { const q = pole.filter(sel); return [0, 1, 2].map((k) => q.reduce((s, p) => s + p[k], 0) / q.length); };
+      const a = mean((p) => p[1] < ylo + 0.05), b = mean((p) => p[1] > yhi - 0.05), d = sub(b, a), dl = Math.hypot(...d), u = d.map((x) => x / dl);
+      const S = Pm.PlatformFigSkin, ts = [];
+      for (let i = 0; i < S.P.length / 3; i++) {
+        const p = vtx(S, i);
+        if (!near('canopy_bearer', p, 0.9)) continue;
+        const w = sub(p, a), t = dot(w, u);
+        if (t < 0 || t > dl) continue;
+        if (Math.hypot(...sub(w, u.map((x) => x * t))) < 0.021 + 0.015) ts.push(t);
+      }
+      ts.sort((x, y) => x - y);
+      const groups = [];
+      for (const t of ts) { if (!groups.length || t - groups[groups.length - 1].at(-1) > 0.06) groups.push([]); groups[groups.length - 1].push(t); }
+      const big = groups.filter((g) => g.length >= 5);
+      ok = big.length >= 2;
+      msg += `（長 ${dl.toFixed(2)} m），柄 1.5 cm 內的皮膚頂點 ${ts.length} 個、沿柄分 ${big.length} 群（${big.map((g) => `${g.length} 點`).join('、')}；需 ≥ 2 群各 ≥ 5 點）`;
+    }
+    check(ok, `華蓋侍從兩手握住傘柄：${msg}`);
+  }
+
+  // 5a. 皇帝佩劍的劍柄（腰以上的青銅：鐔、劍首）不穿過寬袖（FigSilk）：線段（三角形的邊）與三角形相交（舊版劍首戳出左袖正面）
+  // 5b. 文官雙手執笏、左右對稱：袖子（0.6~1.4 m）左右最外緣差 < 4 cm（舊版 official1 右袖模擬出一角尖刺，差 5.8 cm）
+  {
+    const segTri = (p, q, t) => { const d = sub(q, p), s = rayTri(p, d, ...t); return s > 0 && s < 1; };
+    const pick = (mn, name, r, zlo, zhi) => tris(Pm[mn]).filter((t) => t.every((p) => near(name, p, r) && p[1] - TOP > zlo && p[1] - TOP < zhi));
+    const hilt = pick('PlatformBronze', 'emperor', 0.6, 0.7, 1.6), silk = pick('PlatformFigSilk', 'emperor', 0.8, 0.5, 1.7);
+    let hits = 0;
+    for (const A of hilt) for (const B of silk) {
+      for (const [X, Y] of [[A, B], [B, A]]) for (let e = 0; e < 3; e++) if (segTri(X[e], X[(e + 1) % 3], Y)) hits++;
+    }
+    check(hilt.length > 10 && silk.length > 1000 && hits === 0, `皇帝劍柄（${hilt.length} 個青銅三角形）與寬袖（${silk.length} 個）相交 ${hits} 處（需 0）`);
+    const asym = [];
+    for (const name of ['official0', 'official1', 'official2', 'emperor']) {
+      let mx = -1, mn = 1;
+      for (const m of ['PlatformFigures', 'PlatformFigSilk'].map((k) => Pm[k])) for (let i = 0; i < m.P.length / 3; i++) {
+        const p = vtx(m, i);
+        if (!near(name, p, 0.6)) continue;
+        const q = local(name, p);
+        if (q[2] < 0.6 || q[2] > 1.4) continue;
+        mx = Math.max(mx, q[0]); mn = Math.min(mn, q[0]);
+      }
+      asym.push([name, mx + mn]);
+    }
+    check(asym.every(([, d]) => Math.abs(d) < 0.04), `雙手居中的人物袖子左右最外緣差：${asym.map(([n, d]) => `${n} ${(100 * d).toFixed(1)} cm`).join('、')}（需 < 4 cm）`);
+  }
+
+  // 7. 旗桿底著地：PlatformWood 中高 > 5 m、粗 < 15 cm 的直立連通塊（16 名旗手的大旗），桿底到下方台面 ≤ 1 cm
+  //    （舊版旗手的大旗桿底在台面上 5 cm）
+  {
+    const W = Pm.PlatformWood, comp = components(W), C = new Map();
+    for (let t = 0; t < comp.length; t++) { if (!C.has(comp[t])) C.set(comp[t], []); C.get(comp[t]).push(t); }
+    const floorT = ['PlatformPaving', 'PlatformStone', 'PlatformEarth', 'PlatformBrick', 'PlatformPlaster'].flatMap((k) => (Pm[k] ? tris(Pm[k]) : []));
+    const floor = grid(floorT, 1.0);
+    let n = 0;
+    const bad = [];
+    for (const ts of C.values()) {
+      const ps = ts.flatMap((t) => [0, 1, 2].map((k) => vtx(W, W.I[3 * t + k])));
+      const lo = [0, 1, 2].map((k) => Math.min(...ps.map((p) => p[k]))), hi = [0, 1, 2].map((k) => Math.max(...ps.map((p) => p[k])));
+      if (hi[1] - lo[1] < 5 || hi[0] - lo[0] > 0.15 || hi[2] - lo[2] > 0.15) continue;
+      n++;
+      const base = ps.filter((p) => p[1] < lo[1] + 0.01), cx = base.reduce((s, p) => s + p[0], 0) / base.length, cz = base.reduce((s, p) => s + p[2], 0) / base.length;
+      const f = floor(cx, cz, lo[1] + 0.5);
+      if (f === null || Math.abs(lo[1] - f) > 0.01) bad.push(`(${cx.toFixed(1)}, ${cz.toFixed(1)}) ${f === null ? '下方沒有台面' : `離台面 ${(100 * (lo[1] - f)).toFixed(1)} cm`}`);
+    }
+    check(n >= 16 && bad.length === 0, `${n} 支大旗旗桿的桿底著地（不著地：${bad.slice(0, 4).join('；') || '無'}${bad.length > 4 ? ` 等 ${bad.length} 支` : ''}）`);
+  }
 }
 
 console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');

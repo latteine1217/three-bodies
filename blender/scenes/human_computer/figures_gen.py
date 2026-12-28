@@ -291,26 +291,48 @@ class Body:
         return n
 
 
-def shell(body, keep, offset, smooth=6, min_d=0.008, fold=None):
+def shell(body, keep, offset, smooth=6, min_d=0.008, fold=None, rim=False, own=False):
     """由人體表面長出貼身的衣服：取 keep(頂點) 為真的面，沿法線外推 offset（可為函數 f(co)），
-    再平滑 smooth 次（去掉肌肉與骨骼的起伏），每次平滑後推回人體外 min_d。fold(co) → 額外外推（褶）。"""
+    再平滑 smooth 次（去掉肌肉與骨骼的起伏），每次平滑後推回人體外 min_d。fold(co) → 額外外推（褶）。
+    rim=True：開口的邊界（褲管、袖口）只沿邊界線平滑，不跟著整片平滑：後者使開口沿肢體回縮，與鞋、袖口之間
+    露出空隙（review hc-polish 第 4 項，馮·諾伊曼）。
+    own=True：只推離取出的那片人體表面：推離整個人體時，橫在身前的手臂會把軀幹的衣面吸過去，拉出長條破面
+    （第 3 項，華蓋侍從）。
+    兩者預設關閉：皇帝的上衣在寬袖下的腋窩一帶，開了反而皺出更多反面（面朝外比例 95.9% → 94.2%）。"""
     src = body.bm
     bm = bmesh.new()
-    vmap = {}
+    own_bm = bmesh.new()
+    vmap, omap = {}, {}
     for f in src.faces:
         if not all(keep(v) for v in f.verts):
             continue
-        vs = []
+        vs, os_ = [], []
         for v in f.verts:
             if v.index not in vmap:
                 off = offset(v.co) if callable(offset) else offset
                 vmap[v.index] = bm.verts.new(v.co + v.normal * off)
+                omap[v.index] = own_bm.verts.new(v.co)
             vs.append(vmap[v.index])
+            os_.append(omap[v.index])
         bm.faces.new(vs)
+        own_bm.faces.new(os_)
     bm.verts.ensure_lookup_table()
+    tree = BVHTree.FromBMesh(own_bm) if own else body.bvh
+    own_bm.free()
+    inner = [v for v in bm.verts if not (rim and v.is_boundary)]
+    # 邊界點與邊界上的兩鄰點平均（切口的鋸齒抹平）。用 Taubin 的 λ/μ 兩步（先 +0.5 再 −0.53）：
+    # 單純平均會讓封閉的開口一圈圈縮小、勒進身體
+    edge = [(v, [e.other_vert(v) for e in v.link_edges if e.is_boundary]) for v in bm.verts if rim and v.is_boundary]
     for _ in range(smooth):
-        bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=0.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
-        body.push_out(bm, min_d)
+        bmesh.ops.smooth_vert(bm, verts=inner, factor=0.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+        for lam in (0.5, -0.53):
+            avg = [sum((n.co for n in ns), Vector()) / len(ns) if ns else v.co.copy() for v, ns in edge]
+            for (v, _), a in zip(edge, avg):
+                v.co = v.co.lerp(a, lam)
+        for v in bm.verts:
+            p, nor, _, _ = tree.find_nearest(v.co)
+            if p is not None and (v.co - p).dot(nor) < min_d:
+                v.co = p + nor * min_d
     if fold is not None:
         bm.normal_update()
         for v in bm.verts:
@@ -867,8 +889,9 @@ def near_wrist(body, v, d=0.05):
     return min((v.co - body.pt(f"hand_{s}")).length for s in "lr") < d
 
 
-def upper(body, zw, sleeves="none", offset=0.035, min_d=0.022, smooth=40, neck=0.0):
-    """上衣（軀幹＋上臂，sleeves = "narrow" 時含前臂到手腕）：人體外推後平滑。neck > 0 時連頸的下段（盆領）。"""
+def upper(body, zw, sleeves="none", offset=0.035, min_d=0.022, smooth=40, neck=0.0, **kw):
+    """上衣（軀幹＋上臂，sleeves = "narrow" 時含前臂到手腕）：人體外推後平滑。neck > 0 時連頸的下段（盆領）。
+    kw 傳給 shell（rim、own）。"""
     P = body.part
     zn = body.pt("neck_01").z + neck
 
@@ -881,7 +904,7 @@ def upper(body, zw, sleeves="none", offset=0.035, min_d=0.022, smooth=40, neck=0
         if p == "farm" and sleeves == "narrow":
             return not near_wrist(body, v, 0.035)
         return False
-    return shell(body, keep, offset, smooth=smooth, min_d=min_d)
+    return shell(body, keep, offset, smooth=smooth, min_d=min_d, **kw)
 
 
 def shoes(acc, body, color, mat=CLOTH, offset=0.012, up=0.05):
@@ -969,9 +992,10 @@ def clap_hands(rig, h=1.18):
 
 
 def robe_body(acc, b, zw, mat, upper_c, skirt_c, edge_c, sleeve_depth, skirt_len, back=0.0, flare=0.4,
-              collar_c=None, sleeve_edge=None, seed=0):
-    """深衣／冕服的衣身：上衣、下裳（模擬）、寬袖（模擬）、交領。回傳衣面（Surf）與下裳 bmesh。"""
-    up = upper(b, zw)
+              collar_c=None, sleeve_edge=None, seed=0, **kw):
+    """深衣／冕服的衣身：上衣、下裳（模擬）、寬袖（模擬）、交領。回傳衣面（Surf）、下裳 bmesh 與兩袖 bmesh。
+    kw 傳給上衣的 shell（rim、own；文官用：預設的上衣在袖窿一帶把模擬的寬袖頂出一角尖刺，review hc-polish 第 5 項）。"""
+    up = upper(b, zw, **kw)
     body_collider(b)
     floor_collider()
     n, rows = 80, 30
@@ -988,7 +1012,7 @@ def robe_body(acc, b, zw, mat, upper_c, skirt_c, edge_c, sleeve_depth, skirt_len
         put(acc, mat, s, ring_color(sn, srows, upper_c, sleeve_edge or edge_c, k_edge=3))
     surf = Surf(up, sk)
     collar(acc, mat, surf, b, collar_c or edge_c)
-    return surf, sk
+    return surf, sk, sl
 
 
 def emperor():
@@ -1003,7 +1027,7 @@ def emperor():
     zw = b.pt("spine_01").z
     add_body(acc, b, f, ("head", "neck", "hand"))
     mustache(acc, f, beard=0.13)
-    surf, sk = robe_body(acc, b, zw, "FigSilk", BLACK_ROBE, RED_SKIRT, (0.16, 0.035, 0.015), 0.48, zw - 0.02,
+    surf, sk, sleeves = robe_body(acc, b, zw, "FigSilk", BLACK_ROBE, RED_SKIRT, (0.16, 0.035, 0.015), 0.48, zw - 0.02,
                          back=0.3, collar_c=VERMILION, sleeve_edge=VERMILION, seed=1.0)
     shoes(acc, b, VERMILION)
     c = (0.0, b.section(zw)[1])
@@ -1041,17 +1065,38 @@ def emperor():
         sweep_path = [(s * 0.072, cy, top - 0.03), (s * (f.half_w + 0.004), f.eye.y - 0.04, f.eye.z - 0.04),
                       (s * 0.055, f.eye.y - 0.02, f.lip_bot - 0.025), tuple(chin)]
         tower.sweep(acc, CLOTH, sweep_path, [0.0028] * 4, [0.0028] * 4, n=5, color=VERMILION)  # 纓
-    # 長劍：佩於左腰（-X），劍首向前上，鞘斜向後下
-    guard = Vector((-0.24, 0.1, zw - 0.04))
-    tip = Vector((-0.32, -0.72, 0.05))
+    # 長劍：佩於左腰（-X），劍首向前上，鞘斜向後下。寬袖垂在左腰前，劍柄、劍首不可穿過袖面（原本青銅劍首在胸前
+    # 戳出袖子正面，review hc-polish 第 5 項；漆鞘往後穿出袖子背面是袖子搭在鞘上，不算）。在原位置附近找與兩袖都不相交的
+    trees = [BVHTree.FromBMesh(s) for s in sleeves]
+    cands = [(gx, gy, tilt) for gx in (-0.24, -0.28, -0.32, -0.36, -0.2) for gy in (0.1, 0.04, -0.02, -0.08, -0.14)
+             for tilt in (0.0, 0.15, 0.3, 0.45)]
+    cands.sort(key=lambda c: abs(c[0] + 0.24) + abs(c[1] - 0.1) + 0.3 * c[2])
+    for gx, gy, tilt in cands:
+        guard = Vector((gx, gy, zw - 0.04))
+        tip = Vector((gx - 0.08, gy - 0.82, 0.05 + tilt))
+        tmp = tower.Acc()
+        sword(tmp, guard, tip, scabbard=False)
+        hit = sum(len(BVHTree.FromBMesh(tmp._bm(m)[0]).overlap(t)) for m in tmp.parts for t in trees)
+        if hit == 0:
+            break
+    else:
+        raise RuntimeError("皇帝佩劍：所有候選位置的劍柄都與寬袖相交")
+    print(f"=== emperor sword: guard ({gx}, {gy}), tilt {tilt} ===")
+    sword(acc, guard, tip)
+    return acc
+
+
+def sword(acc, guard, tip, scabbard=True):
+    """長劍：漆鞘 guard → tip、青銅璏與鐔、纏繩劍柄（沿鞘反向 0.24 m）與青銅劍首。scabbard=False 只建劍柄部分
+    （鐔、纏繩、劍首；皇帝佩劍位置的檢查用）。"""
     d = (tip - guard).normalized()
-    tower.beam(acc, LAC, guard, tip, 0.06, 0.026, up=(1, 0, 0), color=LACQUER)
-    tower.bronze_add(acc, tower.beam, tip - d * 0.1, tip, 0.068, 0.034, up=(1, 0, 0))
+    if scabbard:
+        tower.beam(acc, LAC, guard, tip, 0.06, 0.026, up=(1, 0, 0), color=LACQUER)
+        tower.bronze_add(acc, tower.beam, tip - d * 0.1, tip, 0.068, 0.034, up=(1, 0, 0))
     tower.bronze_add(acc, tower.box, tuple(guard - d * 0.01), (0.09, 0.036, 0.036))
     hilt = guard - d * 0.24
     tower.cyl(acc, CLOTH, guard - d * 0.02, hilt, 0.014, 0.014, n=8, color=CORD)
     tower.bronze_add(acc, tower.cyl, hilt, hilt - d * 0.015, 0.03, 0.03, n=12)
-    return acc
 
 
 def official(k):
@@ -1070,8 +1115,8 @@ def official(k):
     zw = b.pt("spine_01").z
     add_body(acc, b, f, ("head", "neck", "hand"))
     mustache(acc, f, beard=beard, color=(0.05, 0.045, 0.04) if k == 2 else HAIR)
-    surf, sk = robe_body(acc, b, zw, CLOTH, color, color, SILK, 0.34, zw - 0.07, back=0.05, flare=0.35,
-                         seed=2.0 + k)
+    surf, sk, _ = robe_body(acc, b, zw, CLOTH, color, color, SILK, 0.34, zw - 0.07, back=0.05, flare=0.35,
+                         seed=2.0 + k, rim=True, own=True)
     shoes(acc, b, HAIR)
     c = (0.0, b.section(zw)[1])
     band(acc, CLOTH, surf, c, zw - 0.02, zw + 0.03, HAIR, rows=2)
@@ -1237,29 +1282,49 @@ def signal_officer():
     return acc
 
 
-CANOPY_TOP = Matrix.Rotation(math.radians(15), 3, "Z") @ Vector((0.75, 0.75, 3.05))  # 傘頂（侍從座標；皇帝頭頂上方）
+# 傘頂（侍從座標）：在皇帝頭頂上方。侍從站在皇帝左後方 (−0.75, −0.75) 並轉 −45° 面向皇帝（figures.py），
+# 傘頂即在正前方 0.75·√2 m：桿從胸前正中斜向前上，兩手都握得到（原本面向正北，傘頂在右前方，左手要橫過身前、
+# 握點超出臂長 10 cm 以上，review hc-polish 第 3 項）
+CANOPY_TOP = Vector((0.0, 0.75 * math.sqrt(2), 3.05))
+CANOPY_GRIP = Vector((0.0, 0.34, 1.1))  # 桿經過胸前此點
+CANOPY_LOW_Z = 0.85  # 桿底（手持、不著地）：再低會碰到下擺
 
 
 def canopy_bearer():
-    """華蓋侍從：短袍（及膝）、窄袖、行縢；雙手斜握長柄，傘蓋撐在皇帝頭頂。"""
+    """華蓋侍從：短袍（及膝）、窄袖、行縢；雙手一上一下握長柄（握點依肩位與臂長求得，握不到即丟錯），
+    傘蓋撐在皇帝頭頂。"""
     robe_c = (0.18, 0.1, 0.06)
-    top = CANOPY_TOP
-    low = Vector((0.24, 0.28, 0.5))
-    d = (top - low).normalized()
-    h1, h2 = low + d * 0.5, low + d * 0.82
+    top, g = CANOPY_TOP, CANOPY_GRIP
+    d = (top - g).normalized()
+    low = g + d * ((CANOPY_LOW_Z - g.z) / d.z)
 
-    def pose(rig):  # 桿在身體右前方：右手握上段、左手跨過身前握下段
+    def pose(rig):  # 右手握上段、左手握下段，手肘向外
         stance(rig, 0.05)
-        grip(rig, "r", h2, d, (-0.6, 1, 0), (0.8, -0.3, 1.0))
-        grip(rig, "l", h1, d, (0.2, 1, 0), (-0.6, -0.3, 1.0))
-    b = human({"age": 0.3, "height": 0.52, "muscle": 0.5, "weight": 0.45}, [("head-oval", 0.3)], pose)
+        _upd()
+        for side, pref, hd, pole in (("r", 0.1, (-0.5, 1, 0), (0.6, -0.2, 0.9)),
+                                     ("l", -0.08, (0.5, 1, 0), (-0.6, -0.2, 0.9))):
+            S = bone_point(rig, f"upperarm_{side}")
+            reach = (bone_point(rig, f"upperarm_{side}", 1) - S).length + \
+                (bone_point(rig, f"lowerarm_{side}", 1) - bone_point(rig, f"lowerarm_{side}")).length
+            a = d
+            h_dir = Vector(hd)
+            h_dir = (h_dir - a * h_dir.dot(a)).normalized()
+            palm = a.cross(h_dir) * (1 if side == "r" else -1)
+            for t in sorted(np.arange(-0.3, 0.41, 0.01), key=lambda t: abs(t - pref)):
+                h = g + d * float(t)
+                if (h - h_dir * 0.072 - palm * 0.024 - S).length <= 0.95 * reach:
+                    break
+            else:
+                raise RuntimeError(f"華蓋侍從 {side} 手握不到傘柄（臂長 {reach:.3f} m）")
+            grip(rig, side, h, d, hd, pole)
+    b = human({"age": 0.5, "height": 0.6, "muscle": 0.5, "weight": 0.45}, [("head-oval", 0.3)], pose)
     acc = tower.Acc()
     f = Face(b)
     zw = b.pt("spine_01").z
     add_body(acc, b, f, ("head", "neck", "hand"))
     bun(acc, f, 0.0)
     knee = b.pt("calf_l").z
-    up = upper(b, zw, "narrow", offset=0.03, min_d=0.02, smooth=30)
+    up = upper(b, zw, "narrow", offset=0.03, min_d=0.02, smooth=30, rim=True, own=True)
     body_collider(b)
     sk = skirt(b, zw, zw - knee - 0.02, flare=0.35, n=64, rows=16, frames=80, bending=1.2, seed=4.0)
     clear_colliders()
@@ -1401,7 +1466,7 @@ def von_neumann():
     f = Face(b)
     zw = b.pt("spine_01").z
     add_body(acc, b, f, ("head", "neck", "hand"), skin=(0.5, 0.33, 0.24), hair=(0.07, 0.05, 0.04), hair_lift=0.006)
-    up = upper(b, zw, "narrow", offset=0.04, min_d=0.03, smooth=40)
+    up = upper(b, zw, "narrow", offset=0.04, min_d=0.03, smooth=40, rim=True)
     N = b.pt("neck_01")
 
     def jacket(p):
@@ -1413,7 +1478,7 @@ def von_neumann():
                 return (0.8, 0.8, 0.78)  # 襯衫
         return suit
     P = b.part
-    pants = shell(b, lambda v: P[v.index] in ("thigh", "calf") and v.co.z > 0.06, 0.03, smooth=30, min_d=0.02)
+    pants = shell(b, lambda v: P[v.index] in ("thigh", "calf") and v.co.z > 0.06, 0.03, smooth=30, min_d=0.02, rim=True)
     body_collider(b)
     sk = skirt(b, zw + 0.02, 0.3, flare=0.22, scale=1.2, n=56, rows=8, frames=60, bending=3.0, seed=6.0)
     clear_colliders()

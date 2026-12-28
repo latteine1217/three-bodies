@@ -435,6 +435,29 @@ const clockGeo = await page.evaluate(() => {
 });
 check(clockGeo.arms > 0 && clockGeo.armSolid === 0, `鼓手手臂 ${clockGeo.arms} 個網格都不參與碰撞（${clockGeo.armSolid} 個在碰撞清單內）`);
 check(clockGeo.drop < 0.05 && clockGeo.top > 2.3, `鼓樓南面階梯到台面的地面高度不下降（最大下降 ${clockGeo.drop.toFixed(2)} m，最高 ${clockGeo.top.toFixed(2)} m）`);
+// review hc-polish 第 2 項：由南面大階梯（階前月台，城樓局部 y = −56.5）朝北步行、奔跑上城樓頂（台頂 28 m，局部 y = −4.5 起；
+// 再往北 0.75 m 是主殿台基的石階與石欄，不在本項）。
+// 直接以固定 dt 呼叫 player.update（0.05 與 0.016 s），不受測試機幀率影響。舊版石縫 1.2 cm、單步前瞻整幀步長，6 例全部卡在階上
+const stairs = await page.evaluate(() => {
+  const d = window.trisolaris.debug, P = d.player, Z0 = 3281;   // 城樓根節點 z（局部 y → 世界 z = Z0 − y）
+  const out = [];
+  for (const [x, dt, run] of [[0, 0.05, false], [1.5, 0.05, false], [-2.0, 0.016, false], [0, 0.016, true], [0.5, 0.05, true], [-3.2, 0.016, true]]) {
+    d.camera.position.set(x, 1.7, Z0 + 56.5);
+    d.camera.lookAt(x, 1.7, 0);
+    P.enable(d.camera);
+    P.keys.clear();
+    P.keys.add('KeyW');
+    if (run) P.keys.add('ShiftLeft');
+    let t = 0;
+    while (t < 40 && P.feet.z > Z0 + 4.4) { P.update(dt); t += dt; }
+    P.keys.clear();
+    out.push({ x, dt, run, t, y: P.feet.y, z: P.feet.z - Z0 });
+  }
+  return out;
+});
+for (const r of stairs) {
+  check(r.y > 27.9 && r.z <= 4.4, `由南面大階梯${r.run ? '奔跑' : '步行'}上城樓頂（x = ${r.x}、dt = ${r.dt}）：${r.t.toFixed(1)} s 後腳高 ${r.y.toFixed(2)} m、局部 y = ${(-r.z).toFixed(2)}（需 > 27.9 m、≥ −4.4：上到台頂 0.1 m）`);
+}
 // 5：勾選「部件標籤」後，C 仍能切回電影鏡頭
 await page.click('#hc-labels').catch(() => {});
 await page.keyboard.press('KeyC');

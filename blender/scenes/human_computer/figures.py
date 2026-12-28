@@ -51,13 +51,18 @@ def tri_count(name):
 
 
 def add(acc, name, M):
-    """把人物 name 以變換 M 加入 acc（平滑面與硬邊面分開加，各自決定頂點法線）。回傳三角形數。"""
+    """把人物 name 以變換 M 加入 acc（平滑面與硬邊面分開加，各自決定頂點法線；每批只帶它用到的頂點，
+    否則另一批的頂點會成為不連任何面的孤點，review hc-polish 第 8 項）。回傳三角形數。"""
     with acc.at(M):
         for mat, (pts, cols, faces) in load(name).items():
             for smooth in (True, False):
                 sub = [f for f, s in faces if s == smooth]
-                if sub:
-                    acc.add(mat, pts, sub, color=cols, smooth=smooth)
+                if not sub:
+                    continue
+                used = sorted({i for f in sub for i in f})
+                k = {i: j for j, i in enumerate(used)}
+                acc.add(mat, [pts[i] for i in used], [tuple(k[i] for i in f) for f in sub],
+                        color=[cols[i] for i in used], smooth=smooth)
     return tri_count(name)
 
 
@@ -67,7 +72,7 @@ def build_figures(acc):
     ex, ey = EMPEROR
     z = TOP
     spots = [("emperor", place(ex, ey, z) @ Matrix.Scale(1.05, 4)),  # 皇帝略高於隨從
-             ("canopy_bearer", place(ex - 0.75, ey - 0.75, z, math.radians(-15)))]  # 傘頂在皇帝頭頂（figures_gen）
+             ("canopy_bearer", place(ex - 0.75, ey - 0.75, z, math.radians(-45)))]  # 面向皇帝；傘頂在皇帝頭頂（figures_gen）
     for k, (x, y, rot) in enumerate(((-2.3, ey - 0.3, 0.0), (2.3, ey - 0.3, 0.0), (-4.6, ey - 3.6, 0.2),
                                      (4.6, ey - 3.6, -0.2))):
         spots.append((f"guard{k}", place(x, y, z, rot)))
@@ -150,7 +155,7 @@ def build_messengers(acc, tunics):
             n_tris += _check("flag_bearer")
             add(acc, "flag_bearer", Matrix.Translation((s * x, y, t2z)))
             p = Vector((s * x, y, t2z)) + FLAG_POLE
-            tower.cyl(acc, "Wood", p + Vector((0, 0, 0.05)), p + Vector((0, 0, 6.0)), 0.035, 0.03, n=6, grain=True)
+            tower.cyl(acc, "Wood", p, p + Vector((0, 0, 6.0)), 0.035, 0.03, n=6, grain=True)  # 桿底著地
             tower.cloth(acc, "Banner", p + Vector((0, 0, 5.9)), (s * 1.7, 0, 0), (0, 0, -2.6), 6, 6, 0.18,
                         color=(0.02, 0.02, 0.022))
             n_flags += 1

@@ -46,7 +46,7 @@
      上緣固定在手臂的水滴形；大圓袖筒模擬會塌、滑落，已否決），上衣與甲衣為人體外推的殼，甲片貼在甲衣殼上；
      傳令兵（每人 ~1k 三角形）為整個人體依部位外推後減面（薄殼分開減面會碎、體素重建會丟薄殼，皆已否決）。
    - 測試（`web/`）：`npm test`（電路：8 位元加法器全部 131072 組輸入、轉態、示範門、確定性）；
-     `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞、主控台無錯誤）；
+     `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞與上大階梯、主控台無錯誤）；
      `node scripts/test_hc_shots.mjs`（不需 dev server：鏡頭表各鏡的速度曲線符合宣告的 ease）；
      `node scripts/bench_hc.mjs`（1080p 交錯剖析）。
    - 錄影：`node scripts/shoot.mjs --scene human_computer --range 1 3660 --out ../renders/web_hc_frames`（122 s），ffmpeg 合成
@@ -275,6 +275,13 @@
       platform.glb 69.8 MB、724k 三角形。新建築的散水石牙（9 cm）在靠上層牆腳的第一排傳令兵腳下，兩排改站牆腳外
       1.45、2.4 m（原 1.0、2.2 m）；全部 282 人與建築無穿插、腳底離地 0~3 cm（Blender BVH 檢查）。
       六組固定機位前後對照（五組人物＋城樓遠景）在 `renders/hc_figures_compare/`。效能由 orchestrator 在 GPU 空閒時量。
+      整體審查（review-hc-polish，changes-requested，9 項）Round 3 全修，每項有能抓到舊問題的檢查：鼓樓上檐依斗栱頂高抬
+      0.84 m（extras.eave_for；test_hc_figures 第 9 節：構件不穿出瓦面，舊版 3160 點、最多 55 cm）；南面大階梯石縫下加灰漿條、
+      player.js 水平移動切成 ≤ 0.3 m 子步（test_hc_interact：步行與奔跑、dt 0.05／0.016 共 6 例上到台頂，舊版 0/6）；
+      華蓋侍從改成人、面向皇帝、兩手握點依臂長求得；馮·諾伊曼褲管與袖口不回縮（shell 的 rim、own 只給需要的人物開：
+      皇帝開了上衣腋下反面變多）；皇帝佩劍避開寬袖、文官袖不再出尖刺；旗手旗桿落地；人物網格無孤立頂點
+      （build 時檢查，有就丟錯）；版築遠景淡出逐版明暗與鼓出、切向不再偏 1e-5（test_hc_render earthfar 幀間穩定度、
+      test_hc_figures 第 7 節以 glb 版塊頂點核對豎縫）。platform.glb 70.2 MB、729k 三角形；clock.glb 三角形數不變。
     - 打磨派工（2026-12-28 晚）：w-hc-polish-arch（t120：夯土層理、台基散水、真踏步、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線）、
       w-hc-polish-court（t121：城樓近景人物換 MPFB2／CC0 寫實人體＋秦漢服飾，新檔 figures.py）。士兵與騎兵（0 A.D.）、
       地景散布與 DEM 遠景等 w-hc-web-artifacts（army.js）合併後再派。
