@@ -209,9 +209,18 @@
     加法器鏡頭左半在城樓影中：使用者決定保留，不調太陽。
   - 第四輪（2026-12-28 起，使用者要求）：
     - 旗子只用黑白（原著 0 白 1 黑）：拿掉顯示陣列的彩色幾何標誌、內存／快取多色旗、插件與浮點的彩旗、騎兵彩色小旗。
-      程式註解「原著：內存用多種顏色的旗幟」查無出處，刪除。worker w-hc-bw-flags。
-    - 人物不再補幾何，改做寫實貼圖（CC0 掃描布料、皮革、甲片、皮膚、馬毛）：w-hc-tex-figs，等 bw-flags 合併後派（同改 army.js）。
-    - 建築寫實材質（夯土、木構、朱漆、瓦、磚）：w-hc-tex-arch。與 tex-figs 分界：tower.py make_materials 建築行 vs 人物行。
+      已合併（99d5147）：內存／快取改位元塊、顯示陣列改黑白逐列掃描位元圖、警報黑白交替、騎兵黑旗；test_hc_render bwflags 段。審查暫停。
+      更正：合併後才發現 research-human-computer 的原著摘錄（第 18 章）寫明內存「多種顏色的旗幟」、顯示陣列「綠色大旗」
+      進度條、鎖死時「閃動的紅色」、運行時「各色標誌此起彼伏地閃動」；原著無據的只有插件／浮點協處理器的彩旗與騎兵總線色小旗。
+      我先前對使用者說「內存多色旗查無出處」是錯的（只做了一次網搜）。使用者決定依原著還原：內存多色旗、顯示陣列綠色進度條／紅色警報／各色標誌；快取、插件、浮點、騎兵維持黑白（w-hc-flags-novel）。
+    - 人物不再補幾何，改做寫實貼圖（CC0 掃描布料、皮革、甲片、皮膚、馬毛）：w-hc-tex-figs（已派）。
+    - 建築寫實材質：已合併（87a02d4）。夯土 ambientCG Ground104、木構 rough_wood、漆面去色 rough_wood × 漆色、青灰筒瓦
+      clay_roof_tiles_02_grey；鼓樓圓柱原本沒有 UV（create_cone 的 calc_uvs 需先有 UV 層），已修；weathering.js 世界座標風化
+      （大尺度色差、牆腳髒污、雨痕、積塵、夯層）；建築貼圖 anisotropy 最大。貼圖在 gitignored 的 assets/textures 與
+      public/common/textures，已同步到主 repo。舊的 concrete_layers、oak_wood_planks、grey_roof_tiles_02、dark_wood、
+      clay_roof_tiles_02、excavated_soil_wall 已無引用，仍留在主 repo（未追蹤，刪除待確認）。
+    - 人物貼圖 w-hc-tex-figs：object-space triplanar、DataArrayTexture 6 層（麻、緞、皮革、漆、皮膚代用、馬毛）。
+      驗收退回：旗面在 5 m 外變雜訊（疑 DataArrayTexture 無 mipmap），修正中。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v4 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。

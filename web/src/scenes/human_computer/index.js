@@ -17,6 +17,7 @@ import { createSky } from './sky_hc.js';
 import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
 import { loadFigTex, figPlatformPatch } from './figtex.js';
+import { weathering, setAnisotropy } from './weathering.js';
 
 const DIR = 'scenes/human_computer/';
 const FPS = 30;
@@ -101,17 +102,21 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   platformGlb.scene.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
-    if (!hooked.has(o.material)) {   // 空氣透視；人物材質另加照片材質（figtex.js）
+    if (!hooked.has(o.material)) {   // 空氣透視；人物材質另加照片材質（figtex.js），建築材質另加風化與各向異性濾波
       hooked.add(o.material);
       const fig = figPlatformPatch(o.material, figTex);
-      hook(o.material, null, (shader) => { if (fig) fig(shader); fixHaze(shader); }, 'hc-platform-' + o.material.name);
+      const wx = weathering(o.material.name, meta.levels.platform);
+      // 兩者都改 color／roughness 的 chunk：人物與建築材質名不可重疊（figtex.js PLATFORM_FIG、weathering.js WEATHER）
+      if (fig && wx) throw new Error(`platform.glb 的材質 ${o.material.name} 同時是人物與建築材質`);
+      if (wx) setAnisotropy(o.material, aniso);
+      hook(o.material, null, (s) => { if (fig) fig(s); fixHaze(s); if (wx) wx(s); }, 'hc-platform-' + o.material.name);
     }
     o.geometry.computeBoundsTree();
     platformMeshes.push(o);
   });
   scene.add(platformGlb.scene);
   const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir, figTex });
-  const clock = createClock({ meta, glb: clockGlb });
+  const clock = createClock({ meta, glb: clockGlb, aniso });
   scene.add(cavalry.group, clock.root);
   // 固定的繪製順序：GLTFLoader 等內嵌貼圖解碼完才建立材質，material.id（three 預設不透明排序的第一鍵）與網格 id
   // 的先後每次載入都可能不同；遠處 24 位元深度平手的像素（3.3 km 外鼓樓的屋頂與木作、188 m 外城樓的夯土與磚）
