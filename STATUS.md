@@ -225,7 +225,7 @@
     - 效能疑點：同時段交替量，合併人物材質與旗色前後，幀 600 約 29 → 35 ms、1850 約 27 → 32 ms（機器整體偏慢，3300 兩者都約
       39 ms）。待審查 rv-review-hc-r4（agy，等使用者登入 t11h）找出成本來源，之後派 worker 優化。
     - test_hc_interact「沿格線走道前進 3 s」偶發失敗（依幀率），重跑即過；應改成依模擬時間判定。
-    - 錄 v6 中（renders/web_hc_frames_v6），完成後刪 v5 mp4 與 v6 PNG。
+    - v6 已錄好：`renders/web_human_computer_v6.mp4`（115 s，唯一保留的影片；v5 mp4 與 v6 PNG 已刪）。
     - 使用者：這批做完後準備下一個場景。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v4 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
