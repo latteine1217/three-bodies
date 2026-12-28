@@ -249,7 +249,8 @@ const zones = await page.evaluate(async () => {
   };
   const look = (key, n, at) => d.army.probe(d.renderer, cellsOf(key, n), at);
   const RUN = { time: 100, start: 40 };   // 啟動後 60 s（啟動波 ~12 s 內走遍全陣）
-  const raised = (x) => Math.max(...x.fl) > 0.95;
+  // 舉旗：> 0.8（軍陣微擾讓 35% 的人只舉到 0.85，見 army.js cellPattern；放下與換旗中 < 0.5）
+  const raised = (x) => Math.max(...x.fl) > 0.8;
   const flagColor = (x) => (x.fl[0] > x.fl[1] ? x.c0 : x.c1).map((v) => v.toFixed(2)).join(',');
   const W = d.army.U.uWhite.value.toArray().map((v) => v.toFixed(2)).join(','), B = d.army.U.uBlack.value.toArray().map((v) => v.toFixed(2)).join(',');
   const ram = look('ram', 200, RUN);
@@ -260,20 +261,34 @@ const zones = await page.evaluate(async () => {
   out.diskScribes = disk.filter((x) => x.kind === 2 && Math.max(...x.fl) === 0 && x.act > 0).length;
   out.diskN = disk.length;
   out.spareMax = Math.max(...look('spare', 50, RUN).map((x) => Math.max(...x.fl)));
-  // 顯示陣列：啟動後 17 s，進度條走到一半（西半部舉綠色大旗、東半部放下；原著「由无数面绿色大旗构成的进度条」）
-  const disp = look('display', 200, { time: 57, start: 40 });
-  const xf = (k) => cellsOf('display', 200)[k][0] / 5400;
+  // 顯示陣列＝點陣螢幕（army.js displayLook／screenPix；hc-look-color）。螢幕座標 = 格 (i, j)。
+  // 自檢（啟動後 12~24 s）：上半屏外框（x 150..5250、y 370..530，框寬 16 格、內縮 30 格開始填）裡的綠色進度條，
+  // 填到 x = 180 + 5040·(T − 12) / 10；下半屏「LOAD」字樣（左下角 (930, 60)、一點 36 格）。原著「由无数面绿色大旗构成的进度条」。
+  // 抓得到「整片舉綠」（舊版）：條外、字外的格子必須放下
   const col = (c) => c.map((v) => v.toFixed(2)).join(',');
   const green = (c) => c[1] > 2 * c[0] && c[1] > 2 * c[2];
-  out.dispWest = disp.filter((x, k) => xf(k) < 0.4);
-  out.dispWestOk = out.dispWest.filter((x) => x.kind === 1 && x.fl[0] > 0.95 && green(x.c0)).length;
-  out.dispEast = disp.filter((x, k) => xf(k) > 0.6);
-  out.dispEastOk = out.dispEast.filter((x) => x.fl[0] < 0.05).length;
-  out.dispWest = out.dispWest.length; out.dispEast = out.dispEast.length;
-  // 警報：0.3 s 後全體舉紅旗（原著「显示阵列中出现了闪动的红色」）
-  const alarm = look('display', 100, { ...RUN, alarm: RUN.time - 0.3 });
-  out.alarmOk = alarm.filter((x) => x.fl[0] > 0.9 && x.c0[0] > 4 * x.c0[1] && x.c0[0] > 4 * x.c0[2]).length;
-  out.alarmN = alarm.length;
+  const lit = (x) => x.kind === 1 && x.fl[0] > 0.95;
+  const grid = (x0, x1, y0, y1, n) => { const c = []; for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) c.push([Math.round(x0 + (x1 - x0) * (a + 0.5) / n), Math.round(y0 + (y1 - y0) * (b + 0.5) / n)]); return c.filter(([i, j]) => d.grid.occupied(i, j)); };
+  const P = (cells, at) => d.army.probe(d.renderer, cells, at);
+  const barRow = grid(200, 5200, 420, 480, 15).slice(0, 256);   // 條內，沿 x 均勻
+  const fill = [14, 17, 20].map((T) => P(barRow, { time: 40 + T, start: 40 }).filter((x) => lit(x) && green(x.c0)).length);
+  out.barFill = fill; out.barN = barRow.length;
+  const at17 = { time: 57, start: 40 }, front = 180 + 5040 * 0.5;
+  const ahead = P(grid(front + 100, 5200, 420, 480, 12), at17), behind = P(grid(200, front - 100, 420, 480, 12), at17);
+  out.barBehindOk = behind.filter((x) => lit(x) && green(x.c0)).length; out.barBehind = behind.length;
+  out.barAheadOk = ahead.filter((x) => x.fl[0] < 0.05).length; out.barAhead = ahead.length;
+  // 字樣 L 的豎筆（x 930..966、y 60..240）舉旗；L 右側的空白（x 970..1000、y 100..235）與字外的下半屏（x 1700..2300）放下
+  const Lstem = P(grid(934, 962, 66, 234, 8), at17), Lgap = P(grid(970, 998, 100, 234, 6), at17), blank = P(grid(1700, 2300, 30, 280, 10), at17);
+  out.lStem = Lstem.filter(lit).length; out.lStemN = Lstem.length;
+  out.lGap = Lgap.filter((x) => x.fl[0] < 0.05).length + blank.filter((x) => x.fl[0] < 0.05).length; out.lGapN = Lgap.length + blank.length;
+  // 警報（原著「显示阵列中出现了闪动的红色」）：亮相（0.3 s 後）字外舉紅旗、「ERROR」的 E 豎筆（x mod 1100 ∈ [120, 164)、
+  // 上半屏 y 340..560）放下；暗相（0.75 s 後，相位 0.78~0.9）全部放下（閃動）。抓得到「沒有警報」（舉紅旗的格子為 0）
+  const ePix = grid(1230, 1260, 350, 550, 8), red = grid(1030, 1090, 320, 590, 6).concat(grid(460, 660, 20, 280, 8));   // 兩處都在字串之間的空隙
+  const on = { ...RUN, alarm: RUN.time - 0.3 }, off = { ...RUN, alarm: RUN.time - 0.75 };
+  const isRed = (x) => x.fl[0] > 0.9 && x.c0[0] > 4 * x.c0[1] && x.c0[0] > 4 * x.c0[2];
+  out.alarmRed = P(red, on).filter(isRed).length; out.alarmN = red.length;
+  out.alarmCut = P(ePix, on).filter((x) => x.fl[0] < 0.05).length; out.alarmCutN = ePix.length;
+  out.alarmOff = P(red, off).filter((x) => x.fl[0] < 0.05).length;
   // 差分插件：舉起的旗只有左白右黑；唯讀記憶體：啟動後圖樣固定
   const diff = look('plugin_diff', 100, RUN).filter(raised);
   out.diffBW = diff.filter((x) => (x.fl[0] > x.fl[1] ? col(x.c0) === W : col(x.c1) === B)).length;
@@ -291,9 +306,14 @@ check(zones.ramColors >= 5 && zones.ramRaised > 150, `內存舉旗 ${zones.ramRa
 check(zones.ramStandby === 0, `全陣啟動前內存的旗子全部放下（最大舉起程度 ${zones.ramStandby}）`);
 check(zones.diskN === 50 && zones.diskScribes === 50, `硬碟 ${zones.diskScribes}/${zones.diskN} 人是不持旗、在寫字的文士`);
 check(zones.spareMax === 0, `備用擴展槽啟動後仍待命（最大舉起程度 ${zones.spareMax}）`);
-check(zones.dispWest > 20 && zones.dispWestOk === zones.dispWest && zones.dispEast > 20 && zones.dispEastOk === zones.dispEast,
-  `顯示陣列啟動後 17 s：西側 ${zones.dispWestOk}/${zones.dispWest} 舉綠色大旗、東側 ${zones.dispEastOk}/${zones.dispEast} 放下`);
-check(zones.alarmN === 100 && zones.alarmOk === 100, `警報時顯示陣列 ${zones.alarmOk}/${zones.alarmN} 舉紅旗`);
+check(zones.barN > 100 && zones.barFill[0] < zones.barFill[1] && zones.barFill[1] < zones.barFill[2],
+  `顯示陣列自檢：進度條內 ${zones.barN} 格舉綠旗的數目隨時間增加（啟動後 14／17／20 s：${zones.barFill.join('／')}）`);
+check(zones.barBehind > 20 && zones.barBehindOk === zones.barBehind && zones.barAhead > 20 && zones.barAheadOk === zones.barAhead,
+  `啟動後 17 s：填充前緣之後 ${zones.barBehindOk}/${zones.barBehind} 舉綠旗、之前 ${zones.barAheadOk}/${zones.barAhead} 放下`);
+check(zones.lStemN > 20 && zones.lStem === zones.lStemN && zones.lGap === zones.lGapN,
+  `「LOAD」的 L 豎筆 ${zones.lStem}/${zones.lStemN} 舉旗，字旁與字外 ${zones.lGap}/${zones.lGapN} 放下（不是整片舉綠）`);
+check(zones.alarmN > 50 && zones.alarmRed === zones.alarmN && zones.alarmCut === zones.alarmCutN && zones.alarmOff === zones.alarmN,
+  `警報：亮相字外 ${zones.alarmRed}/${zones.alarmN} 舉紅旗、ERROR 的 E 豎筆 ${zones.alarmCut}/${zones.alarmCutN} 放下；暗相 ${zones.alarmOff}/${zones.alarmN} 放下（閃動）`);
 check(zones.diffN > 20 && zones.diffBW === zones.diffN, `差分插件舉起的旗 ${zones.diffBW}/${zones.diffN} 為左白右黑`);
 check(zones.romSame > 90, `唯讀記憶體在啟動後 60 s 與 90 s 的圖樣相同（${zones.romSame}/100）`);
 

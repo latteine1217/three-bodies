@@ -175,12 +175,30 @@ export const PLATFORM_FIG = {
 // 同材質的漆甲與戟桿、旗桿 g ≤ 0.11，文官的笏（象牙／竹，(0.78, 0.74, 0.60)）g = 0.74，皆為 0（review r4 Finding 2：
 // 原本只有下限，笏被當成青銅）。test_hc_figures 第 6 節以 platform.glb 的頂點色逐色核對
 export const LACQUER_METAL = '0.9 * smoothstep(0.12, 0.18, g) * (1.0 - smoothstep(0.32, 0.42, g))';
+// 華蓋與旗的布色（hc-look-color，網頁端覆寫，不改 Blender）：頂點色 [原色, 新色]。橘紅布壓成深朱紅（不壓到發褐）、
+// 純白旗壓成米白舊布（粗糙度 ≥ 0.85，翻動時不過曝）、金黃流蘇壓成暗金。以比值乘上，照片材質（麻布織紋）的明暗照舊。
+// 只用在 CLOTH_MATS（Figures 裡是旗手的旗與傳令兵的紅布）；test_hc_figures 以 platform.glb 的頂點色核對原色存在
+export const CLOTH_LOOK = [
+  [[0.55, 0.06, 0.03], [0.27, 0.048, 0.03]],
+  [[0.82, 0.80, 0.74], [0.75, 0.72, 0.65]],
+  [[0.62, 0.42, 0.13], [0.46, 0.33, 0.13]],
+];
+const CLOTH_MATS = new Set(['Banner', 'Figures']);
+const v3 = (c) => `vec3(${c.map((x) => x.toFixed(3)).join(', ')})`;
+// 布的透光（約當 subsurface 0.2）：背光面加上 0.2 × 反照率 × 太陽 × max(−n·L, 0)，逆光看華蓋、旗面時透出布色
+const CLOTH_GLSL = `
+  float gTrans = 0.0;
+  {
+    vec3 vc = vColor.rgb;
+${CLOTH_LOOK.map(([a, b], k) => `    if (distance(vc, ${v3(a)}) < 0.02) { diffuseColor.rgb *= ${v3(b)} / ${v3(a)}; gTrans = ${k < 2 ? '0.2' : '0.0'};${k === 1 ? ' gRough = max(gRough, 0.85);' : ''} }`).join('\n')}
+  }`;
 // 回傳 onBeforeCompile 的修改（非人物材質回傳 null）。城樓不動：三平面投影用物件空間的位置（原點在城樓附近，
 // 世界座標在 3.3 km 外，float 只剩 0.24 mm 解析度，比 7 cm 一張的皮膚貼圖的 texel 還粗）
 export function figPlatformPatch(material, figTex) {
   const layer = PLATFORM_FIG[material.name];
   if (!layer) return null;
   if (!material.vertexColors) throw new Error(`platform.glb 的人物材質 ${material.name} 應以頂點顏色上色`);
+  const cloth = CLOTH_MATS.has(material.name);
   // 每個錨點都要命中（同 weathering.js）：three 升級改了 chunk 名稱時丟錯，不靜默失效（review r4 Finding 5）
   const sub = (src, kind, tag, text) => {
     if (!src.includes(tag)) throw new Error(`figPlatformPatch：${material.name} 的 ${kind} shader 找不到 ${tag}`);
@@ -196,7 +214,13 @@ export function figPlatformPatch(material, figTex) {
         float gRough = roughness, gMetal = metalness;
         vec3 gDpx = dFdx(vFigP), gDpy = dFdy(vFigP);
         vec3 gG = figMat(vFigP, normalize(vFigN), gDpx, gDpy, FIG_${layer}, diffuseColor.rgb, gRough);
-        ${layer === 'LACQUER' ? `{ float g = vColor.g; gMetal = max(gMetal, ${LACQUER_METAL}); }   // 青銅甲釘` : ''}`);
+        ${layer === 'LACQUER' ? `{ float g = vColor.g; gMetal = max(gMetal, ${LACQUER_METAL}); }   // 青銅甲釘` : ''}
+        ${cloth ? CLOTH_GLSL : ''}`);
+    if (cloth) fs = sub(fs, 'fragment', '#include <lights_fragment_end>', `#include <lights_fragment_end>
+        #if NUM_DIR_LIGHTS > 0
+        reflectedLight.directDiffuse += gTrans * diffuseColor.rgb * directionalLights[0].color
+          * max(dot(-normal, directionalLights[0].direction), 0.0);
+        #endif`);
     fs = sub(fs, 'fragment', '#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;');
     fs = sub(fs, 'fragment', '#include <metalnessmap_fragment>', 'float metalnessFactor = gMetal;');
     fs = sub(fs, 'fragment', '#include <normal_fragment_maps>', `#include <normal_fragment_maps>

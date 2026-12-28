@@ -496,14 +496,17 @@ if (run('bwflags')) {
 
   // 3. 畫面：把旗以外會上色的東西（士兵各部位、戰袍、騎兵毛色與騎士）改成灰，比較「旗子舉起／放下」（騎兵：有／無騎兵）
   //    兩張圖，相異的像素即旗子、手臂、人馬與其影子；其中帶色（RGB 最大減最小 ≥ 32/255）的比例：黑白的部件與騎兵應接近 0，
-  //    內存與顯示陣列（color: true）應明顯帶色（黑白旗實測全部 < 32；彩旗近景大多 > 100，500 m 空拍經空氣透視後仍多在 32 以上）。
+  //    內存與顯示陣列（color: true）應明顯帶色（黑白旗實測全部 < 32；彩旗近景大多 > 100）。
+  //    顯示陣列 500 m 空拍改量「綠色主導」（G − max(R, B) ≥ 4，佔相異像素 > 5%）：hc-look-color 把螢幕色盤降飽和為
+  //    磷光綠 (0.07, 0.26, 0.085)，經 500 m 暖色空氣透視後彩度中位數約 26，達不到 32；而只看彩度分不開黑白旗——
+  //    暖色霧本身就帶色，實測把螢幕色盤改成灰時彩度 ≥ 16 仍有 11.6%。改成綠色主導後：現行 13.2%、色盤改灰 0.0%。
   //    鏡頭涵蓋近景網格（30 m）、高細節層（眼高 1.7 m）與遠景 DDA（500 m 空拍）。黑白部件的鏡頭俯看（自由鏡頭 fov 70°）、不見地平線，
   //    騎兵鏡頭在唯讀記憶體旁（j ≈ 750，顯示陣列在 j < 600），畫面裡只有受測部件（遠處內存、顯示陣列的彩旗不入鏡）
   const views = [
     { name: '顯示陣列 標誌（45 m）', pos: [-500, 45, 3200], look: [-500, 0, 2950], T: 40, color: true },
     { name: '顯示陣列 進度條（45 m）', pos: [-2400, 45, 3200], look: [-2400, 0, 2950], T: 16, color: true },
     { name: '顯示陣列 警報（45 m）', pos: [-500, 45, 3200], look: [-500, 0, 2950], T: 40, alarm: 0.3, color: true },
-    { name: '顯示陣列 空拍（500 m，遠景 DDA）', pos: [-300, 500, 3600], look: [-300, 0, 2700], T: 40, color: true },
+    { name: '顯示陣列 空拍（500 m，遠景 DDA）', pos: [-300, 500, 3600], look: [-300, 0, 2700], T: 40, color: true, green: 4, frac: 0.05 },
     { name: '內存（30 m）', pos: [-1626, 30, 1700], look: [-1626, 0, 1580], T: 40, color: true },
     { name: '內存 眼高（高細節層）', pos: [-1794, 1.7, 1600], look: [-1700, 1.2, 1600], T: 40, color: true },
     { name: '快取（30 m，俯角 45°）', pos: [-906, 30, 980], look: [-906, 0, 950], T: 40 },
@@ -526,6 +529,7 @@ if (run('bwflags')) {
       if (!o.isMesh) return;
       const u = d.renderer.properties.get(o.material).uniforms;
       u?.uCoats?.value.forEach(grey); u?.uCavPal?.value.forEach(grey);
+      if (u?.uDust) grey(u.uDust.value);   // 揚塵（hc-look-color）也不是旗：與騎兵毛色同樣改灰
     });
     const grab = async () => {
       await raf();
@@ -548,15 +552,15 @@ if (run('bwflags')) {
       for (let k = 0; k < a.length; k += 4) {
         if (Math.max(Math.abs(a[k] - b[k]), Math.abs(a[k + 1] - b[k + 1]), Math.abs(a[k + 2] - b[k + 2])) <= 12) continue;
         n++;
-        if (Math.max(a[k], a[k + 1], a[k + 2]) - Math.min(a[k], a[k + 1], a[k + 2]) >= 32) sat++;
+        if (v.green ? a[k + 1] - Math.max(a[k], a[k + 2]) >= v.green : Math.max(a[k], a[k + 1], a[k + 2]) - Math.min(a[k], a[k + 1], a[k + 2]) >= 32) sat++;
       }
-      out.push({ name: v.name, n, sat, color: !!v.color });
+      out.push({ name: v.name, n, sat, color: !!v.color, green: v.green, frac: v.frac ?? 0.1 });
     }
     return out;
   }, views);
   for (const r of px) {
     const pct = (100 * r.sat / Math.max(r.n, 1)).toFixed(2);
-    if (r.color) check(r.n > 2000 && r.sat / r.n > 0.1, `${r.name}：舉旗前後相異 ${r.n} px，其中帶色 ${r.sat}（${pct}%，彩色旗應 > 10%）`);
+    if (r.color) check(r.n > 2000 && r.sat / r.n > r.frac, `${r.name}：舉旗前後相異 ${r.n} px，其中${r.green ? `綠色主導（G − max(R, B) ≥ ${r.green}）` : '帶色'} ${r.sat}（${pct}%，彩色旗應 > ${100 * r.frac}%）`);
     else check(r.n > 2000 && r.sat / r.n < 0.005, `${r.name}：舉旗前後相異 ${r.n} px，其中帶色 ${r.sat}（${pct}%，黑白旗應 < 0.5%）`);
   }
   await ctx.close();
