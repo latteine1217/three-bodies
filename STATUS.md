@@ -271,9 +271,10 @@
       → 人物：0 A.D. 漢代步兵與馬、MPFB2／MakeHuman CC0 人體＋自建冠冕；建築：ambientCG／Poly Haven 層理土、石板貼圖，
       斗拱、鴟尾、石階等構件在 Blender 依考古比例自建；地景：Poly Haven 碎石、乾草、灌木與 DEM。
     - w-hc-polish-court（2026-12-29，未合併）：城樓人物換成 MPFB2 寫實人體＋秦漢服飾（流程見第 6 項），站位、服色不變。
-      platform.glb 46.0 → 60.7 MB、368k → 592k 三角形（主要人物 12 人 ~236k、傳令兵與旗手 270 人 ~262k）。
-      五組固定機位前後對照在 `renders/hc_figures_compare/`。bench 與主線交替一次（GPU 有干擾，主線本身也有幀 > 33 ms）：
-      各幀不慢於主線 0.6 ms 以上。
+      人物部分 368k → 592k 三角形（主要人物 12 人 ~236k、傳令兵與旗手 270 人 ~262k）；併入建築打磨後重建，
+      platform.glb 69.8 MB、724k 三角形。新建築的散水石牙（9 cm）在靠上層牆腳的第一排傳令兵腳下，兩排改站牆腳外
+      1.45、2.4 m（原 1.0、2.2 m）；全部 282 人與建築無穿插、腳底離地 0~3 cm（Blender BVH 檢查）。
+      六組固定機位前後對照（五組人物＋城樓遠景）在 `renders/hc_figures_compare/`。效能由 orchestrator 在 GPU 空閒時量。
     - 打磨派工（2026-12-28 晚）：w-hc-polish-arch（t120：夯土層理、台基散水、真踏步、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線）、
       w-hc-polish-court（t121：城樓近景人物換 MPFB2／CC0 寫實人體＋秦漢服飾，新檔 figures.py）。士兵與騎兵（0 A.D.）、
       地景散布與 DEM 遠景等 w-hc-web-artifacts（army.js）合併後再派。

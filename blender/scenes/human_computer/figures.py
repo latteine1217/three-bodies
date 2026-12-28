@@ -116,9 +116,11 @@ def build_messengers(acc, tunics):
     n_soldiers = n_tris = 0
     rows = []
     t1, t2, t3 = TIERS
-    for x_half, z, ys, x_min in ((t1[0], t1[3], (t2[2] + BATTER * 9 + 1.0, t2[2] + BATTER * 9 + 2.2,
+    # 靠上層牆腳的兩排站在散水（tower.tier：寬 1.4 m、外緣 0.16 m 高 9 cm 的石牙）之外的台面上：
+    # 牆腳外 1.45、2.4 m（石牙外緣約在牆腳外 1.13 m，人前後各 0.15 m）
+    for x_half, z, ys, x_min in ((t1[0], t1[3], (t2[2] + BATTER * 9 + 1.45, t2[2] + BATTER * 9 + 2.4,
                                                  t1[2] - 0.9), bx + BATTER * (TOP - t1[3]) + 1.0),
-                                 (t2[0], t2[3], (t3[2] + BATTER * 9 + 1.0, t3[2] + BATTER * 9 + 2.2),
+                                 (t2[0], t2[3], (t3[2] + BATTER * 9 + 1.45, t3[2] + BATTER * 9 + 2.4),
                                   bx + BATTER * (TOP - t2[3]) + 1.0)):
         for y in ys:
             rows.append((x_half - 2.6, z, y, x_min))
