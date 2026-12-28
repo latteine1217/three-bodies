@@ -40,9 +40,16 @@
      城樓與人物在 `tower.py`（build.py 匯入）。
    - 測試（`web/`）：`npm test`（電路：8 位元加法器全部 131072 組輸入、轉態、示範門、確定性）；
      `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞、主控台無錯誤）；
+     `node scripts/test_hc_shots.mjs`（不需 dev server：鏡頭表各鏡的速度曲線符合宣告的 ease）；
      `node scripts/bench_hc.mjs`（1080p 交錯剖析）。
-   - 錄影：`node scripts/shoot.mjs --scene human_computer --range 1 2400 --out ../renders/web_hc_frames`，ffmpeg 合成
+   - 錄影：`node scripts/shoot.mjs --scene human_computer --range 1 3660 --out ../renders/web_hc_frames`（122 s），ffmpeg 合成
      `renders/web_human_computer.mp4`。
+   - 分鏡（`web/src/scenes/human_computer/shots.js`：事件時間 SCRIPT、鏡頭 SHOTS；index.js 只接線）：17 個鏡頭、五幕，
+     依原著第十八章：一、黎明待命（巨毯空拍→城樓仰拍→秦始皇近景→越肩看全陣，0~27 s）；二、示範（加法器輸入兵→
+     升空跟進位鏈→牛頓與馮·諾伊曼，27~48 s，下令 t = 27.5）；三、啟動（鼓樓與啟動波 t = 52→越肩看波湧來→東端長焦看
+     綠旗進度條，48~74.5 s）；四、鎖死（t = 77.5 停止＋紅色警報：顯示陣列空拍→靜止的全陣→秦始皇長焦特寫，74.5~88 s）；
+     五、熱啟動 t = 88（主幹內跟拍騎兵→繞鼓樓→硬碟文士→自城樓拉升收尾、標籤 114.5~119.5 s，88~122 s）。
+     頭尾各 2 s 淡入淡出（曝光）。熱啟動時騎兵回到起跑位置（cavalry.js 電影模式不累計里程），切點在秦始皇特寫，畫面看不到。
 
 ## 決策紀錄
 - 否決：完全隨機的三體初始條件。600 組全數淘汰；診斷顯示 ~90% 太陽近乎相撞、~98% 行星在 t≈4 內被甩出。

@@ -2,7 +2,7 @@
 // 場景來源：blender/scenes/human_computer/build.py → export_web.py（public/scenes/human_computer/）
 // 小說情節依記憶重建、未逐字查證（見 STATUS.md）：三人一組的邏輯門、白旗 0、黑旗 1、觀陣台上觀看全陣運算。
 //
-// 時間：電影鏡頭時，場景時鐘 = (frame − 1) / 30，加法器與全陣啟動依 SCRIPT 播放（可重現、可錄影）；
+// 時間：電影鏡頭時，場景時鐘 = (frame − 1) / 30，加法器、全陣啟動／鎖死／熱啟動與鏡頭依 shots.js 播放（可重現、可錄影）；
 //       自由視角時，時鐘照實際時間走，加法器與全陣狀態由面板與點選士兵操作。
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -18,16 +18,12 @@ import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
 import { loadFigTex, figPlatformPatch } from './figtex.js';
 import { weathering, setAnisotropy } from './weathering.js';
+import { FPS, DURATION, SCRIPT, arrayAt, createShots } from './shots.js';
 
 const DIR = 'scenes/human_computer/';
-const FPS = 30;
 const EXPOSURE = Math.pow(2, -0.2);   // 單一太陽、光源強度 4（實測 −0.6 時整體偏暗）
-const TAU_SCRIPT = 0.1;                // 電影版的傳令反應時間：一次完整運算 238 τ ≈ 24 s
-const SCRIPT = {
-  orders: [{ t: 25.5, a: 181, b: 107, cin: 0 }],  // 181 + 107 = 288，最高位進位 C8 = 1；~24 s 後（t ≈ 49.5）算完
-  start: 53,                                      // 全陣啟動：波以 400 m/s 從中央擴散，t ≈ 60 到達南端主幹的鏡頭
-};
-const FRAMES = 115 * FPS;
+const TAU_SCRIPT = SCRIPT.tau;
+const FRAMES = DURATION * FPS;
 
 export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say }) {
   say('載入場景資料…');
@@ -186,46 +182,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     zoneTex.needsUpdate = true;
   }
 
-  // ---------------------------------------------------------------- 電影鏡頭
+  // ---------------------------------------------------------------- 電影鏡頭（分鏡在 shots.js）
   const zoneX = (x) => (zi0 + 2 + x + 0.5) * S - HALF;   // 電路區 local x → three X
   const bitX = (k) => zoneX(16 + (7 - k) * 15 + 7);
   const zoneZ = HALF - (zj0 + 1 + 6) * S;                   // 電路區中線
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
   // 城樓座標見 blender/scenes/human_computer/tower.py：台中心 Z ≈ HALF + 55、觀台面 28 m、秦始皇站在 (0, 28, HALF + 18.4)
-  // 面向北方（−Z）。時鐘鼓樓在主幹交叉口 (6.6, 0, −6.6)。labels：該鏡頭顯示部件標籤
-  const EMP = V(0, 29.4, HALF + 18.4), DRUM = V(6.6, 6, -6.6);
-  const SHOTS = [
-    // 城樓外觀：從西南（受光面）緩緩繞行，大軍在背後待命
-    { t0: 0, t1: 7, fov: 40, from: [V(-150, 30, HALF + 180), V(0, 22, HALF + 50)], to: [V(-95, 44, HALF + 205), V(0, 24, HALF + 45)] },
-    // 秦始皇近景：懸在觀台前方，面對皇帝與華蓋
-    { t0: 7, t1: 15, fov: 32, from: [V(-5, 30.6, HALF + 10), EMP], to: [V(3, 30.2, HALF + 11.5), EMP] },
-    // 觀台：站在秦始皇與隨從後方，越過他們望向待命的大軍，鏡頭緩緩右移
-    { t0: 15, t1: 24, fov: 42, from: [V(-3.5, 29.7, HALF + 25.5), V(-24, 0, HALF - 260)], to: [V(3.5, 29.7, HALF + 25), V(16, 0, HALF - 260)] },
-    // 加法器：下令後跟著進位鏈由東（bit 0）往西（bit 7）
-    { t0: 24, t1: 52, fov: 50, from: [V(bitX(0) + 6, 24, zoneZ + 30), V(bitX(0), 0, zoneZ - 2)],
-      to: [V(bitX(7) - 4, 26, zoneZ + 30), V(bitX(7) - 8, 0, zoneZ - 2)] },
-    // 南北主幹：站在主幹西緣上方，看啟動波從中央傳來、輕騎兵開始奔馳
-    { t0: 52, t1: 68, fov: 55, from: [V(-13, 7, HALF - 380), V(6, 1.5, HALF - 900)], to: [V(-13, 9, HALF - 440), V(6, 1.5, HALF - 1000)] },
-    // 升空：從城樓上方升到 1400 m；顯示陣列的綠色進度條（啟動後 12~22 s）在下方延伸，之後開標籤
-    { t0: 68, t1: 86, fov: 50, from: [V(0, 60, HALF + 110), V(0, 0, HALF - 300)], to: [V(0, 1400, HALF + 700), V(0, 0, HALF - 2400)],
-      labels: 74 },
-    // 部件巡覽：650 m 高由西南繞到東南（1300 m 時空氣透視讓部件幾乎分不出來），俯看中央 CPU 與外圍各部件
-    { t0: 86, t1: 102, fov: 55, from: [V(-700, 650, 850), V(0, 0, -50)], to: [V(700, 600, 750), V(0, 0, -150)], labels: 86 },
-    // 時鐘：降到主幹交叉口的鼓樓，四條主幹上的騎兵奔流
-    { t0: 102, t1: 115, fov: 50, from: [V(90, 140, 160), DRUM], to: [V(34, 22, 48), V(6.6, 8, -6.6)] },
-  ];
-  const ease = (x) => x * x * (3 - 2 * x);
-  const shotLabels = (t) => { const s = SHOTS.find((x) => t < x.t1); return s?.labels !== undefined && t >= s.labels; };
-  const _p = new THREE.Vector3(), _l = new THREE.Vector3();
-  function shotCamera(t) {
-    const s = SHOTS.find((x) => t < x.t1) ?? SHOTS[SHOTS.length - 1];
-    const u = ease(THREE.MathUtils.clamp((t - s.t0) / (s.t1 - s.t0), 0, 1));
-    _p.lerpVectors(s.from[0], s.to[0], u);
-    _l.lerpVectors(s.from[1], s.to[1], u);
-    camera.position.copy(_p);
-    camera.lookAt(_l);
-    if (camera.fov !== s.fov) { camera.fov = s.fov; camera.updateProjectionMatrix(); }
-  }
+  // 面向北方（−Z）。時鐘鼓樓在主幹交叉口 (6.6, 0, −6.6)
+  const shots = createShots({ HALF, bitX, zoneZ, DRUM: V(6.6, 6, -6.6) });
 
   // ---------------------------------------------------------------- 自由視角：碰撞與點選
   // 移動線段（含 0.25 m 前瞻）與前方士兵中心的最短距離 < 0.38 m 時擋下。只取終點會在奔跑（每幀 ~0.8 m）時穿過士兵；
@@ -336,10 +300,10 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   if (Math.abs(texel - (2 * SHADOW_RY) / sun.shadow.mapSize.y) > 1e-9) throw new Error('陰影貼圖兩軸的 texel 尺寸不同');
   const snapT = (v) => Math.round(v / texel) * texel;
   // 陰影貼圖要涵蓋的大物件：城樓、鼓樓與近景窗口（地面 + 士兵，0~4 m 高）。預設中心（鏡頭前方 30 m 的地面）只照顧
-  // 鏡頭附近；城樓外觀（幀 1~210，鏡頭在城樓外 ~200 m）、升空（幀 2041~2160，城樓屋頂在鏡頭下方、近景窗口夾在方陣
-  // 邊緣）、鼓樓（幀 3061~，鼓樓在 100~200 m 外）時它們落在貼圖外，沒有陰影（review hc-r3-fix Finding 2 的後續）。
+  // 鏡頭附近；城樓在數百公尺外（開場空拍）、鏡頭在城樓上方高處（收尾拉升）、鼓樓在 100~200 m 外（繞鼓樓）時它們落在
+  // 貼圖外，沒有陰影（review hc-r3-fix Finding 2 的後續）。
   // 每幀取它們在視錐內的取樣點，由近到遠併入，直到併不進貼圖為止，再把中心移到「剛好全部蓋住」的最近處：預設中心
-  // 已蓋住時不動，城樓近景（幀 210~720）因此不變。取樣點：城樓、鼓樓用網格頂點（見 meshPoints；包圍盒太保守，
+  // 已蓋住時不動，城樓上的近景（秦始皇、越肩）因此不變。取樣點：城樓、鼓樓用網格頂點（見 meshPoints；包圍盒太保守，
   // 金字塔形城樓的盒角是空的，近景會誤以為沒蓋住），近景窗口是實心的一層，用包圍盒的格點。
   // 方陣內的物件（鼓樓、近景窗口）四周多留淡出的寬度（army.js 的 SHADOW_EDGE：x 10 m、y 5 m），城樓在方陣外、不淡出
   const FADE_M = { x: 10, y: 5 };
@@ -422,12 +386,20 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       if (!wasCinematic) scriptT = Infinity;   // 自由視角改過同一個 sim（下令、點兵、放旗）：回到電影鏡頭一律從頭重播
       tNow = (frame - 1) / FPS;
       runScript(tNow);
-      shotCamera(tNow);
-      army.U.uStart.value = SCRIPT.start;
-      army.U.uStop.value = 1e9;
+      shots.place(camera, tNow);
+      const st = arrayAt(tNow);
+      army.U.uStart.value = st.start;
+      army.U.uStop.value = st.stop;
+      army.alarm(st.alarm);
+      renderer.toneMappingExposure = EXPOSURE * shots.fadeAt(tNow);
     } else {
-      if (wasCinematic) {   // 從電影鏡頭接手：沿用當下的加法器（含輸入）與全陣狀態
-        live.t = tNow; live.start = army.U.uStart.value; live.stop = 1e9; live.tau = sim.tau;
+      if (wasCinematic) {   // 從電影鏡頭接手：沿用當下的加法器（含輸入）與全陣狀態（鎖死中接手時解除警報，全陣待命）
+        // 尚未發生的啟動與鎖死不帶進自由視角（review hc-cinematic Finding 2：t < 52 接手時全陣會在 52 s 自行啟動）
+        live.t = tNow; live.tau = sim.tau;
+        live.start = army.U.uStart.value <= tNow ? army.U.uStart.value : 1e9;
+        live.stop = live.start <= tNow && army.U.uStop.value <= tNow ? army.U.uStop.value : 1e9;
+        army.alarm(null);
+        renderer.toneMappingExposure = EXPOSURE;
         if (lastOrder) Object.assign(live, { a: lastOrder.a, b: lastOrder.b, cin: lastOrder.cin });
         if (panel) { panel.tau.value = String(sim.tau); panel.a.value = live.a; panel.b.value = live.b; }
         if (camera.fov !== 70) { camera.fov = 70; camera.updateProjectionMatrix(); }
@@ -460,7 +432,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     sky.update(camera);
     if (panel) panel.refresh(cinematic, settledSum(), live, lastOrder);
     composer.render();
-    labels.setVisible(cinematic ? params.has('labels') || shotLabels(tNow) : labelsOn);
+    labels.setVisible(cinematic ? params.has('labels') || shots.labelsAt(tNow) : labelsOn);
     labels.render(renderer, camera);
   }
 
@@ -474,12 +446,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       const sum = settledSum();
       const o = lastOrder;
       const calc = o ? `${o.a} + ${o.b}${o.cin ? ' + 1' : ''} = ${sum ?? '…'}` : '尚未下令';
-      const arrayOn = army.U.uStart.value < tNow && army.U.uStop.value > tNow;
-      const era = arrayOn ? '全陣運算中' : o && sum === null ? '加法器運算中' : o ? '加法器運算完成' : '大軍待命';
+      // 啟動當幀（uTime = uStart）已算運算中；鎖死（顯示陣列閃紅）期間優先顯示（review hc-cinematic Finding 5）
+      const alarmOn = army.U.uAlarm.value <= tNow;
+      const arrayOn = army.U.uStart.value <= tNow && army.U.uStop.value > tNow;
+      const era = alarmOn ? '系統鎖死' : arrayOn ? '全陣運算中' : o && sum === null ? '加法器運算中' : o ? '加法器運算完成' : '大軍待命';
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
+    debug: { scene, renderer, camera, THREE, composer, army, shots, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }

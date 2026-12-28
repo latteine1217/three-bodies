@@ -527,6 +527,64 @@ check(lod.batch > 1000 && lod.worst < 0.1 * lod.batch,
   `鏡頭在 4~6 m 每升 2 cm 的 LOD 跳變最大 ${lod.worst} px（@ ${lod.at} m），< 整批 H↔LOD0 ${lod.batch} px 的 10%`);
 check(lod.snap === 0, `高細節窗口平移一格，畫面改變 ${lod.snap} px（= 0：窗口邊界上沒有人在畫 H）`);
 
+console.log('=== 電影鏡頭的分段全陣狀態與切換（review hc-cinematic Finding 2、5、6）===');
+{
+  // 暫停在電影第 f 幀（兩個 animation frame 後 update 與 HUD 已更新），回傳 HUD 與全陣參數
+  const raf2 = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const state = () => page.evaluate(() => {
+    const d = window.trisolaris.debug, U = d.army.U;
+    return { era: document.querySelector('#era').textContent, start: U.uStart.value, stop: U.uStop.value, alarm: U.uAlarm.value,
+      exposure: d.renderer.toneMappingExposure, live: { t: d.live.t, start: d.live.start, stop: d.live.stop } };
+  });
+  const cinemaAt = async (f) => {
+    if (await page.evaluate(() => document.body.classList.contains('free'))) { await page.keyboard.press('KeyC'); await sleep(300); }
+    await page.evaluate(() => { const b = document.querySelector('#play'); if (b.textContent === '暫停') b.click(); });
+    await page.$eval('#time', (el, f) => { el.value = f; el.oninput(); }, f);
+    await raf2();
+    return state();
+  };
+  const toFree = async () => { await page.keyboard.press('KeyC'); await sleep(300); await raf2(); return state(); };
+  // 自由視角的時鐘跳到 t（之後每幀再加實際的 dt）
+  const freeAt = async (t) => { await page.evaluate((t) => { window.trisolaris.debug.live.t = t; }, t); await raf2(); return state(); };
+  const EXPOSURE = 2 ** -0.2;
+
+  // HUD：啟動當幀（t = 52.0）已是運算中；鎖死期間顯示鎖死
+  check((await cinemaAt(1561)).era === '全陣運算中', `電影第 1561 幀（t = 52.0，啟動當幀）HUD「${(await state()).era}」（應為 全陣運算中）`);
+  const lock = await cinemaAt(2461);
+  check(lock.era === '系統鎖死' && lock.alarm === 77.5 && lock.stop === 77.5,
+    `電影第 2461 幀（t = 82，鎖死中）HUD「${lock.era}」、uStop ${lock.stop}、uAlarm ${lock.alarm}（應為 系統鎖死、77.5、77.5）`);
+
+  // (1) 第 1 幀（淡入中、啟動前）切自由視角：曝光還原、尚未發生的啟動不帶進來，時鐘走過 52 s 也不自行啟動
+  const f1 = await cinemaAt(1);
+  check(f1.exposure === 0, `前提：電影第 1 幀淡入中，曝光 ${f1.exposure}（= 0）`);
+  const free1 = await toFree();
+  check(Math.abs(free1.exposure - EXPOSURE) < 1e-9 && free1.live.start === 1e9 && free1.live.stop === 1e9,
+    `第 1 幀切自由視角：曝光 ${free1.exposure.toFixed(4)}（${EXPOSURE.toFixed(4)}）、live.start ${free1.live.start}、live.stop ${free1.live.stop}（都應為 1e9）`);
+  const free1b = await freeAt(55);
+  check(free1b.start === 1e9 && free1b.era !== '全陣運算中',
+    `未按全陣啟動、自由視角時鐘走到 ${free1b.live.t.toFixed(1)} s：uStart ${free1b.start}、HUD「${free1b.era}」（不可自行啟動）`);
+
+  // (2) t = 70（啟動後、鎖死前）切自由視角：已發生的啟動帶進來，尚未發生的鎖死不帶，走到 80 s 不鎖死
+  await cinemaAt(2101);
+  const free2 = await toFree();
+  check(free2.live.start === 52 && free2.live.stop === 1e9, `t = 70 切自由視角：live.start ${free2.live.start}（52）、live.stop ${free2.live.stop}（1e9）`);
+  const free2b = await freeAt(80);
+  check(free2b.stop === 1e9 && free2b.alarm === 1e9 && free2b.era === '全陣運算中',
+    `自由視角走到 ${free2b.live.t.toFixed(1)} s：uStop ${free2b.stop}、uAlarm ${free2b.alarm}、HUD「${free2b.era}」（不鎖死）`);
+
+  // (3) t = 82（鎖死中）切自由視角：警報解除、全陣停在鎖死；再切回電影鏡頭，警報與分段狀態依腳本重建
+  await cinemaAt(2461);
+  const free3 = await toFree();
+  check(free3.alarm === 1e9 && free3.live.start === 52 && free3.live.stop === 77.5 && free3.era !== '系統鎖死',
+    `t = 82 切自由視角：uAlarm ${free3.alarm}（1e9）、live.start ${free3.live.start}、live.stop ${free3.live.stop}（52、77.5）、HUD「${free3.era}」`);
+  const back3 = await cinemaAt(2461);
+  check(back3.alarm === 77.5 && back3.start === 52 && back3.stop === 77.5 && back3.era === '系統鎖死' && Math.abs(back3.exposure - EXPOSURE) < 1e-9,
+    `切回電影第 2461 幀：uStart ${back3.start}、uStop ${back3.stop}、uAlarm ${back3.alarm}、曝光 ${back3.exposure.toFixed(4)}、HUD「${back3.era}」`);
+  const after = await cinemaAt(2701);
+  check(after.start === 88 && after.stop === 1e9 && after.alarm === 1e9 && after.era === '全陣運算中',
+    `電影第 2701 幀（t = 90，熱啟動後）：uStart ${after.start}、uStop ${after.stop}、uAlarm ${after.alarm}、HUD「${after.era}」`);
+}
+
 console.log('=== 主控台 ===');
 check(errors.length === 0, `沒有錯誤訊息${errors.length ? '：\n  ' + [...new Set(errors)].slice(0, 8).join('\n  ') : ''}`);
 await b.close();
