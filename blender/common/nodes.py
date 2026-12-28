@@ -98,10 +98,11 @@ class NodeKit:
         self.L.new(uv.outputs["UV"], m.inputs["Vector"])
         return m.outputs["Vector"]
 
-    def pbr(self, tex_id, vector, projection="FLAT"):
-        """回傳 (color, roughness, normal 貼圖顏色) 三個輸出。"""
+    def pbr(self, tex_id, vector, projection="FLAT", diff="diff"):
+        """回傳 (color, roughness, normal 貼圖顏色) 三個輸出。diff 可換成同一組貼圖的顏色變體
+        （例如 rough_wood_paint：去色、降對比的木紋，給上漆的木構件乘上漆色）。"""
         outs = []
-        for kind, data in (("diff", False), ("rough", True), ("nor_gl", True)):
+        for kind, data in ((diff, False), ("rough", True), ("nor_gl", True)):
             img = bpy.data.images.load(str(TEX / tex_id / f"{tex_id}_{kind}_2k.jpg"), check_existing=True)
             if data:
                 img.colorspace_settings.name = "Non-Color"

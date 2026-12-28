@@ -79,13 +79,14 @@ WHITE = (1.0, 1.0, 1.0)
 
 
 # ---------------------------------------------------------------- 材質
-def tex_material(name, tex_id, size, tint=None, rough=None, normal_strength=1.0):
+def tex_material(name, tex_id, size, tint=None, rough=None, normal_strength=1.0, rot=0.0, diff="diff"):
     """照片貼圖接 Principled BSDF；tint 以 Multiply 混合（glTF 匯出成 baseColorFactor，同一組貼圖可共用給
-    朱漆、黑漆等加色材質）；rough 給定時不接粗糙度貼圖（漆面比原木光滑）。"""
+    朱漆、黑漆等加色材質）；rough 給定時不接粗糙度貼圖（漆面比原木光滑）。rot 旋轉貼圖（匯出成
+    KHR_texture_transform）；diff 選顏色變體（見 NodeKit.pbr）。"""
     mat = bpy.data.materials.new(name)
     k = NodeKit(mat.node_tree)
     bsdf = k.N["Principled BSDF"]
-    color, rough_tex, nor = k.pbr(tex_id, k.uv_tile(size))
+    color, rough_tex, nor = k.pbr(tex_id, k.uv_tile(size, rot=rot), diff=diff)
     if tint is not None:
         color = k.mix(1.0, color, tuple(tint), blend="MULTIPLY")
     k.L.new(color, bsdf.inputs["Base Color"])
@@ -110,18 +111,34 @@ def vcol_material(name, rough, metallic=0.0):
     return mat
 
 
+# 建築材質（CC0 掃描：ambientCG Ground104；Poly Haven rough_wood、brick_wall_08、pavement_01、clay_roof_tiles_02）。
+# 這裡只給材料本身；大尺度色差、牆腳髒污、雨痕、台面積塵在網頁端依世界座標疊加（weathering.js），
+# 遠看才不會因 mipmap 平均成一片均勻色。
+WOOD_ROT = math.pi / 2  # rough_wood 的木紋沿貼圖 v；轉 90° 後沿 u，與 Acc 的 grain 規則（構件長向為 u）一致
+ROOF_TILE = 23 * 0.19  # clay_roof_tiles_02 一張 23 列瓦（自相關週期 89 px / 2048）；每列 0.19 m，兩列對一道筒瓦間距 0.38 m
+
+
+def lacquer(name, tint, rough):
+    """朱漆、黑漆：去色降對比的舊木紋（rough_wood_paint）乘漆色，看得到漆下的木紋與裂紋；法線減弱（漆面填平）。"""
+    return tex_material(name, "rough_wood", 0.8, tint=tint, rough=rough, normal_strength=0.35, rot=WOOD_ROT,
+                        diff="paint")
+
+
 def make_materials():
-    wood_tint = (0.30, 0.19, 0.11)  # 舊木的深褐（原木貼圖偏亮橘）
     return {
-        "Earth": tex_material("RammedEarth", "concrete_layers", 1.55, tint=(0.95, 0.74, 0.48)),  # 灰階夯層 × 黃土色
-        "Brick": tex_material("GreyBrick", "brick_wall_08", 1.9),  # 秦磚：青灰
-        "Paving": tex_material("Paving", "pavement_01", 1.5, tint=(0.92, 0.88, 0.82)),
-        "Wood": tex_material("Wood", "oak_wood_planks", 1.2, tint=wood_tint),
-        "Red": tex_material("LacquerRed", "oak_wood_planks", 1.2, tint=(0.62, 0.07, 0.03), rough=0.38,
-                            normal_strength=0.3),
-        "Black": tex_material("LacquerBlack", "oak_wood_planks", 1.2, tint=(0.05, 0.04, 0.035), rough=0.4,
-                              normal_strength=0.3),
-        "Roof": tex_material("RoofTiles", "grey_roof_tiles_02", 3.0, tint=(0.62, 0.64, 0.66)),
+        # 夯土：黃土掃描（水平層理、礫石與孔洞；ground104_diff 已去飽和 40%，原圖偏橄欖黃）；
+        # 原用灰色混凝土模板紋 × 橘色，遠看像淺色木板
+        "Earth": tex_material("RammedEarth", "ground104", 1.3, tint=(0.85, 0.80, 0.80)),
+        # 秦磚：青灰。淺色灰縫在遠處 mipmap 平均後整面泛白，tint 壓暗
+        "Brick": tex_material("GreyBrick", "brick_wall_08", 1.9, tint=(0.62, 0.62, 0.65)),
+        # 秦代方磚約 0.4 m：pavement_01 一張 8 塊
+        "Paving": tex_material("Paving", "pavement_01", 3.2, tint=(0.92, 0.88, 0.82)),
+        # 風化舊木（原為亮面橡木地板）；tint 讓灰白的舊木偏褐
+        "Wood": tex_material("Wood", "rough_wood", 0.8, tint=(0.68, 0.50, 0.36), rot=WOOD_ROT),
+        "Red": lacquer("LacquerRed", (0.45, 0.026, 0.008), 0.42),
+        "Black": lacquer("LacquerBlack", (0.03, 0.022, 0.018), 0.45),
+        # 青灰筒板瓦（clay_roof_tiles_02 去色）；原為歐式石板瓦。UV：u 沿簷口、v 沿坡（hip_roof 的 roof_uv）
+        "Roof": tex_material("RoofTiles", "clay_roof_tiles_02_grey", ROOF_TILE, tint=(0.8, 0.8, 0.82)),
         "Bronze": vcol_material("Bronze", 0.42, metallic=0.85),
         "Figures": vcol_material("Figures", 0.82),  # 人物的布料（麻、絲）
         "FigSkin": vcol_material("FigSkin", 0.5),  # 皮膚、頭髮、眼睛
@@ -166,7 +183,7 @@ class Acc:
 
         return _Ctx()
 
-    def add(self, mat, pts, faces, color=WHITE, smooth=False, grain=False):
+    def add(self, mat, pts, faces, color=WHITE, smooth=False, grain=False, uv=None):
         bm, uvl, col = self._bm(mat)
         if self.M.to_3x3().determinant() < 0:  # 鏡射的局部座標（hand 的右手）：繞序反過來，面才維持朝外
             faces = [tuple(reversed(f)) for f in faces]
@@ -182,6 +199,10 @@ class Acc:
             face.smooth = smooth
             face.normal_update()
             n = face.normal
+            if uv is not None:  # 自訂投影 uv(世界座標, 面法線) → (u, v)
+                for lp in face.loops:
+                    lp[uvl].uv = uv(lp.vert.co, n)
+                continue
             ax = max(range(3), key=lambda i: abs(n[i]))
             a, b = [i for i in range(3) if i != ax]
             if grain and ax != 2:
@@ -505,6 +526,11 @@ def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085):
 
     pts = [p for k in range(K + 1) for p in ring(k / K)]
     faces = []
+
+    def roof_uv(co, n):
+        # 瓦壟沿坡：前後坡 u = x（沿簷口）、兩山坡 u = y；依面法線主軸投影的話兩山坡的瓦壟會與簷口平行
+        return (co.y, co.x) if abs(n.x) > abs(n.y) else (co.x, co.y)
+
     for k in range(K):
         a, b = 4 * k, 4 * (k + 1)
         for i in range(4):
@@ -513,7 +539,7 @@ def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085):
                 faces.append((a + i, a + j, b + i))
             else:
                 faces.append((a + i, a + j, b + j, b + i))
-    acc.add("Roof", pts, faces)
+    acc.add("Roof", pts, faces, uv=roof_uv)
 
     # 簷口連檐：沿外緣向下 0.3 m 的立板；下方一圈椽頭（黑漆）
     e = ring(0.0)

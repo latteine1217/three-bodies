@@ -26,6 +26,7 @@ from mathutils import Matrix, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build as hc  # noqa: E402  Builder、PALETTE、士兵身體與 PBR 材質（build 會把 blender/ 加進 sys.path）
+import tower  # noqa: E402  建築材質與城樓共用
 from common.geometry import box  # noqa: E402
 from common.paths import ROOT, web_scene_dir  # noqa: E402
 from common.web import to3  # noqa: E402
@@ -294,6 +295,7 @@ def export_cavalry():
 # ---------------------------------------------------------------- 鼓樓
 BASE = 16.0   # 台基邊長（交叉口空地 36 m 見方）
 BASE_H = 2.4
+FLOOR = BASE_H + 0.12  # 亭內木地板頂面
 COL_H = 4.4   # 柱高（台基頂起算）
 SPAN = 3.6    # 開間
 DRUM_R, DRUM_L, DRUM_Z = 1.15, 1.7, 1.55  # 臥鼓半徑、長、鼓心離地板高（鼓面朝東西）
@@ -375,7 +377,23 @@ def cyl_obj(name, p0, p1, r0, r1, mat, parent, n=24, caps=True):
     d = p1 - p0
     rot = d.normalized().to_track_quat("Z", "Y").to_matrix().to_4x4()
     bmesh.ops.create_cone(bm, cap_ends=caps, cap_tris=False, segments=n, radius1=r0, radius2=r1, depth=d.length,
-                          matrix=Matrix.Translation((p0 + p1) / 2) @ rot, calc_uvs=True)
+                          matrix=Matrix.Translation((p0 + p1) / 2) @ rot)
+    # UV（公尺）：側面 u = 沿軸、v = 弧長（木紋順著柱身，與 tower 的 grain 規則相同），端面 = 平面投影。
+    # 原本靠 calc_uvs，但 bmesh 沒有 UV 層時 calc_uvs 不產生任何 UV：鼓面、鼓腔沒有 TEXCOORD_0，
+    # 與木構件合併的朱漆柱 UV 全為 0，法線貼圖只取到一個常數
+    uvl = bm.loops.layers.uv.new("UVMap")
+    inv = (Matrix.Translation(p0) @ rot).inverted()
+    r_mid = (r0 + r1) / 2
+    for f in bm.faces:
+        local = [inv @ lp.vert.co for lp in f.loops]
+        if len(f.loops) == 4:
+            a_c = math.atan2(sum(q.y for q in local), sum(q.x for q in local))  # 面中心方位，避免跨 ±π 接縫
+            for lp, q in zip(f.loops, local):
+                a = a_c + (math.atan2(q.y, q.x) - a_c + math.pi) % (2 * math.pi) - math.pi
+                lp[uvl].uv = (q.z, a * r_mid)
+        else:
+            for lp, q in zip(f.loops, local):
+                lp[uvl].uv = (q.x, q.y)
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()
@@ -484,14 +502,15 @@ def build_clock():
     bpy.context.scene.collection.objects.link(root)
     mats = {
         "stone": hc.pbr_material("ClockStone", "sandstone_blocks_05", 2.5),
-        "wood": hc.pbr_material("ClockWood", "dark_wood", 2.0),
-        "roof": hc.pbr_material("ClockRoof", "grey_roof_tiles_02", 2.0),  # 青灰瓦，與城樓一致
-        "column": flat_material("ClockColumn", (0.30, 0.05, 0.035), 0.55, normal=("dark_wood", 2.0)),
-        "lacquer": flat_material("ClockLacquer", (0.33, 0.035, 0.025), 0.3),
+        # 木構、瓦、漆與城樓同一組貼圖（tower.make_materials）；原為亮面木皮 dark_wood、歐式石板瓦、無紋理的單色漆
+        "wood": tower.tex_material("ClockWood", "rough_wood", 0.8, tint=(0.68, 0.50, 0.36), rot=tower.WOOD_ROT),
+        "roof": tower.tex_material("ClockRoof", "clay_roof_tiles_02_grey", tower.ROOF_TILE, tint=(0.8, 0.8, 0.82)),
+        "column": tower.lacquer("ClockColumn", (0.45, 0.026, 0.008), 0.45),
+        "lacquer": tower.lacquer("ClockLacquer", (0.62, 0.07, 0.05), 0.35),
         "hide": flat_material("ClockHide", (0.60, 0.42, 0.22), 0.65, normal=("dirt", 1.5)),  # 牛皮鼓面
         "brass": flat_material("ClockBrass", (0.62, 0.45, 0.20), 0.35, metallic=1.0),
         "black": flat_material("ClockBlack", (0.02, 0.02, 0.022), 0.6),
-        "ridge": flat_material("ClockRidge", (0.07, 0.065, 0.06), 0.7),
+        "ridge": tower.tex_material("ClockRidge", "clay_roof_tiles_02_grey", tower.ROOF_TILE, tint=(0.3, 0.3, 0.31)),
     }
     # 台基：石砌（上窄下寬），四面各一道階梯
     battered("ClockBase", (BASE, BASE, BASE_H), 0.0, 0.96, mats["stone"], root)
@@ -508,7 +527,7 @@ def build_clock():
             c = rot @ Vector((0, -inner - depth * (steps - i) + depth / 2, rise * (i + 1) / 2))
             size = (3.2, depth, rise * (i + 1)) if side % 2 == 0 else (depth, 3.2, rise * (i + 1))
             box(f"ClockStep{side}{i}", size, tuple(c), mats["stone"], root)
-    floor = BASE_H + 0.12
+    floor = FLOOR
     # 十二根朱漆柱（3 × 3 開間的外圈），柱礎石
     h = 1.5 * SPAN
     cols = [(x, y) for x in (-h, -SPAN / 2, SPAN / 2, h) for y in (-h, -SPAN / 2, SPAN / 2, h)

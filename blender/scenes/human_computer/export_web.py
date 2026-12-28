@@ -18,6 +18,8 @@ import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build as hc  # noqa: E402  共用常數（build 會把 blender/ 加進 sys.path）
+import extras  # noqa: E402  鼓樓尺寸
+import tower  # noqa: E402
 from common.paths import web_scene_dir  # noqa: E402
 from common.web import C, copy_textures, to3  # noqa: E402
 
@@ -63,6 +65,10 @@ def export_meta():
     meta = {
         "spacing": hc.SPACING, "n_side": hc.N_SIDE, "half": hc.HALF, "module": hc.MODULE, "aisle": hc.AISLE,
         "platform": hc.PLATFORM,
+        # 建築的地面與各層台面高度（three.js y，公尺）：網頁端風化（weathering.js）以「離下方台面多高」畫牆腳髒污、
+        # 以「離上方台緣多遠」畫雨痕
+        "levels": {"platform": [0.0] + [t[3] for t in tower.TIERS] + [tower.TOP + tower.HALL_BASE],
+                   "clock": [0.0, extras.FLOOR]},
         "palette": {str(k): {"color": c, "rough": r} for k, (c, r) in hc.PALETTE.items()},
         "tunics": hc.TUNICS,
         "arm": {"shoulder": [hc.SHOULDER_X, hc.SHOULDER_Z], "hand": list(hc.HAND), "raise": hc.ARM_RAISE,
