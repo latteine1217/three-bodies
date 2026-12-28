@@ -225,9 +225,14 @@
     - 效能疑點：同時段交替量，合併人物材質與旗色前後，幀 600 約 29 → 35 ms、1850 約 27 → 32 ms（機器整體偏慢，3300 兩者都約
       39 ms）。審查 rv-review-hc-r4（agy）changes-requested，5 項 Medium/Low，我已核對程式位置與截圖屬實
       （~/.local/state/agent-team/runs/review-hc-r4/result.md）：人物貼圖效能（GPU 空閒時實際 +1.0~3.6 ms，全部 < 33 ms）、文官笏被判成金屬、
-      主殿朱漆柱腳髒污豎紋、屋瓦 UV 北／東坡倒置與鼓樓屋頂中段對摺、figPlatformPatch 缺錨點檢查。→ worker w-hc-r4-fix（t11n）完成：5 項各有舊 FAIL／新 PASS 檢查，四套測試全過（我重跑 test_hc_figures 通過、看過鼓樓屋頂對照），
-      幀 1100／1850 交錯量 −2.6／−2.3 ms（GPU 有干擾，合併後空閒複測）；重建 platform.glb、clock.glb。審查 rv-review-hc-r4-fix（agy）進行中。
-      Open：鼓樓朱漆柱頂點法線斜 45°（cyl_obj 端面共用頂點），待派。
+      主殿朱漆柱腳髒污豎紋、屋瓦 UV 北／東坡倒置與鼓樓屋頂中段對摺、figPlatformPatch 缺錨點檢查。
+    - r4 審查五項的修正（w-hc-r4-fix，已合併；platform.glb、clock.glb 重建並複製回主 repo；審查 rv-review-hc-r4-fix（agy）approve）：
+      人物貼圖各向異性上限 4、三平面權重 |n|⁸、依像素足跡淡出兩個尺度（遠處不取樣）、騎兵遠景改用不貼圖的材質
+      （同時段交錯量測幀 1100 −2.6 ms、1850 −2.3 ms；GPU 有干擾，待空閒複測）；FigLacquer 金屬度加上限（文官的笏不再是青銅）；
+      風化的髒污與雨痕改以世界座標 (x, z) 取樣（圓柱上原本放大 R/r 倍而混疊）；屋瓦 UV 四坡沿坡向上 +v、鼓樓屋頂 v = z − |x| 不再對摺；
+      figPlatformPatch 錨點缺少時丟錯。回歸測試：test_hc_figures 第 6、7 節、test_hc_render 的 figflags（各向異性 = min(4, 上限)）
+      與新段 wxgrime。另發現未修：鼓樓朱漆柱（ClockColumn）的頂點法線上下傾斜約 45°（|n.y| 0.6~0.8，側面與端面共用頂點的平滑著色），
+      光照與風化的「垂直度」都受影響，待派。
     - 網頁端瑕疵（俯瞰同心圓紋、地平線彩色雜訊帶）→ worker w-hc-web-artifacts（t11p），先量測根因再修。
     - test_hc_interact「沿格線走道前進 3 s」偶發失敗（依幀率），重跑即過；應改成依模擬時間判定。
     - v6 已錄好：`renders/web_human_computer_v6.mp4`（115 s，唯一保留的影片；v5 mp4 與 v6 PNG 已刪）。

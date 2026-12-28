@@ -351,14 +351,19 @@ def roof(name, hx0, hy0, hx1, hy1, z0, h, lift, mat, parent, ring=10):
     bm.faces.new(rings[K])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     uv = bm.loops.layers.uv.verify()
+    # v = z − |x|（或 |y|）：沿坡向上兩項同號遞增（原本 |x| + z 在坡度 45° 處 dv 過零，屋面中段對摺、上下半坡瓦片反向，
+    # review r4 Finding 4），比弧長長 1~1.41 倍；u 的正負依坡向，從坡外看 +u 向右（瓦片不鏡射）。
+    # 頂面與底面（4M 邊的多邊形）跨過 x = 0、y = 0，|x|、|y| 在那裡折返，扇形三角化後有 UV 面積為 0 的三角形：改用平面投影
     for f in bm.faces:
         nrm = f.normal
         for lp in f.loops:
             co = lp.vert.co
-            if abs(nrm.x) > abs(nrm.y):
-                lp[uv].uv = (co.y, abs(co.x) + co.z)
+            if len(f.loops) > 4:
+                lp[uv].uv = (co.x, co.y)
+            elif abs(nrm.x) > abs(nrm.y):
+                lp[uv].uv = (co.y if nrm.x > 0 else -co.y, co.z - abs(co.x))
             else:
-                lp[uv].uv = (co.x, abs(co.y) + co.z)
+                lp[uv].uv = (-co.x if nrm.y > 0 else co.x, co.z - abs(co.y))
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()

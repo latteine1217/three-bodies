@@ -220,7 +220,9 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
     uCavTime: { value: 0 },
     uFigTex: { value: figTex },
   };
-  const mat = hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
+  // tex：近景（CavalryL0）貼照片材質；遠景（CavalryL1，> 110 m，畫面上 1~15 px）只用色帶，不載入 FIGTEX：
+  // 照片細節在那裡已被 mipmap 平均成比值 1，卻仍要付三平面取樣與凹凸的成本（review r4 Finding 1）
+  const makeMat = (tex) => hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
     Object.assign(shader.uniforms, U);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + POSE + `
@@ -238,17 +240,20 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
       .replace('#include <begin_vertex>', 'vec3 transformed = cavP;');
     shader.fragmentShader = shader.fragmentShader
       .replace('//__MAT_DECL__', 'varying vec3 vAlbedo;\nvarying float vRough;\nvarying vec3 vRest, vRestN;\nflat varying int vCavPart;\n'
-        + FIGTEX + CAV_TEX)
-      .replace('#include <color_fragment>', `diffuseColor.rgb = vAlbedo;
+        + (tex ? FIGTEX + CAV_TEX : ''))
+      .replace('#include <color_fragment>', tex ? `diffuseColor.rgb = vAlbedo;
         float gRough = vRough, gMetal = 0.0;
         vec3 gDpx = dFdx(vRest), gDpy = dFdy(vRest);
-        vec3 gG = cavTex(vRest, normalize(vRestN), vCavPart, gDpx, gDpy, diffuseColor.rgb, gRough, gMetal);`)
+        vec3 gG = cavTex(vRest, normalize(vRestN), vCavPart, gDpx, gDpy, diffuseColor.rgb, gRough, gMetal);`
+        : `diffuseColor.rgb = vAlbedo;
+        float gRough = vRough, gMetal = vCavPart == 9 ? 0.9 : 0.0;   // 矛頭（同 cavTex）`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gMetal;')
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        normal = figBump(-vViewPosition, normal, dot(gG, gDpx), dot(gG, gDpy));`);
+      .replace('#include <normal_fragment_maps>', tex ? `#include <normal_fragment_maps>
+        normal = figBump(-vViewPosition, normal, dot(gG, gDpx), dot(gG, gDpy));` : '#include <normal_fragment_maps>');
     fixHaze(shader);
-  }, 'hc-cavalry');
+  }, tex ? 'hc-cavalry' : 'hc-cavalry-far');
+  const mat = makeMat(true), farMat = makeMat(false);
   const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   depthMat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, U);
@@ -258,7 +263,7 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
   };
   depthMat.customProgramCacheKey = () => 'hc-cavalry-depth';
 
-  const makeMesh = (geo, cap, shadow) => {
+  const makeMesh = (geo, cap, shadow, mat) => {
     const g = geo.clone();
     const gait = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
     gait.setUsage(THREE.DynamicDrawUsage);
@@ -271,8 +276,8 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
     if (shadow) m.customDepthMaterial = depthMat;
     return m;
   };
-  const near = makeMesh(l0.geometry, MAX_NEAR, true);
-  const far = makeMesh(l1.geometry, N, false);
+  const near = makeMesh(l0.geometry, MAX_NEAR, true, mat);
+  const far = makeMesh(l1.geometry, N, false, farMat);
   const group = new THREE.Group();
   group.add(near, far);
 
