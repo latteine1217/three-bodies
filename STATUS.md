@@ -223,7 +223,10 @@
       已合併（c882f6a）。旗面雜訊的原因是放下的旗被壓到 1/10 寬、剛體假設的凹凸被放大，士兵旗面改回素面（mipmap 正常）。
     - 旗色依原著已合併（b894032）：內存多色旗、顯示陣列綠色進度條／紅色警報／各色標誌；快取、插件、浮點、騎兵黑白。
     - 效能疑點：同時段交替量，合併人物材質與旗色前後，幀 600 約 29 → 35 ms、1850 約 27 → 32 ms（機器整體偏慢，3300 兩者都約
-      39 ms）。待審查 rv-review-hc-r4（agy，2026-12-28 審查中）找出成本來源，之後派 worker 優化。
+      39 ms）。審查 rv-review-hc-r4（agy）changes-requested，5 項 Medium/Low，我已核對程式位置與截圖屬實
+      （~/.local/state/agent-team/runs/review-hc-r4/result.md）：人物貼圖效能（GPU 空閒時實際 +1.0~3.6 ms，全部 < 33 ms）、文官笏被判成金屬、
+      主殿朱漆柱腳髒污豎紋、屋瓦 UV 北／東坡倒置與鼓樓屋頂中段對摺、figPlatformPatch 缺錨點檢查。→ worker w-hc-r4-fix（t11n）。
+    - 網頁端瑕疵（俯瞰同心圓紋、地平線彩色雜訊帶）→ worker w-hc-web-artifacts（t11p），先量測根因再修。
     - test_hc_interact「沿格線走道前進 3 s」偶發失敗（依幀率），重跑即過；應改成依模擬時間判定。
     - v6 已錄好：`renders/web_human_computer_v6.mp4`（115 s，唯一保留的影片；v5 mp4 與 v6 PNG 已刪）。
     - 已刪六個未使用的舊貼圖（concrete_layers、oak_wood_planks、grey_roof_tiles_02、dark_wood、clay_roof_tiles_02、
