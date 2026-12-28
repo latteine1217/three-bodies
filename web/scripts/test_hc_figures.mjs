@@ -337,6 +337,19 @@ console.log('=== 6. 人物的照片材質（figtex.js）：每個部位、每個
       }
       check(cols.has(stud) && wrong.length === 0, `FigLacquer ${cols.size} 種頂點色：甲釘 (${stud}) 為金屬、其餘不是；不符 ${wrong.join('；') || '無'}`);
     }
+    // 6f. 華蓋與旗的布色覆寫（figtex.js CLOTH_LOOK，hc-look-color）：每個原色在 PlatformBanner 的頂點色裡都找得到（容差 0.02，
+    //     同 GLSL）。Blender 端改了布色而網頁端沒跟上時，覆寫會靜默失效（華蓋又變回橘紅）
+    {
+      const ban = plat.PlatformBanner, miss = [];
+      for (const [src] of fig.CLOTH_LOOK ?? []) {
+        let hit = 0;
+        for (let i = 0; ban?.color && i < ban.color.length; i += ban.cn) {
+          if (Math.hypot(...[0, 1, 2].map((c) => ban.color[i + c] - src[c])) < 0.02) hit++;
+        }
+        if (hit === 0) miss.push(`(${src})`);
+      }
+      check((fig.CLOTH_LOOK?.length ?? 0) >= 2 && miss.length === 0, `布色覆寫 ${fig.CLOTH_LOOK?.length ?? 0} 色的原色都在 PlatformBanner 頂點色內（缺：${miss.join('、') || '無'}）`);
+    }
     // 6e. figPlatformPatch 的每個 shader 錨點都要命中：少了任一個要丟錯，不可靜默失效（review r4 第 5 項）
     const VS = '#include <common>\n#include <begin_vertex>\n';
     const FS = ['//__MAT_DECL__', '#include <color_fragment>', '#include <roughnessmap_fragment>', '#include <metalnessmap_fragment>', '#include <normal_fragment_maps>'];

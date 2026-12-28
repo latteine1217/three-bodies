@@ -10,22 +10,24 @@
 // 不需要的材質（人物、旗、青銅）不在 WEATHER 表內，維持原樣。本檔不匯入 three，給 scripts/test_hc_figures.mjs 直接讀表。
 
 // 各材質的強度：macro 色差、grime 牆腳髒污（> 1 時髒污帶加高，夯土牆腳在 1.2 m 高的包磚台基之上）、
-// streak 雨痕、dust 積塵；lifts 夯層
+// streak 雨痕、dust 積塵；lifts 夯層；
+// rvar 粗糙度依世界座標雜訊在 RVAR 之間變化的比重（hc-look-color：1 = 取代，紅柱的漆面有亮有啞；0.5 = 與貼圖各半，石磚）；
+// bump 法線貼圖的凹凸倍率（石磚的縫與鑿痕在黃昏斜光下要更立體）
 export const WEATHER = {
   RammedEarth: { macro: 0.45, grime: 1.6, streak: 1.0, dust: 0.3, lifts: true },
-  Stone: { macro: 0.24, grime: 0.8, streak: 0.4, dust: 0.5 },
+  Stone: { macro: 0.24, grime: 0.8, streak: 0.4, dust: 0.5, rvar: 0.5, bump: 2.0 },
   Plaster: { macro: 0.16, grime: 1.0, streak: 0.5, dust: 0.2 },
-  GreyBrick: { macro: 0.22, grime: 1.0, streak: 0.6, dust: 0.5 },
-  Paving: { macro: 0.24, grime: 0.0, streak: 0.0, dust: 0.6 },
+  GreyBrick: { macro: 0.22, grime: 1.0, streak: 0.6, dust: 0.5, rvar: 0.5, bump: 2.0 },
+  Paving: { macro: 0.24, grime: 0.0, streak: 0.0, dust: 0.6, rvar: 0.5, bump: 1.5 },
   Wood: { macro: 0.18, grime: 0.6, streak: 0.3, dust: 0.5 },
-  LacquerRed: { macro: 0.14, grime: 0.6, streak: 0.3, dust: 0.5 },
+  LacquerRed: { macro: 0.14, grime: 0.6, streak: 0.3, dust: 0.5, rvar: 1.0 },
   LacquerBlack: { macro: 0.10, grime: 0.3, streak: 0.0, dust: 0.4 },
   RoofTiles: { macro: 0.30, grime: 0.0, streak: 0.0, dust: 0.35 },
-  ClockStone: { macro: 0.22, grime: 1.0, streak: 0.6, dust: 0.5 },
+  ClockStone: { macro: 0.22, grime: 1.0, streak: 0.6, dust: 0.5, rvar: 0.5, bump: 2.0 },
   ClockWood: { macro: 0.18, grime: 0.6, streak: 0.3, dust: 0.5 },
   ClockRoof: { macro: 0.30, grime: 0.0, streak: 0.0, dust: 0.35 },
   ClockRidge: { macro: 0.20, grime: 0.0, streak: 0.0, dust: 0.3 },
-  ClockColumn: { macro: 0.14, grime: 0.6, streak: 0.3, dust: 0.5 },
+  ClockColumn: { macro: 0.14, grime: 0.6, streak: 0.3, dust: 0.5, rvar: 1.0 },
   ClockLacquer: { macro: 0.10, grime: 0.0, streak: 0.0, dust: 0.3 },
   ClockHide: { macro: 0.10, grime: 0.0, streak: 0.0, dust: 0.0 },
   ClockPlaster: { macro: 0.16, grime: 1.0, streak: 0.5, dust: 0.2 },
@@ -40,12 +42,15 @@ export const WX_TANGENT = 'dot(h, h) > 1e-8 ? normalize(h) : vec2(1.0, 0.0)';
 
 const MAX_LEVELS = 6;
 const DUST = [0.36, 0.28, 0.19];   // 黃土塵（線性 RGB，約為方陣地面亮處的顏色）
+export const RVAR = [0.35, 0.80];   // 粗糙度雜訊的範圍（rvar）
 
 const GLSL = /* glsl */ `
 uniform vec4 uWx;                       // macro, grime, streak, dust
 uniform float uWxLevels[${MAX_LEVELS}];  // 台面高度（世界 y），未用的填 -1e4
 uniform vec3 uWxDust;
+uniform vec2 uWxRvar;                   // rvar、bump
 float hcWxRough = 0.0;
+float hcWxRv = 0.5;
 // 下方最近的台面、上方最近的台面（沒有時回傳 ±1e4）
 vec2 hcWxSpan(float y) {
   float lo = -1e4, hi = 1e4;
@@ -127,6 +132,8 @@ const APPLY = /* glsl */ `
   }
   diffuseColor.rgb = c;
   hcWxRough = 0.12 * grime + 0.3 * dust;
+  // 粗糙度雜訊：~1.5 m 與 ~0.3 m 兩個尺度（漆面一塊亮一塊啞、石面磨光與粗鑿）
+  hcWxRv = clamp(0.65 * fbm(P * 0.7 + 23.1, 2) + 0.35 * vnoise(P * 3.3 + 5.7), 0.0, 1.0);
 }
 `;
 
@@ -140,15 +147,20 @@ export function weathering(name, levels) {
     shader.uniforms.uWx = { value: { x: w.macro, y: w.grime, z: w.streak, w: w.dust } };
     shader.uniforms.uWxLevels = { value: lv };
     shader.uniforms.uWxDust = { value: { x: DUST[0], y: DUST[1], z: DUST[2] } };
+    shader.uniforms.uWxRvar = { value: { x: w.rvar ?? 0, y: w.bump ?? 1 } };
     const fs = shader.fragmentShader;
-    for (const tag of ['//__MAT_DECL__', '#include <color_fragment>', '#include <roughnessmap_fragment>']) {
+    for (const tag of ['//__MAT_DECL__', '#include <color_fragment>', '#include <roughnessmap_fragment>', '#include <normal_fragment_maps>']) {
       if (!fs.includes(tag)) throw new Error(`weathering：${name} 的 shader 找不到 ${tag}`);
     }
     shader.fragmentShader = fs
       .replace('//__MAT_DECL__', (w.lifts ? '#define HC_WX_LIFTS\n' : '') + GLSL + '//__MAT_DECL__')
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + APPLY)
-      .replace('#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor + hcWxRough, 0.0, 1.0);');
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, mix(${RVAR[0].toFixed(2)}, ${RVAR[1].toFixed(2)}, smoothstep(0.25, 0.75, hcWxRv)), uWxRvar.x);
+        roughnessFactor = clamp(roughnessFactor + hcWxRough, 0.0, 1.0);`)
+      // 凹凸加強：把法線貼圖造成的偏轉放大 bump 倍（nonPerturbedNormal：three 的 normal_fragment_begin 在套法線貼圖前的法線）
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        if (uWxRvar.y != 1.0) normal = normalize(nonPerturbedNormal + uWxRvar.y * (normal - nonPerturbedNormal));`);
   };
 }
 

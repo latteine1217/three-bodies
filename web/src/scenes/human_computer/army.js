@@ -63,10 +63,14 @@ uniform vec3 uTunics[4];
 ${ZONE_GLSL}
 // 旗色（線性 RGB）。原著（第十八章）：主板士兵以白旗、黑旗表示 0、1（uWhite、uBlack）；內存的士兵拿「多種顏色的旗幟」；
 // 顯示陣列有「由无数面绿色大旗构成的进度条」、鎖死時「闪动的红色」、運算時「各色标志此起彼伏地闪动」。
-// 只有內存與顯示陣列用以下彩色旗，其餘部件與騎兵一律黑白（原著無據）
-const vec3 C_RED = vec3(0.50, 0.035, 0.025), C_YELLOW = vec3(0.62, 0.42, 0.04), C_BLUE = vec3(0.03, 0.08, 0.40),
-           C_GREEN = vec3(0.04, 0.30, 0.06),
-           C_LIME = vec3(0.07, 0.40, 0.05),     // 顯示陣列進度條（比內存的綠亮，遠看仍是綠色）
+// 只有內存與顯示陣列用以下彩色旗，其餘部件與騎兵一律黑白（原著無據）。
+// 電影感升級（hc-look-color）：彩旗改為染布的低飽和色（深朱、赭、靛、暗綠；sRGB 飽和度 ≤ ~0.7、紅不壓到發褐）：
+// 舊色（如綠 0.04, 0.30, 0.06）在空拍時整塊成了高飽和純色
+const vec3 C_RED = vec3(0.36, 0.06, 0.035), C_YELLOW = vec3(0.50, 0.37, 0.12), C_BLUE = vec3(0.07, 0.10, 0.26),
+           C_GREEN = vec3(0.08, 0.20, 0.09),
+// 顯示陣列（點陣螢幕，見 displayLook）：磷光綠、暗綠（同色相、低亮度）、警示紅、米白。每名士兵是一個像素
+           C_PHOS = vec3(0.07, 0.26, 0.085), C_PHOS_DIM = vec3(0.03, 0.10, 0.04),
+           C_WARN = vec3(0.33, 0.055, 0.035), C_PAPER = vec3(0.60, 0.58, 0.50),
 // 以下為非旗物件的顏色
            C_SLIPS = vec3(0.52, 0.42, 0.22),    // 文士的竹簡
            C_CORD = vec3(0.10, 0.07, 0.05);     // 文士的腰帶
@@ -152,38 +156,145 @@ void colorFlags(ivec2 c, ivec2 key, float s, float sw, float up, inout Look L) {
   L.fl *= up;
 }
 
-// 顯示陣列（大旗，只有左手一面）。原著第十八章：自檢時「一条由无数面绿色大旗构成的进度条」、系統鎖死時「显示阵列中出现了
-// 闪动的红色」、正式運算時「显示阵列上的各色标志此起彼伏地闪动」。
-// 全陣啟動 12 s 後，綠色大旗進度條由西向東延伸 10 s（自檢），22.6~23.8 s 收旗；24 s 起各色標誌淡入、此起彼伏。
-// 警報（uAlarm 起）時全體紅旗閃動，優先於其他狀態
+// 顯示陣列＝點陣螢幕（hc-look-color；使用者：彩色幾何圖形像操場彩繪、沒有電腦的感覺）。每名士兵一個像素：只有左手一面大旗
+// （寬 2 倍，與東鄰的大旗相接），舉旗＝亮、放下＝暗。原著第十八章：自檢時「由无数面绿色大旗构成的进度条」、鎖死時「闪动的红色」、
+// 正式運算時「各色标志此起彼伏地闪动」。畫面內容是本專案的詮釋：
+//   螢幕座標 s = 格 (i, j)：x 0..5399 由西向東（從城樓看由左到右）、y 0..599 由南往北（由近到遠，字因此是正的）；
+//   上半屏 y 310..590、下半屏 y 10..290（中間是部件通道）；下半屏 x 2400..2999 是輸入輸出部件（加法器），不屬於螢幕。
+//   啟動後 2~12 s：左下角游標閃動（開機）；12~24 s：自檢，上半屏米白外框裡的綠色進度條由左向右填滿、下半屏「LOAD」與百分比，
+//   22.6~23.8 s 收旗；24 s 起運算：左上是三顆太陽的 8 字形軌道（三體問題已知的週期解；暗綠軌跡、亮綠尾跡、米白太陽）、
+//   右上三列捲動的數字、左下示波器波形、右下步數計數器與此起彼伏的狀態燈；
+//   警報（uAlarm 起）：全屏紅色閃動，「ERROR」字樣以放下的旗挖空，優先於其他狀態。
+// 色盤只有磷光綠（亮、暗）、警示紅、米白；畫面只依場景時間與格座標，錄影可重現。
+// 字型 3 × 5 點陣：每字 15 位元，第 py 列（由下往上）第 px 行（由左往右）在位元 py·3 + (2 − px)。
+// 字碼：0..9 數字、10 %、11 E、12 R、13 L、14 A、15 D（O 用 0）
+int glyphBits(int g) {
+  if (g == 0) return 31599;
+  if (g == 1) return 11415;
+  if (g == 2) return 29671;
+  if (g == 3) return 29647;
+  if (g == 4) return 23497;
+  if (g == 5) return 31183;
+  if (g == 6) return 31215;
+  if (g == 7) return 29257;
+  if (g == 8) return 31727;
+  if (g == 9) return 31695;
+  if (g == 10) return 21157;
+  if (g == 11) return 31207;
+  if (g == 12) return 27565;
+  if (g == 13) return 18727;
+  if (g == 14) return 11245;
+  if (g == 15) return 27502;
+  return 0;
+}
+// 字 g 在 q（相對字的左下角，格）處是否點亮；P = 字型一點的格數
+float glyphAt(int g, vec2 q, float P) {
+  ivec2 p = ivec2(floor(q / P));
+  if (q.x < 0.0 || q.y < 0.0 || p.x > 2 || p.y > 4) return 0.0;
+  return float((glyphBits(g) >> (p.y * 3 + 2 - p.x)) & 1);
+}
+// 字串的第 k 個字（字距 4 點）：回傳 k 與字內座標
+int glyphSlot(vec2 q, float P, int n, out vec2 qk) {
+  int k = int(floor(q.x / (4.0 * P)));
+  qk = q - vec2(float(k) * 4.0 * P, 0.0);
+  return (q.x < 0.0 || k >= n) ? -1 : k;
+}
+// 螢幕像素：0 暗、1 磷光綠、2 暗綠、4 米白（3 警示紅只用於警報，見 displayLook）。T = 全陣啟動後的秒數
+int screenPix(vec2 s, float T) {
+  bool upper = s.y >= 300.0;
+  vec2 qk;
+  if (T < 12.0)   // 開機：游標閃動
+    return (T > 2.0 && fract(T * 1.25) < 0.55 && s.x > 930.0 && s.x < 1002.0 && s.y > 60.0 && s.y < 240.0) ? 1 : 0;
+  if (T < 24.0) {
+    // 自檢：上半屏米白外框（16 格）裡的綠色進度條（原著：由綠色大旗構成）由左向右填滿；下半屏「LOAD」與百分比。
+    // 只有上半屏中段一條是綠的，高空看不會再是一整塊綠
+    float f = clamp((T - 12.0) / 10.0, 0.0, 1.0);
+    if (upper) {
+      vec2 d2 = min(s - vec2(150.0, 370.0), vec2(5250.0, 530.0) - s);
+      float d = min(d2.x, d2.y);
+      if (d < 0.0) return 0;
+      if (d < 16.0) return 4;
+      return (d > 30.0 && s.x < 180.0 + 5040.0 * f) ? 1 : 0;
+    }
+    const float P = 36.0;
+    int k = glyphSlot(s - vec2(930.0, 60.0), P, 4, qk);   // LOAD
+    if (k >= 0) return glyphAt(k == 0 ? 13 : k == 1 ? 0 : k == 2 ? 14 : 15, qk, P) > 0.5 ? 1 : 0;
+    k = glyphSlot(s - vec2(3912.0, 60.0), P, 4, qk);       // 百分比（前導零不顯示）
+    if (k < 0) return 0;
+    float pct = min(floor(100.0 * f), 100.0);
+    if (k == 3) return glyphAt(10, qk, P) > 0.5 ? 4 : 0;
+    if ((k == 0 && pct < 100.0) || (k == 1 && pct < 10.0)) return 0;
+    return glyphAt(int(mod(floor(pct / pow(10.0, float(2 - k))), 10.0)), qk, P) > 0.5 ? 4 : 0;
+  }
+  if (upper && s.x < 2650.0) {
+    // 三顆太陽的 8 字形軌道（X = sin u、Y = sin u cos u；三顆相差 2π/3，同一條軌道），中心 (1375, 455)
+    const vec2 C = vec2(1375.0, 455.0), A = vec2(1150.0, 260.0);
+    vec2 o = (s - C) / A;
+    if (abs(o.x) > 1.05 || abs(o.y) > 0.6) return 0;
+    float w = T * 0.55;
+    for (int k = 0; k < 3; k++) {
+      float u = w + 2.0943951 * float(k);
+      if (length(s - C - A * vec2(sin(u), sin(u) * cos(u))) < 26.0) return 4;
+    }
+    float f = o.y * o.y - o.x * o.x * (1.0 - o.x * o.x);
+    vec2 g = vec2((4.0 * o.x * o.x * o.x - 2.0 * o.x) / A.x, 2.0 * o.y / A.y);
+    if (abs(f) > 7.0 * max(length(g), 1e-7)) return 0;   // 離軌道 > 7 格
+    float xs = abs(o.x) < 1e-3 ? 1e-3 : o.x;
+    float up = atan(o.x, o.y / xs);                     // 曲線上這一點的參數 u（sin u = X、cos u = Y / X）
+    for (int k = 0; k < 3; k++) {
+      float behind = mod(w + 2.0943951 * float(k) - up, 6.2831853);
+      if (behind < 1.3) return 1;                       // 太陽後方的尾跡
+    }
+    return 2;
+  }
+  if (upper) {
+    // 三列捲動的數字：字型一點 14 格，每 9 字空一格；中間那列米白
+    int row = int(floor((s.y - 330.0) / 90.0));
+    float ly = s.y - 330.0 - 90.0 * float(row);
+    if (row < 0 || row > 2 || ly >= 70.0 || s.x < 2760.0 || s.x > 5300.0) return 0;
+    const float P = 14.0;
+    float xs = s.x - 2760.0 + (50.0 + 30.0 * float(row)) * T;
+    float col = floor(xs / (4.0 * P));
+    if (mod(col, 9.0) > 7.5) return 0;
+    int dg = int(hashc(ivec2(int(col), row), 71) * 10.0);
+    return glyphAt(dg, vec2(xs - col * 4.0 * P, ly), P) > 0.5 ? (row == 1 ? 4 : 1) : 0;
+  }
+  if (s.x < 2400.0) {
+    // 示波器：虛線基準（暗綠）與兩個頻率疊加的波形（亮綠）
+    if (s.x < 20.0 || s.x > 2390.0) return 0;
+    float y = 155.0 + 95.0 * (0.6 * sin(s.x / 170.0 - 2.1 * T) + 0.4 * sin(s.x / 63.0 + 3.3 * T));
+    if (abs(s.y - y) < 9.0) return 1;
+    return (abs(s.y - 155.0) < 3.0 && mod(s.x, 60.0) < 30.0) ? 2 : 0;
+  }
+  // 右下：步數計數器（7 位、米白）與狀態燈（此起彼伏）
+  const float P = 24.0;
+  int k = glyphSlot(s - vec2(3300.0, 150.0), P, 7, qk);
+  if (k >= 0) return glyphAt(int(mod(floor(floor(T * 37.0) / pow(10.0, float(6 - k))), 10.0)), qk, P) > 0.5 ? 4 : 0;
+  int b = int(floor((s.x - 3060.0) / 230.0));
+  if (b < 0 || b > 9 || s.x - 3060.0 - 230.0 * float(b) > 170.0 || s.y < 55.0 || s.y > 91.0) return 0;   // 高 36 格：橫條燈，不是實心方塊
+  ivec2 key = ivec2(b, 7);
+  float ph = fract(T / (1.3 + 1.7 * hashc(key, 72)) + hashc(key, 73));
+  return ph < 0.5 ? (b % 3 == 0 ? 4 : 1) : 0;
+}
 void displayLook(ivec2 c, float t, float lag, float up, inout Look L) {
+  vec2 s = vec2(c) + 0.5;
   if (uTime >= uAlarm) {
     float ph = fract((uTime - uAlarm - lag * 0.4) * 1.2);
-    L.c0 = C_RED;
-    L.fl = vec2(smoothstep(0.0, 0.12, ph) * (1.0 - smoothstep(0.5, 0.62, ph)), 0.0);
+    // ERROR：每 1100 格重複，上下半屏錯開半個週期；字型一點 44 格
+    bool upper = s.y >= 300.0;
+    vec2 qk;
+    int k = glyphSlot(vec2(mod(s.x + (upper ? 0.0 : 550.0), 1100.0) - 120.0, s.y - (upper ? 340.0 : 40.0)), 44.0, 5, qk);
+    float cut = k < 0 ? 0.0 : glyphAt(k == 0 ? 11 : k == 3 ? 0 : 12, qk, 44.0);
+    L.c0 = C_WARN;
+    L.fl = vec2((1.0 - cut) * smoothstep(0.0, 0.12, ph) * (1.0 - smoothstep(0.5, 0.62, ph)), 0.0);
     return;
   }
   if (t <= 0.0) return;
   float T = uTime - uStart;
-  if (T < 24.0) {
-    L.c0 = C_LIME;
-    float bar = (T - 12.0) / 10.0 - (float(c.x) + 0.5) / float(uN);
-    L.fl = vec2(up * smoothstep(0.0, 0.003, bar) * (1.0 - smoothstep(22.6, 23.8, T)), 0.0);   // 滿格後收旗，再換標誌
-    return;
-  }
-  // 標誌：每 100 × 100 人一塊，各有顏色與明滅週期。「各色标志」是原著；圖形（圓、環、菱形、方框）、顏色的選擇與
-  // 明滅節奏是本專案的詮釋
-  ivec2 tile = c / 100;
-  vec2 q = vec2(c - tile * 100) - 49.5;
-  float sh = hashc(tile, 41), R = 30.0 + 14.0 * hashc(tile, 42), rq = length(q);
-  float m = sh < 0.3 ? step(rq, R)
-          : sh < 0.55 ? step(abs(rq - 0.75 * R), 0.25 * R)
-          : sh < 0.8 ? step(abs(q.x) + abs(q.y), 1.2 * R)
-          : step(0.55 * R, max(abs(q.x), abs(q.y))) * step(max(abs(q.x), abs(q.y)), R);
-  int ci = int(hashc(tile, 43) * 5.0);
-  L.c0 = ci == 0 ? C_RED : ci == 1 ? C_YELLOW : ci == 2 ? C_BLUE : ci == 3 ? C_LIME : uWhite;
-  float ph = fract((T - 24.0 - lag) / (3.0 + 4.0 * hashc(tile, 44)) + hashc(tile, 45));
-  L.fl = vec2(up * m * smoothstep(0.0, 0.06, ph) * (1.0 - smoothstep(0.55, 0.61, ph)) * smoothstep(24.0, 24.8, T), 0.0);
+  int px = screenPix(s, T);
+  L.c0 = px == 2 ? C_PHOS_DIM : px == 4 ? C_PAPER : C_PHOS;
+  float fade = T < 24.0 ? 1.0 - smoothstep(22.6, 23.8, T) : smoothstep(24.0, 24.8, T);   // 自檢完收旗，再換運算畫面
+  L.fl = vec2(px > 0 ? up * fade : 0.0, 0.0);
 }
 
 // 每名士兵的外觀 = cellBase（部件類型；電路區直接讀模擬結果）＋ cellPattern（其餘依部件類型的程序化運算圖樣）。
@@ -199,7 +310,7 @@ Look cellBase(ivec2 c) {
   return L;
 }
 // 全陣啟動（uStart）時由中央以 400 m/s 向外擴散；啟動前所有旗子放下
-void cellPattern(ivec2 c, inout Look L) {
+void cellPatternBase(ivec2 c, inout Look L) {
   if (inRect(c, uZoneRect)) return;
   if (uTime <= uStart && uTime < uAlarm) return;   // 待命（城樓待命鏡頭的大部分格子）：旗子全部放下，省下以下的計算
   int type = L.type;
@@ -261,6 +372,14 @@ void cellPattern(ivec2 c, inout Look L) {
     float rate = type == Z_FPU ? 2.0 : 1.3;
     L.fl = bitFlags(blockBit(c, ivec2(c.x / 12, c.y / 2), t * rate - float(lc.x / 12) / 10.0, 0.35, 0.12), up);
   }
+}
+// 軍陣微擾（hc-look-color）：35% 的人手臂舉不到頂（舉起程度 × 0.85；test_hc_interact 以 > 0.8 判定「舉旗」），打破複製感；其餘的微擾在別處：格心 ±3 cm、
+// 朝向 ±4°（soldierWorld）、揮旗相位（poseLocal 的 phase）、反應時間 0~0.25 s（cellPattern 的 lag）。
+// 只縮小舉起程度、依格雜湊決定：旗面仍在自己的格子內、圖樣的位元不變（舉旗與否不變），錄影可重現。
+// 電路區（模擬結果）與顯示陣列（點陣螢幕要齊）不變
+void cellPattern(ivec2 c, inout Look L) {
+  cellPatternBase(c, L);
+  if (L.kind == 0 && !inRect(c, uZoneRect)) L.fl *= hashc(c, 61) < 0.35 ? 0.85 : 1.0;
 }
 Look cellLook(ivec2 c) { Look L = cellBase(c); cellPattern(c, L); return L; }
 `;
@@ -1481,7 +1600,9 @@ function reliefTexture() {
 export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, figTex, sunDir, conservativeDepth = false }) {
   SHADOW_U.uHcArmyHalf.value = meta.half;
   if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
-  const pal = (k) => new THREE.Color(...meta.palette[k].color);
+  // 白旗壓到米白舊布（hc-look-color：高空翻旗時 0.82 的白旗被照到過曝閃爍）；粗糙度 meta 已是 0.9。黑旗、戰袍等維持 meta
+  const PAL_LOOK = { 4: [0.75, 0.72, 0.65] };
+  const pal = (k) => new THREE.Color(...(PAL_LOOK[k] ?? meta.palette[k].color));
   const ARMY = ARMY_SRC.replace('__N_SIDE__', String(meta.n_side)).replace('__AISLE__', String(meta.aisle));
   const nPal = Object.keys(meta.palette).length;
   if (nPal < 13) throw new Error(`meta.json 的 palette 只有 ${nPal} 色（需要 13：眼、唇、青銅帶鉤，見 build.py PALETTE）`);

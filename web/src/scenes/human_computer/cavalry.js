@@ -182,7 +182,70 @@ vec3 cavTex(vec3 p, vec3 n, int part, vec3 dpx, vec3 dpy, inout vec3 alb, inout 
 }
 `;
 
-export function createCavalry({ meta, glb, sunDir, figTex }) {
+// 揚塵（hc-look-color）：奔馳中的近處騎兵（< DUST_DIST、奔馳程度 > 0.25）在馬後拖一串塵團，遠處省略。
+// 塵團錨在地面：每 DUST_STEP 公尺路程放出一團（位置是騎兵經過該處時的路徑點，後退半個馬身、左右散開），
+// 年齡 u = (里程 − 放出處) / (DUST_N · DUST_STEP)，越老越大、越高、越淡。全部由里程決定，錄影可重現。
+// 面片朝向鏡頭，片段著色器以兩層雜訊打散輪廓；受黃昏斜光照亮（朝太陽看時前向散射更亮）。
+// 太陽方向與顏色每幀讀自場景實際的平行光（createCavalry 的 sun，index.js 的 DirectionalLight：方向 = position − target，
+// 顏色 = color × intensity），光線另行調整（sky_hc.js 的 SUN）後不必再改這裡；沒給 sun 時用 meta.sun
+const DUST_DIST = 160, DUST_N = 8, DUST_STEP = 1.8, DUST_RIDERS = 256;
+const DUST_COLOR = [0.36, 0.28, 0.19];   // 黃土塵（同 weathering.js DUST）
+function createDust({ meta, sunDir }) {
+  const cap = DUST_RIDERS * DUST_N;
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+  geo.setIndex([0, 1, 2, 0, 2, 3]);
+  const iPos = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);   // 中心 xyz、半徑
+  const iDat = new THREE.InstancedBufferAttribute(new Float32Array(cap * 2), 2);   // 不透明度、亂數
+  iPos.setUsage(THREE.DynamicDrawUsage); iDat.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('iPos', iPos); geo.setAttribute('iDat', iDat);
+  geo.instanceCount = 0;
+  const sun = new THREE.Color(...meta.sun.color).multiplyScalar(meta.sun.light);   // 初值；update 時改讀場景的平行光
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { uSunDir: { value: sunDir.clone().normalize() }, uSun: { value: sun }, uDust: { value: new THREE.Color(...DUST_COLOR) } },
+    vertexShader: /* glsl */ `
+      attribute vec4 iPos; attribute vec2 iDat;
+      varying vec2 vUv; varying vec2 vDat; varying vec3 vW;
+      void main() {
+        vUv = position.xy; vDat = iDat; vW = iPos.xyz;
+        vec4 mv = viewMatrix * vec4(iPos.xyz, 1.0);
+        mv.xy += position.xy * iPos.w;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir, uSun, uDust;
+      varying vec2 vUv; varying vec2 vDat; varying vec3 vW;
+      float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
+      void main() {
+        float r2 = dot(vUv, vUv);
+        if (r2 > 1.0) discard;
+        vec2 q = vUv * 2.2 + vDat.y * 17.0;
+        float n = 0.65 * vn(q) + 0.35 * vn(q * 2.3 + 3.1);
+        float a = vDat.x * exp(-3.0 * r2) * smoothstep(0.25, 0.75, n + 0.25 * (1.0 - r2));
+        // 光照：環境（天空）＋斜光；朝太陽看時的前向散射（HG 的近似）
+        vec3 v = normalize(vW - cameraPosition);
+        float fwd = pow(max(dot(v, uSunDir), 0.0), 6.0);
+        vec3 col = uDust * (0.55 + uSun * (0.18 + 0.12 * (1.0 - vUv.y) + 0.9 * fwd));
+        gl_FragColor = vec4(col, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+  // 讀取點：場景的平行光（DirectionalLight）→ 塵團的太陽方向與顏色
+  const setSun = (light) => {
+    mat.uniforms.uSunDir.value.subVectors(light.position, light.target.position).normalize();
+    mat.uniforms.uSun.value.copy(light.color).multiplyScalar(light.intensity);
+  };
+  return { mesh, iPos, iDat, cap, setSun };
+}
+
+export function createCavalry({ meta, glb, sunDir, figTex, sun = null }) {
   const S = meta.spacing, HALF = meta.half;
   const loops = busLoops(S, HALF);
   // 騎兵：每個迴圈依長度平均分配，起點 s0 加 ±10% 抖動
@@ -278,8 +341,9 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
   };
   const near = makeMesh(l0.geometry, MAX_NEAR, true, mat);
   const far = makeMesh(l1.geometry, N, false, farMat);
+  const dust = createDust({ meta, sunDir });
   const group = new THREE.Group();
-  group.add(near, far);
+  group.add(near, far, dust.mesh);
 
   // ---------------------------------------------------------------- 運動學
   // 起步後 τ 秒走過的距離與速度比例（ACCEL 秒內等加速到全速）
@@ -300,10 +364,12 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
   }
   // 全部騎兵在時間 t 的 [x, z, 朝向 x, 朝向 z, 步態相位（取小數，Float32 才保得住精度）, 奔馳程度]（state 為最近一次 update 的結果，測試讀取）
   const state = new Float32Array(N * 6);
+  const odo = new Float64Array(N);   // 里程 [m]（揚塵用）
   function compute(t, start, stop) {
     for (let k = 0, o = 0; k < N; k++, o += 6) {
       const r = riders[k];
       travel(k, t, start, stop);
+      odo[k] = TD;
       sample(loops[r.loop], r.s0 + TD);
       state[o] = PX; state[o + 1] = PZ; state[o + 2] = HX; state[o + 3] = HZ; state[o + 4] = (TD / STRIDE) % 1; state[o + 5] = TG;
     }
@@ -324,9 +390,31 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
     pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(pv);
     const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
-    let nn = 0, nf = 0;
+    let nn = 0, nf = 0, nd = 0, ndr = 0;
+    const DP = dust.iPos.array, DD = dust.iDat.array;
     for (let k = 0; k < N; k++) {
       const o = k * 6, x = state[o], z = state[o + 1];
+      // 揚塵：塵團拖在馬後最多 DUST_N·DUST_STEP ≈ 14 m，包圍球放大到 10 m。距離用 3D（高空鏡頭不畫下方的塵）；
+      // 奔馳程度 0.25~0.45 漸入漸出（加速、減速時不單幀突現突滅）
+      const g = state[o + 5], fadeG = THREE.MathUtils.smoothstep(g, 0.25, 0.45);
+      if (fadeG > 0 && ndr < DUST_RIDERS && (x - cx) ** 2 + (1.5 - cy) ** 2 + (z - cz) ** 2 < DUST_DIST ** 2) {
+        sphere.center.set(x, 1.5, z); sphere.radius = 10;
+        if (frustum.intersectsSphere(sphere)) {
+          ndr++;
+          const r = riders[k], L = loops[r.loop], top = Math.floor(odo[k] / DUST_STEP);
+          for (let m = 0; m < DUST_N; m++) {
+            const e = (top - m) * DUST_STEP, u = (odo[k] - e) / (DUST_N * DUST_STEP);
+            // 塵團錨在馬後 1.1 m（e − 1.1）：還沒跑過的路段（起跑點或停駐點 base[k] 之後方）不放
+            if (e - 1.1 < base[k]) break;
+            sample(L, r.s0 + e - 1.1);
+            const h = hash(k * 31 + top - m, 5), side = (h - 0.5) * 1.4 * (0.4 + u);
+            DP.set([PX - HZ * side, 0.35 + 0.9 * u, PZ + HX * side, 0.7 + 2.4 * u], nd * 4);
+            DD[nd * 2] = 0.5 * g * fadeG * THREE.MathUtils.smoothstep(u, 0, 0.1) * (1 - u) ** 1.5;
+            DD[nd * 2 + 1] = h;
+            nd++;
+          }
+        }
+      }
       sphere.center.set(x, 1.4, z);
       sphere.radius = 2.2;
       if (!frustum.intersectsSphere(sphere)) continue;
@@ -340,6 +428,9 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
       const G = m.geometry.attributes.aGait.array, r = i * 4;
       G[r] = state[o + 4]; G[r + 1] = state[o + 5]; G[r + 2] = 0; G[r + 3] = riders[k].coat;
     }
+    dust.mesh.geometry.instanceCount = nd;
+    if (sun && nd > 0) dust.setSun(sun);
+    for (const a of [dust.iPos, dust.iDat]) { a.clearUpdateRanges(); a.addUpdateRange(0, nd * a.itemSize); a.needsUpdate = true; }
     for (const [m, n] of [[near, nn], [far, nf]]) {
       m.count = n;
       m.instanceMatrix.clearUpdateRanges();
@@ -352,7 +443,7 @@ export function createCavalry({ meta, glb, sunDir, figTex }) {
     }
   }
 
-  return { group, near, far, update, compute, state, count: N, loops, riders };
+  return { group, near, far, dust: dust.mesh, update, compute, state, count: N, loops, riders };
 }
 
 // ---------------------------------------------------------------- 鼓樓
