@@ -1,7 +1,7 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
-// 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源。
+// 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗子只有黑白兩色。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -406,6 +406,128 @@ if (run('bloom')) {
   const a = diff(on, ref), b = diff(off, ref);
   check(a.n > 10000, `前提：幀 ${F} 開 bloom 與無 bloom 的畫面不同（相異像素 ${a.n}、最大差 ${a.maxD}/255；> 10000 才測得出殘留）`);
   check(b.n === 0, `先開 bloom 算幀 ${F}、再停用 bloom 重算 vs 從未開過 bloom：相異像素 ${b.n}、最大差 ${b.maxD}/255（應為 0）`);
+}
+
+// ---------------------------------------------------------------- 旗子只有黑白兩色
+if (run('bwflags')) {
+  console.log('=== 旗子只有黑白兩色：原著士兵以白旗、黑旗表示 0、1（hc-bw-flags）===');
+  // 1. 靜態：army.js 的 GLSL 只把 uWhite、uBlack 指定給旗色 L.c0、L.c1（遠景 DDA、近景、高細節層共用這套 GLSL，
+  //    旗色全由這兩個欄位決定）；騎兵小旗（_part 10）用黑旗色，不依總線上色
+  const fs = await import('node:fs');
+  const src = (f) => fs.readFileSync(new URL(`../src/scenes/human_computer/${f}`, import.meta.url), 'utf8');
+  const armySrc = src('army.js'), cavSrc = src('cavalry.js');
+  const bad = [...armySrc.matchAll(/\bL\.c[01]\s*=\s*([^;]+);/g)].map((m) => m[1].trim()).filter((v) => !/^u(White|Black)$/.test(v));
+  const ctor = [...armySrc.matchAll(/\bLook\(vec2\(0\.0\),\s*(\w+),\s*(\w+),/g)].filter((m) => m[1] !== 'uWhite' || m[2] !== 'uBlack');
+  check(bad.length === 0 && ctor.length === 0, `army.js 指定給 L.c0／L.c1 的值只有 uWhite、uBlack（其他：${[...new Set(bad)].join('、') || '無'}；`
+    + `Look 建構子例外 ${ctor.length}）`);
+  const cavFlag = cavSrc.match(/cavPart == 10 \? (\w+)/)?.[1];
+  check(cavFlag === 'uFlagBlack' && !/uBusCol/.test(cavSrc), `騎兵小旗（_part 10）的顏色 ${cavFlag ?? '找不到'}（應為 uFlagBlack，且不再有 uBusCol）`);
+
+  const { ctx, page } = await freePage(960, 540);
+  // 2. GPU 取樣（army.probe 跑與算圖相同的 cellLook）：各部件、各時段（顯示陣列的進度條、資料、警報），舉起的旗
+  //    （舉起程度 > 0.01）一律是白或黑；一般士兵左手白旗、右手黑旗；顯示陣列的大旗（只有左手一面）白或黑
+  const pr = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, U = d.army.U;
+    const C = await import('/src/scenes/human_computer/components.js');
+    const W = U.uWhite.value.toArray(), B = U.uBlack.value.toArray();
+    const same = (c, ref) => c.every((v, k) => Math.abs(v - ref[k]) < 1e-4);
+    const cellsOf = (key, n) => {
+      const [, x0, y0, x1, y1] = C.REGIONS.find((r) => r[0] === key);
+      const cells = [];
+      for (let k = 0; cells.length < n && k < 20 * n; k++) {
+        const i = x0 * 300 + 10 + ((k * 7919) % ((x1 - x0 + 1) * 300 - 20)), j = y0 * 300 + 10 + ((k * 104729) % ((y1 - y0 + 1) * 300 - 20));
+        if (d.grid.occupied(i, j) && C.componentAt(i, j) === C.ID[key]) cells.push([i, j]);
+      }
+      return cells;
+    };
+    const keys = C.COMPONENTS.filter((c) => c && !['disk', 'spare'].includes(c.key)).map((c) => c.key);
+    const times = [{ time: 57, start: 40 }, { time: 70, start: 40 }, { time: 100, start: 40 }, { time: 100.4, start: 40, alarm: 100 },
+      { time: 101.1, start: 40, alarm: 100 }];
+    const out = { n: 0, raised: 0, bad: [], white: 0, black: 0 };
+    for (const key of keys) for (const at of times) {
+      for (const x of d.army.probe(d.renderer, cellsOf(key, 120), at)) {
+        out.n++;
+        const big = x.kind === 1;
+        for (const s of [0, 1]) {
+          if (x.fl[s] <= 0.01) continue;
+          out.raised++;
+          const c = s ? x.c1 : x.c0;
+          if (same(c, W)) out.white++;
+          else if (same(c, B)) out.black++;
+          const ok = big ? s === 0 && (same(c, W) || same(c, B)) : same(c, s ? B : W);
+          if (!ok && out.bad.length < 6) out.bad.push(`${key}@${at.time}${at.alarm ? '（警報）' : ''} ${s ? '右' : '左'} [${c.map((v) => v.toFixed(2))}]`);
+          if (!ok) out.badN = (out.badN ?? 0) + 1;
+        }
+      }
+    }
+    return out;
+  });
+  check(pr.raised > 1000 && !pr.badN, `${pr.n} 人次、舉起的旗 ${pr.raised} 面：白 ${pr.white}、黑 ${pr.black}，不符者 ${pr.badN ?? 0}`
+    + `${pr.bad.length ? '（例：' + pr.bad.join('；') + '）' : ''}`);
+  check(pr.white > 100 && pr.black > 100, `白旗與黑旗都有用到（白 ${pr.white}、黑 ${pr.black}）`);
+
+  // 3. 畫面：把旗以外會上色的東西（士兵各部位、戰袍、騎兵毛色與騎士）改成灰，比較「旗子舉起／放下」（騎兵：有／無騎兵）
+  //    兩張圖，相異的像素即旗子、手臂、人馬與其影子；其中帶色（RGB 最大減最小 ≥ 32/255）的比例應接近 0
+  //    （黑白版實測全部 < 32；彩旗版近景大多 > 100，500 m 空拍經空氣透視後仍多在 32 以上）。
+  //    鏡頭涵蓋近景網格（30 m）、高細節層（眼高 1.7 m）與遠景 DDA（500 m 空拍）
+  const views = [
+    { name: '顯示陣列 資料（45 m）', pos: [-500, 45, 3200], look: [-500, 0, 2950], T: 40 },
+    { name: '顯示陣列 進度條（45 m）', pos: [-2400, 45, 3200], look: [-2400, 0, 2950], T: 16 },
+    { name: '顯示陣列 警報（45 m）', pos: [-500, 45, 3200], look: [-500, 0, 2950], T: 40, alarm: 0.3 },
+    { name: '顯示陣列 空拍（500 m，遠景 DDA）', pos: [-300, 500, 3600], look: [-300, 0, 2700], T: 40 },
+    { name: '內存（30 m）', pos: [-1626, 30, 1700], look: [-1626, 0, 1580], T: 40 },
+    { name: '內存 眼高（高細節層）', pos: [-1794, 1.7, 1600], look: [-1700, 1.2, 1600], T: 40 },
+    { name: '快取（30 m）', pos: [-906, 30, 980], look: [-906, 0, 860], T: 40 },
+    { name: '差分插件（30 m）', pos: [-2706, 30, 2060], look: [-2706, 0, 1940], T: 40 },
+    { name: '浮點協處理器（30 m）', pos: [2334, 30, 1340], look: [2334, 0, 1220], T: 40 },
+    { name: '總線騎兵（南北主幹）', pos: [6, 10, 2860], look: [6, 1, 2700], T: 40, cav: true },
+  ];
+  const px = await page.evaluate(async (views) => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), U = d.army.U;
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    const grey = (c) => c.setRGB(0.2, 0.2, 0.2);
+    U.uPalette.value.forEach(grey); U.uTunics.value.forEach(grey);
+    U.uPal.value.forEach((c, k) => { if (k < 6) grey(c); });   // 6、7 是遠景代理的白旗、黑旗
+    // 後製的色散會在黑白旗的交界鑲上紅、藍邊（與旗色無關），測試時關掉
+    const lens = d.composer.passes.find((p) => p.uniforms?.uDispersion);
+    lens.uniforms.uDispersion.value = 0;
+    // 騎兵的 uniform 在 createCavalry 內部：從已編譯材質的 renderer.properties 取得（與 U 是同一批物件）
+    d.cavalry.group.traverse((o) => {
+      if (!o.isMesh) return;
+      const u = d.renderer.properties.get(o.material).uniforms;
+      u?.uCoats?.value.forEach(grey); u?.uCavPal?.value.forEach(grey);
+    });
+    const grab = async () => {
+      await raf();
+      d.composer.render();
+      const a = new Uint8Array(sz.x * sz.y * 4);
+      gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, a);
+      return a;
+    };
+    const out = [];
+    for (const v of views) {
+      d.camera.position.set(...v.pos); d.camera.lookAt(...v.look); d.camera.updateMatrixWorld();
+      const on = () => { d.live.start = d.live.t - v.T; d.live.stop = 1e9; d.army.alarm(v.alarm ? d.live.t - v.alarm : null); };
+      on();
+      if (v.cav) d.cavalry.group.visible = true;
+      const a = await grab();
+      if (v.cav) { d.cavalry.group.visible = false; on(); } else { d.live.start = 1e9; d.army.alarm(null); }
+      const b = await grab();
+      d.cavalry.group.visible = true; d.army.alarm(null);
+      let n = 0, sat = 0;
+      for (let k = 0; k < a.length; k += 4) {
+        if (Math.max(Math.abs(a[k] - b[k]), Math.abs(a[k + 1] - b[k + 1]), Math.abs(a[k + 2] - b[k + 2])) <= 12) continue;
+        n++;
+        if (Math.max(a[k], a[k + 1], a[k + 2]) - Math.min(a[k], a[k + 1], a[k + 2]) >= 32) sat++;
+      }
+      out.push({ name: v.name, n, sat });
+    }
+    return out;
+  }, views);
+  for (const r of px) check(r.n > 2000 && r.sat / r.n < 0.005,
+    `${r.name}：舉旗前後相異 ${r.n} px，其中帶色 ${r.sat}（${(100 * r.sat / Math.max(r.n, 1)).toFixed(2)}%，< 0.5%）`);
+  await ctx.close();
 }
 
 console.log('=== 主控台 ===');

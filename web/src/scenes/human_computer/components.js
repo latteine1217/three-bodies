@@ -2,8 +2,8 @@
 // 以及總線（騎兵通道）的位置。army.js（旗語、服色、佔位）、騎兵、標籤都讀這一份，不可各自另寫。
 //
 // 原著（第十八章，研究員整理，見 STATUS.md）：CPU 在中心（五個精銳軍團，含加法器、寄存器與狀態寄存器、堆棧存貯器）；
-// 內存在 CPU 外圍（多色旗）；總線是貫穿陣列的通道（輕騎兵）；硬碟是最遠一邊的三百萬文士（記錄本與筆）；
-// 顯示陣列在最靠近觀看處（綠色大旗進度條、紅色警報）；插件可掛接到總線。
+// 內存在 CPU 外圍；總線是貫穿陣列的通道（輕騎兵）；硬碟是最遠一邊的三百萬文士（記錄本與筆）；
+// 顯示陣列在最靠近觀看處；插件可掛接到總線。士兵只舉白旗、黑旗（0、1），各部件以運算圖樣區分，不以旗色區分。
 // 原著沒寫、依一般計算機結構補上的：控制器、快取、時鐘、唯讀記憶體（引導程序）、輸入輸出、顯示與硬碟控制器、協處理器。
 //
 // 座標：部件 (mx, my)，mx 向東 0..17、my 向北 0..17（my = 0 最靠近城樓）。格子 (i, j) 屬於部件 (⌊i/300⌋, ⌊j/300⌋)。
@@ -22,10 +22,10 @@ export const COMPONENTS = [
   { key: 'status', zh: '狀態寄存器', en: 'Status register', novel: true, note: '首次載入時出錯鎖死的部件' },
   { key: 'stack', zh: '堆棧存貯器', en: 'Stack', novel: true, note: '後進先出，棧頂隨呼叫起落' },
   { key: 'cache', zh: '快取', en: 'Cache', novel: false, note: '環繞 CPU，比內存快' },
-  { key: 'ram', zh: '內存', en: 'Memory', novel: true, note: '多色旗，一人抵二十人' },
+  { key: 'ram', zh: '內存', en: 'Memory', novel: true, note: '字逐列寫入，一人抵二十人' },
   { key: 'rom', zh: '唯讀記憶體', en: 'ROM', novel: false, note: '引導程序，旗語固定不變' },
   { key: 'io', zh: '輸入輸出', en: 'I/O', novel: false, note: '接收城樓的命令（台前的 8 位元加法器在此）' },
-  { key: 'display', zh: '顯示陣列', en: 'Display array', novel: true, note: '綠色大旗進度條、紅色警報' },
+  { key: 'display', zh: '顯示陣列', en: 'Display array', novel: true, note: '大旗：白旗進度條、黑白旗逐列掃描、警報時黑白交替' },
   { key: 'dispctl', zh: '顯示控制器', en: 'Display controller', novel: false, note: '把狀態送往顯示陣列' },
   { key: 'diskctl', zh: '硬碟控制器', en: 'Disk controller', novel: false, note: '在內存與硬碟之間搬運資料' },
   { key: 'disk', zh: '硬碟', en: 'Hard disk', novel: true, note: '三百萬文士，持記錄本與筆，系統的瓶頸' },
