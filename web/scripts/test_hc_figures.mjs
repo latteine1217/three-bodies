@@ -6,7 +6,12 @@
 //   4. LOD0 的腿與鞋都在 H 的腿與鞋之內（第 3 項：LOD0 代 H 投影，外凸處會把陰影投到 H 的鞋面上）。
 //   5. build.py soldier_material() 的色帶：每個部位編號查到自己的顏色與粗糙度（第 7 項；用 Blender 執行）。
 //   6. 人物照片材質（hc-tex-figs）：figtex.js 每層的顏色、法線、粗糙度貼圖都在；城樓人物材質、士兵與騎兵的每個部位都有對應。
-//   7. 建築材質（hc-tex-arch）：weathering.js WEATHER 表的每個材質在 platform.glb／clock.glb 內都有顏色與法線貼圖、不退化的 UV；meta.json 有台面高度 levels。
+//      另核對（review r4）：FigLacquer 只有青銅甲釘是金屬（文官的笏不是）；figPlatformPatch 找不到 shader 錨點時丟錯；
+//      人物材質（PLATFORM_FIG）與建築材質（WEATHER）不重疊。
+//   7. 建築材質（hc-tex-arch）：weathering.js WEATHER 表的每個材質在 platform.glb／clock.glb 內都有顏色與法線貼圖、不退化的 UV；meta.json 有台面高度 levels；
+//      版築格網（weathering.js WX_GRID）與 tower.py 的版塊幾何一致。
+//      UV 以公尺為單位：UV 面積 / 實際面積 < 0.25 的三角形算退化（texel 拉長 4 倍以上，含面積 0）；屋瓦沿坡向上 +v（review r4 第 4 項）。
+//   8. 鼓樓朱漆柱（extras.py cyl_obj）側面的頂點法線水平（端面與側面不共用頂點平滑）。
 // 用法：node scripts/test_hc_figures.mjs [glb 資料夾]（預設 public/scenes/human_computer）
 //       BLENDER=/path/to/Blender 可覆寫 Blender 路徑；找不到 Blender 時第 5 節記為 FAIL
 import fs from 'node:fs';
@@ -42,8 +47,8 @@ function readGlb(file) {
   const meshes = {};
   for (const m of j.meshes) {
     // 同一網格的多個 primitive 合併（頂點索引平移）
-    const P = [], Nn = [], I = [], part = [];
-    let off = 0;
+    const P = [], Nn = [], I = [], part = [], color = [];
+    let off = 0, cn = 0;
     for (const p of m.primitives) {
       const pos = acc(p.attributes.POSITION), nor = acc(p.attributes.NORMAL), idx = acc(p.indices);
       const pa = p.attributes._PART !== undefined ? acc(p.attributes._PART) : null;
@@ -51,9 +56,15 @@ function readGlb(file) {
       for (const x of nor) Nn.push(x);
       for (const i of idx) I.push(i + off);
       if (pa) for (const x of pa) part.push(x);
+      if (p.attributes.COLOR_0 !== undefined) {   // 頂點色（整數型別依 normalized 換回 0..1）
+        const a = j.accessors[p.attributes.COLOR_0], k = { 5121: 255, 5123: 65535 }[a.componentType] ?? 1;
+        cn = N[a.type];
+        for (const x of acc(p.attributes.COLOR_0)) color.push(x / k);
+      }
       off += pos.length / 3;
     }
-    meshes[m.name] = { P: Float64Array.from(P), N: Float64Array.from(Nn), I: Uint32Array.from(I), part: part.length ? part : null };
+    meshes[m.name] = { P: Float64Array.from(P), N: Float64Array.from(Nn), I: Uint32Array.from(I), part: part.length ? part : null,
+      color: color.length ? color : null, cn };
   }
   return meshes;
 }
@@ -305,6 +316,39 @@ console.log('=== 6. 人物的照片材質（figtex.js）：每個部位、每個
     const cCover = branchParts('cavalry.js', 'cavTex');
     const cMiss = [...cavParts].filter((k) => k !== 8 && !cCover.has(k)).sort((x, y) => x - y);
     check(cavParts.size >= 12 && cMiss.length === 0, `騎兵網格的部位 ${[...cavParts].sort((x, y) => x - y).join(',')}：沒有照片材質者 ${cMiss.join(',') || '無'}（矛桿 8 除外）`);
+
+    // 6d. FigLacquer 的金屬度（figtex.js LACQUER_METAL，GLSL 運算式在 JS 求值）：platform.glb 每種頂點色中，只有青銅甲釘
+    //     (0.30, 0.22, 0.12) ≥ 0.85，其餘（漆甲、戟桿與旗桿、文官的笏 (0.78, 0.74, 0.60)）≤ 0.05（review r4 第 2 項）
+    const plat = readGlb(path.join(DIR, 'platform.glb'));
+    const lac = plat.PlatformFigLacquer;
+    if (!lac?.color || typeof fig.LACQUER_METAL !== 'string') check(false, `platform.glb PlatformFigLacquer 的頂點色 ${lac?.color ? '有' : '缺'}、figtex.js LACQUER_METAL ${typeof fig.LACQUER_METAL}`);
+    else {
+      const smoothstep = (a, b, x) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); };
+      const metal = new Function('g', 'smoothstep', `return ${fig.LACQUER_METAL};`);
+      const cols = new Map();
+      for (let i = 0; i < lac.color.length; i += lac.cn) {
+        const k = [0, 1, 2].map((c) => lac.color[i + c].toFixed(2)).join(',');
+        cols.set(k, (cols.get(k) ?? 0) + 1);
+      }
+      const stud = '0.30,0.22,0.12', wrong = [];
+      for (const [k, n] of cols) {
+        const m = metal(+k.split(',')[1], smoothstep);
+        if (k === stud ? m < 0.85 : m > 0.05) wrong.push(`(${k}) × ${n} 頂點 金屬度 ${m.toFixed(2)}`);
+      }
+      check(cols.has(stud) && wrong.length === 0, `FigLacquer ${cols.size} 種頂點色：甲釘 (${stud}) 為金屬、其餘不是；不符 ${wrong.join('；') || '無'}`);
+    }
+    // 6e. figPlatformPatch 的每個 shader 錨點都要命中：少了任一個要丟錯，不可靜默失效（review r4 第 5 項）
+    const VS = '#include <common>\n#include <begin_vertex>\n';
+    const FS = ['//__MAT_DECL__', '#include <color_fragment>', '#include <roughnessmap_fragment>', '#include <metalnessmap_fragment>', '#include <normal_fragment_maps>'];
+    const apply = (vs, fs) => {
+      const sh = { uniforms: {}, vertexShader: vs, fragmentShader: fs.join('\n') };
+      try { fig.figPlatformPatch({ name: 'FigLacquer', vertexColors: true }, null)(sh); return sh; } catch (e) { return e; }
+    };
+    const okAll = apply(VS, FS);
+    const silent = [['#include <common>', apply('#include <begin_vertex>\n', FS)], ['#include <begin_vertex>', apply('#include <common>\n', FS)],
+      ...FS.map((t) => [t, apply(VS, FS.filter((x) => x !== t))])].filter(([, r]) => !(r instanceof Error)).map(([t]) => t);
+    check(!(okAll instanceof Error) && okAll.fragmentShader.includes('figBump') && silent.length === 0,
+      `figPlatformPatch 錨點：全部存在時套用成功 ${!(okAll instanceof Error)}；缺少時沒有丟錯的錨點 ${silent.join('、') || '無'}`);
   }
 }
 
@@ -339,6 +383,17 @@ console.log('=== 7. 建築材質：貼圖、UV 與風化表 ===');
       for (let i = 0; i < a.count; i++) { out[2 * i] = dv.getFloat32(base + i * stride, true); out[2 * i + 1] = dv.getFloat32(base + i * stride + 4, true); }
       return out;
     };
+    const vec3Of = (k) => {
+      const a = j.accessors[k], v = j.bufferViews[a.bufferView];
+      if (a.componentType !== 5126 || a.type !== 'VEC3') throw new Error(`${file} POSITION 不是 float VEC3`);
+      const stride = v.byteStride ?? 12, base = bin.byteOffset + (v.byteOffset ?? 0) + (a.byteOffset ?? 0);
+      const dv = new DataView(bin.buffer), out = new Float64Array(a.count * 3);
+      for (let i = 0; i < a.count * 3; i++) out[i] = dv.getFloat32(base + Math.floor(i / 3) * stride + (i % 3) * 4, true);
+      return out;
+    };
+    const sub3 = (P, i, k) => [0, 1, 2].map((c) => P[3 * i + c] - P[3 * k + c]);
+    const cross3 = (x, y) => [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+    const dot3 = (x, y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
     const idxOf = (k) => {
       const a = j.accessors[k], v = j.bufferViews[a.bufferView];
       const T = { 5125: Uint32Array, 5123: Uint16Array, 5121: Uint8Array }[a.componentType];
@@ -351,24 +406,82 @@ console.log('=== 7. 建築材質：貼圖、UV 與風化表 ===');
       const base = image(m.pbrMetallicRoughness?.baseColorTexture), nor = image(m.normalTexture);
       const texOk = nor?.bytes > 0 && (FLAT_COLOR.has(m.name) || base?.bytes > 0);
       let tris = 0, bad = 0;
+      const roof = /Roof/.test(m.name) ? { n: 0, wrong: 0 } : null;
       for (const mesh of j.meshes) for (const p of mesh.primitives) {
         if (p.material !== mi) continue;
         const I = idxOf(p.indices);
         if (p.attributes.TEXCOORD_0 === undefined) { bad += I.length / 3; tris += I.length / 3; continue; }
-        const uv = uvOf(p.attributes.TEXCOORD_0);
+        const uv = uvOf(p.attributes.TEXCOORD_0), P = vec3Of(p.attributes.POSITION);
         for (let t = 0; t < I.length; t += 3) {
           const [a, c, d] = [I[t], I[t + 1], I[t + 2]];
-          const area = (uv[2 * c] - uv[2 * a]) * (uv[2 * d + 1] - uv[2 * a + 1]) - (uv[2 * d] - uv[2 * a]) * (uv[2 * c + 1] - uv[2 * a + 1]);
-          tris++; if (Math.abs(area) < 1e-9) bad++;
+          const e1 = sub3(P, c, a), e2 = sub3(P, d, a), cr = cross3(e1, e2), A2 = Math.hypot(...cr);
+          if (A2 < 1e-8) continue;   // 幾何本身面積 0 的三角形不畫，不計
+          const du1 = uv[2 * c] - uv[2 * a], dv1 = uv[2 * c + 1] - uv[2 * a + 1], du2 = uv[2 * d] - uv[2 * a], dv2 = uv[2 * d + 1] - uv[2 * a + 1];
+          tris++; if (Math.abs(du1 * dv2 - du2 * dv1) < 0.25 * A2) bad++;
+          // 屋瓦方向：四坡的大屋面（面積 ≥ 0.05 m²、坡度 14~78°、法線的水平分量沿 x 或 z 軸；斜脊、筒瓦列的小面不算），
+          // Blender 的 v（= 1 − glTF v）沿坡向上的導數須 > 0.1：貼圖上端是上瓦的窄頭，向上遞減則搭接上下顛倒、近 0 則拉成無縫的條帶
+          const n = cr.map((x) => x / A2);
+          if (!roof || A2 / 2 < 0.05 || n[1] < 0.2 || n[1] > 0.97 || Math.min(Math.abs(n[0]), Math.abs(n[2])) > 0.05 * Math.max(Math.abs(n[0]), Math.abs(n[2]))) continue;
+          const h = [-n[1] * n[0], 1 - n[1] * n[1], -n[1] * n[2]], hl = Math.hypot(...h);   // 面內的沿坡向上方向
+          const g11 = dot3(e1, e1), g12 = dot3(e1, e2), g22 = dot3(e2, e2), det = g11 * g22 - g12 * g12;
+          const h1 = dot3(h, e1) / hl, h2 = dot3(h, e2) / hl;
+          const al = (h1 * g22 - h2 * g12) / det, be = (h2 * g11 - h1 * g12) / det;   // 向上單位向量 = al·e1 + be·e2
+          roof.n++; if (-(al * dv1 + be * dv2) <= 0.1) roof.wrong++;
         }
       }
-      check(texOk && tris > 0 && bad / tris <= 0.01,
+      check(texOk && tris > 0 && bad / tris <= 0.001,
         `${file} ${m.name}：顏色 ${base ? `${base.name} ${(base.bytes / 1e6).toFixed(1)} MB` : '（單色）'}、`
-        + `法線 ${nor ? `${nor.name} ${(nor.bytes / 1e6).toFixed(1)} MB` : '無'}；${tris} 個三角形中 UV 退化或缺少 ${bad} 個（需 ≤ 1%）`);
+        + `法線 ${nor ? `${nor.name} ${(nor.bytes / 1e6).toFixed(1)} MB` : '無'}；${tris} 個三角形中 UV 退化、拉伸 4 倍以上或缺少 ${bad} 個（需 ≤ 0.1%）`);
+      if (roof) check(roof.n >= 20 && roof.wrong === 0, `${file} ${m.name}：${roof.n} 個屋坡大三角形中瓦片沿坡向上不是 +v（上下顛倒或對摺）${roof.wrong} 個（需 0）`);
     });
+  }
+  // 版築格網：weathering.js 畫版色與版縫的 WX_GRID 須與 tower.py 建版塊幾何的 LIFT0、LIFT、PANEL_L 相同（錯開時版色與版塊不對齊）
+  {
+    const { WX_GRID } = await import('../src/scenes/human_computer/weathering.js');
+    const src = fs.readFileSync(path.join(HERE, '../../blender/scenes/human_computer/tower.py'), 'utf8');
+    const m = src.match(/^LIFT0, LIFT, PANEL_L = ([\d.]+), ([\d.]+), ([\d.]+)$/m);
+    const py = m ? m.slice(1).map(Number) : null;
+    check(py && WX_GRID && py[0] === WX_GRID.lift0 && py[1] === WX_GRID.lift && py[2] === WX_GRID.panel,
+      `版築格網 tower.py ${JSON.stringify(py)} 與 weathering.js WX_GRID ${JSON.stringify(WX_GRID)} 一致`);
   }
   const missing = WEATHER ? Object.keys(WEATHER).filter((k) => !found.has(k)) : [];
   check(WEATHER !== null && missing.length === 0, `WEATHER 表的材質都在 glb 內（找不到：${JSON.stringify(missing)}）`);
+  // 人物材質（figtex.js PLATFORM_FIG）與建築材質（WEATHER）兩者都改 color／roughness 的 chunk，名稱不可重疊
+  // （index.js 只在執行期檢查 platform.glb 實際載入的材質；review r4 第 5 項）
+  const { PLATFORM_FIG } = await import('../src/scenes/human_computer/figtex.js');
+  const both = WEATHER ? Object.keys(PLATFORM_FIG).filter((k) => WEATHER[k]) : ['?'];
+  check(both.length === 0, `PLATFORM_FIG 與 WEATHER 沒有共同的材質名（重疊：${both.join('、') || '無'}）`);
+}
+
+console.log('=== 8. 鼓樓朱漆柱的頂點法線：側面水平（不與端面共用頂點平滑）===');
+{
+  // ClockColumn（extras.py cyl_obj 的柱身與同材質的闌額）：側面三角形（面法線 |n.y| < 0.2）的頂點法線也須水平。
+  // 舊版柱身與端面共用頂點又平滑著色，側面頂點法線上下傾斜約 45°（|n.y| 0.6~0.8），柱面光照像鼓起來。
+  // 柱子收分 0.24 → 0.21 m／4.15 m，真正的側面法線 |n.y| ≈ 0.007；門檻 0.1
+  const file = path.join(DIR, 'clock.glb');
+  const b = fs.readFileSync(file);
+  const j = JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString());
+  const mi = j.materials.findIndex((m) => m.name === 'ClockColumn');
+  const names = j.meshes.filter((m) => m.primitives.some((p) => p.material === mi)).map((m) => m.name);
+  const clockMeshes = readGlb(file);
+  let side = 0, tilted = 0, worst = 0;
+  for (const name of names) {
+    const m = clockMeshes[name];
+    for (let t = 0; t < m.I.length; t += 3) {
+      const [a, c, d] = [m.I[t], m.I[t + 1], m.I[t + 2]];
+      const n = cross(sub(vtx(m, c), vtx(m, a)), sub(vtx(m, d), vtx(m, a)));
+      const len = Math.hypot(...n);
+      if (len < 1e-9 || Math.abs(n[1] / len) >= 0.2) continue;
+      side++;
+      for (const i of [a, c, d]) {
+        const ny = Math.abs(m.N[3 * i + 1]);
+        worst = Math.max(worst, ny);
+        if (ny > 0.1) { tilted++; break; }
+      }
+    }
+  }
+  check(mi >= 0 && side > 100 && tilted === 0,
+    `clock.glb ClockColumn（網格 ${names.join('、') || '無'}）：${side} 個側面三角形中頂點法線 |n.y| > 0.1 的 ${tilted} 個（需 0；最大 |n.y| ${worst.toFixed(2)}）`);
 }
 
 console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');

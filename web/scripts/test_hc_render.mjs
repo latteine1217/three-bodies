@@ -1,7 +1,7 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
 // 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗色依原著（只有內存與顯示陣列有彩色旗）、人物照片材質與近遠景交界的亮度、遠景 DDA 的取樣混疊（同心圓、地平線雜訊帶）。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、moire（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、moire（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -122,7 +122,10 @@ if (run('shadow')) {
 
 // ---------------------------------------------------------------- 陰影貼圖涵蓋範圍
 if (run('shadowedge')) {
-  console.log('=== 陰影貼圖涵蓋範圍：幀 1100、1850、3300 與 ±160 × ±60 m 的參考貼圖相同（review hc-r3-fix Finding 2）===');
+  console.log('=== 陰影貼圖涵蓋範圍：幀 1170、2760、1650 與 ±160 × ±60 m 的參考貼圖相同（review hc-r3-fix Finding 2）===');
+  // 1170：加法器升空（城樓長影落在電路區）、2760：主幹內跟拍騎兵（走道與主幹上的長影）、1650：斜俯鼓樓（鼓樓長影）。
+  // 把 index.js 退回修前（±40 × ±40 m、4096²）時三幀各差 1、35、19 px，現行為 1、0、0 px（2026-12-28 量）；
+  // 原本的 3000 繞鼓樓在修前只差 8 px，攔不住（review hc-cinematic Finding 4）。1170 只剩攔不到的 1 px，由另兩幀把關
   // 參考：光空間 ±160 m × ±60 m、texel 尺寸相同（16384 × 6144）的陰影貼圖，畫面內的陰影不會碰到它的邊界。
   // 受測：場景本身的貼圖，關閉方陣內的邊緣淡出（army.js 的 SHADOW_U，經 debug 取得），只看貼圖範圍；相差 > 15/255 的像素應 ≤ 10
   // （修前 ±40 m 時為 175、17、1300：走道與主幹上的長影、騎兵與鼓樓的影子在貼圖邊界切斷）
@@ -151,7 +154,7 @@ if (run('shadowedge')) {
     const half = SHADOW_U.uHcArmyHalf.value;
     SHADOW_U.uHcArmyHalf.value = 0;
     const out = [];
-    for (const f of [1100, 1850, 3300]) {
+    for (const f of [1170, 2760, 1650]) {
       const a = grab(f);
       setMap(160, 60);
       const ref = grab(f);
@@ -171,14 +174,20 @@ if (run('shadowedge')) {
 
 // ---------------------------------------------------------------- 錄影決定性
 if (run('determinism')) {
-  console.log('=== 錄影跨次載入逐位元組相同：幀 100、600、720（review Finding 1）===');
-  const FRAMES = [100, 600, 720];
+  console.log('=== 錄影跨次載入、跨鎖死／熱啟動跳幀逐位元組相同：幀 230、540、720、2390、2760（review Finding 1、hc-cinematic Finding 6）===');
+  // 230：開場空拍末段，城樓在 ~430 m 外；540：秦始皇近景；720：越肩看全陣，3.3 km 外的鼓樓在畫面內；
+  // 2390：鎖死中（t ≈ 79.6，顯示陣列閃紅）；2760：熱啟動後在主幹內跟拍騎兵。
+  // 兩次載入的算圖順序不同：第一次從 2760 開始、倒跳回鎖死再跳回開頭，第二次依序往後。同一幀的畫面不可依賴先前算過的幀
+  // （電影模式的全陣、警報、騎兵、曝光、加法器都只由 t 決定）。例：騎兵若沿用自由視角的里程累計，依序算到 2760 時
+  // 會多出首次啟動到鎖死之間跑過的距離
+  const FRAMES = [230, 540, 720, 2390, 2760];
+  const ORDER = { first: [2760, 2390, 230, 540, 720], second: [230, 540, 720, 2390, 2760] };
   // permute：載入後依 material.id 的相反順序重建 platform.glb／clock.glb 的材質（clone 取得新的 id），所有材質對的
   // id 先後都翻轉，等於最壞情況的非同步載入順序（自然載入約 1/6 的機率翻轉，見 review Finding 1；只靠重開頁面碰運氣
   // 的測試在修正前也常通過）。材質內容（貼圖、參數、著色器 hook）不變，畫面只可能因繪製順序而改變
-  const grab = async (permute) => {
+  const grab = async (permute, order) => {
     const { ctx, page } = await recordPage(1920, 1080);
-    const out = await page.evaluate(({ frames, permute }) => {
+    const out = await page.evaluate(({ frames, order, permute }) => {
       const d = window.trisolaris.debug, gl = d.renderer.getContext();
       const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
       const meshes = [];
@@ -196,19 +205,20 @@ if (run('determinism')) {
       const ids = {};
       for (const o of meshes) if (/^(ClockRoofMesh|ClockWoodMesh|PlatformEarth|PlatformBrick)$/.test(o.name)) ids[o.name] = o.material.id;
       const px = new Uint8Array(sz.x * sz.y * 4);
-      const shots = frames.map((f) => {
+      const byFrame = {};
+      for (const f of order) {
         window.trisolaris.renderFrame(f);
         gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);   // 同一個 task 內讀回
         let s = '';
         for (let k = 0; k < px.length; k += 0x8000) s += String.fromCharCode.apply(null, px.subarray(k, k + 0x8000));
-        return btoa(s);
-      });
-      return { ids, shots, size: [sz.x, sz.y] };
-    }, { frames: FRAMES, permute });
+        byFrame[f] = btoa(s);
+      }
+      return { ids, shots: frames.map((f) => byFrame[f]), size: [sz.x, sz.y] };
+    }, { frames: FRAMES, order, permute });
     await ctx.close();
     return { ...out, shots: out.shots.map((s) => Buffer.from(s, 'base64')) };
   };
-  const a = await grab(false), b = await grab(true);
+  const a = await grab(false, ORDER.first), b = await grab(true, ORDER.second);
   const fmt = (ids) => Object.entries(ids).map(([k, v]) => `${k} ${v}`).join('、');
   console.log(`      material.id：第一次載入 {${fmt(a.ids)}}；第二次載入、反序重建材質 {${fmt(b.ids)}}`);
   FRAMES.forEach((f, k) => {
@@ -218,7 +228,8 @@ if (run('determinism')) {
       const dm = Math.max(Math.abs(x[i] - y[i]), Math.abs(x[i + 1] - y[i + 1]), Math.abs(x[i + 2] - y[i + 2]));
       if (dm) { n++; maxD = Math.max(maxD, dm); }
     }
-    check(n === 0, `幀 ${f}（${a.size.join('×')}）兩次載入（第二次材質 id 反序）：相異像素 ${n}、最大差 ${maxD}/255`);
+    const prev = (o) => (o.indexOf(f) ? `接在 ${o[o.indexOf(f) - 1]} 之後` : '載入後第一幀');
+    check(n === 0, `幀 ${f}（${a.size.join('×')}）兩次載入（第一次${prev(ORDER.first)}；第二次${prev(ORDER.second)}、材質 id 反序）：相異像素 ${n}、最大差 ${maxD}/255`);
   });
 }
 
@@ -611,7 +622,8 @@ if (run('figtex')) {
 // ---------------------------------------------------------------- 人物貼圖的 mipmap 與旗面
 if (run('figflags')) {
   console.log('=== 人物貼圖陣列有完整 mip 鏈與各向異性過濾、最粗一層退回比值 1；放下的旗面不因貼圖出現雜訊般的密紋（hc-tex-figs）===');
-  // 1. 遠處 mipmap 自然退回原色的前提：GPU 上的貼圖有 log2(1024) + 1 = 11 層、三線性過濾、各向異性 ≥ min(4, 硬體上限)，
+  // 1. 遠處 mipmap 自然退回原色的前提：GPU 上的貼圖有 log2(1024) + 1 = 11 層、三線性過濾、各向異性 = min(4, 硬體上限)
+  //    （至少 4 才不在掠射角糊掉；上限 4 是效能：16× 時近景窗口每次取樣最多展開 16 個 texel，review r4 第 1 項），
   //    最粗一層（1 × 1）每層的亮度比值、粗糙度比值 ≈ 128（比值 1）、法線 ≈ 平的
   // 2. 陣中近景（同 figtex 的「近景士兵 H」）畫面頂端 24% 只有天空、旗桿與放下的旗：照片材質 vs 細節換成平的，
   //    高頻能量（亮度的離散 Laplacian 絕對值平均）比值 ≤ 1.1。放下的旗面被壓成約 1/10 寬，若貼了凹凸，斜率放大成密紋（1.45）
@@ -663,7 +675,7 @@ if (run('figflags')) {
   else {
     const want = Math.log2(r.S) + 1;
     check(r.levels === want && r.trilinear, `GPU 上的貼圖陣列 ${r.levels} 層 mip（應為 ${want}）、三線性過濾 ${r.trilinear}`);
-    check(r.aniso >= Math.min(4, r.anisoMax), `各向異性過濾 ${r.aniso}（硬體上限 ${r.anisoMax}；應 ≥ min(4, 上限)）`);
+    check(r.aniso === Math.min(4, r.anisoMax), `各向異性過濾 ${r.aniso}（硬體上限 ${r.anisoMax}；應 = min(4, 上限)）`);
     r.top.forEach((c, l) => check(Math.abs(c[0] - 128) <= 3 && Math.abs(c[3] - 128) <= 3 && Math.abs(c[1] - 128) <= 8 && Math.abs(c[2] - 128) <= 8,
       `第 ${l} 層最粗一層 mip RGBA ${c.join(',')}（亮度、粗糙度比值 128 ± 3；法線 128 ± 8）`));
     const ratio = r.eTex / r.ePlain;
@@ -732,6 +744,115 @@ if (run('nearfar')) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- 建築風化在圓柱上不混疊
+if (run('wxgrime')) {
+  console.log('=== 建築風化的牆腳髒污在平滑圓柱上不混疊成豎紋（weathering.js；review r4 第 3 項）===');
+  // 髒污曾以「沿牆座標」s = dot(P.xz, 切線) 取樣：切線隨圓柱法線轉動，ds/d弧長 ≈ 到原點距離 / 半徑（主殿朱漆柱 3.3 km 外、
+  // r 0.34 m 約 9,700 倍；鼓樓朱漆柱 9 m、r 0.225 m 約 40 倍），雜訊每像素跳一格。近拍柱腳，暫時把該材質的輸出換成
+  // 髒污量 grime 本身（不經光照：漆面的法線貼圖與鏡面反射逐像素變化，比畫面亮度會混入它們），算到浮點貼圖（不經色調映射與 8 位元量化）；
+  // 取柱面中央一塊，水平相鄰像素的 |Δgrime| 平均 / grime 平均：平滑的髒污 < 0.03，混疊時斑點雜訊每像素跳一格。
+  // uWx.y 設為 10（強度 1、髒污帶加高到 4~13 m）：取景內整片都在髒污帶裡，只剩 ±25% 的斑點起伏；雜訊的取樣座標與頻率不變
+  const { ctx, page } = await freePage(960, 540);
+  const r = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), T = d.THREE;
+    const raf = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const sz = d.renderer.getDrawingBufferSize(new T.Vector2()), W = sz.x, H = sz.y;
+    const cw = Math.round(W * 0.06), ch = Math.round(H * 0.3), px = new Float32Array(cw * ch * 4);
+    const rt = new T.WebGLRenderTarget(W, H, { type: T.FloatType });
+    const lum = () => {
+      d.renderer.setRenderTarget(rt);
+      d.renderer.render(d.scene, d.camera);
+      d.renderer.setRenderTarget(null);
+      d.renderer.readRenderTargetPixels(rt, (W - cw) >> 1, (H - ch) >> 1, cw, ch, px);
+      const L = new Float32Array(cw * ch);
+      for (let i = 0; i < L.length; i++) L[i] = px[4 * i];
+      return L;
+    };
+    const mesh = (name) => { let m = null; d.scene.traverse((o) => { if (o.isMesh && o.name === name) m = o; }); return m; };
+    // 柱腳的取景：由網格底部的頂點找出各根柱子（中心、半徑），從離世界原點最遠的一根（舊寫法放大最多）起逐一試 16 個方位，鏡頭在柱面外 1.3 m、柱腳上方 0.25 m，
+    // 看柱腳上方 0.15 m；取景框中央與上下緣三條射線都先打到這根柱子（不被欄杆、梁、別的柱子擋住）才採用
+    const blockers = [];
+    d.scene.traverse((o) => { if (o.isMesh && !o.isInstancedMesh && o.geometry.boundsTree) blockers.push(o); });
+    const rc = new T.Raycaster();
+    const footView = (name) => {
+      const m = mesh(name);
+      m.updateWorldMatrix(true, false);
+      const pos = m.geometry.attributes.position, v = new T.Vector3();
+      let y0 = Infinity;
+      for (let i = 0; i < pos.count; i++) y0 = Math.min(y0, v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld).y);
+      const cols = [];   // 底部頂點依距離 0.8 m 內歸成一根柱子
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        if (v.y > y0 + 0.05) continue;
+        const g = cols.find((c) => Math.hypot(c[0][0] - v.x, c[0][1] - v.z) < 0.8);
+        if (g) g.push([v.x, v.z]); else cols.push([[v.x, v.z]]);
+      }
+      cols.sort((a, b) => Math.hypot(...b[0]) - Math.hypot(...a[0]));
+      for (const pts of cols) {
+        const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length, cz = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+        const r = Math.max(...pts.map((p) => Math.hypot(p[0] - cx, p[1] - cz)));
+        for (let k = 0; k < 16; k++) {
+          const a = k * Math.PI / 8, dx = Math.cos(a), dz = Math.sin(a);
+          const eye = new T.Vector3(cx + dx * (r + 1.3), y0 + 0.25, cz + dz * (r + 1.3));
+          const ok = [0.15, 0.03, 0.27].every((h) => {
+            const tgt = new T.Vector3(cx + dx * r * 0.5, y0 + h, cz + dz * r * 0.5);
+            rc.set(eye, tgt.clone().sub(eye).normalize());
+            return rc.intersectObjects(blockers, false)[0]?.object === m;
+          });
+          if (ok) return [name, eye.toArray(), [cx, y0 + 0.15, cz], 35];
+        }
+      }
+      return [name, null];
+    };
+    const views = {
+      '主殿朱漆柱（PlatformRed，3.3 km 外）': footView('PlatformRed'),
+      '鼓樓朱漆柱（ClockColumnMesh）': footView('ClockColumnMesh'),
+    };
+    const res = {};
+    for (const [name, [mname, p, look, fov]] of Object.entries(views)) {
+      if (!p) { res[name] = { err: `${mname} 找不到不被遮擋的柱腳取景` }; continue; }
+      d.camera.position.set(...p); d.camera.lookAt(...look); d.camera.fov = fov; d.camera.updateProjectionMatrix();
+      await raf();
+      const mat = mesh(mname).material, obc = mat.onBeforeCompile, key = mat.customProgramCacheKey;
+      let patched = true;
+      mat.onBeforeCompile = (sh, r) => {
+        obc(sh, r);
+        const fs = sh.fragmentShader;
+        for (const t of ['float hcWxRough = 0.0;', 'hcWxRough = 0.12 * grime', '#include <dithering_fragment>']) if (!fs.includes(t)) patched = false;
+        sh.fragmentShader = fs.replace('float hcWxRough = 0.0;', 'float hcWxRough = 0.0;\nfloat hcWxDbg = 0.0;')
+          .replace('hcWxRough = 0.12 * grime', 'hcWxDbg = grime; hcWxRough = 0.12 * grime')
+          .replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor = vec4(vec3(hcWxDbg), 1.0);');
+      };
+      mat.customProgramCacheKey = () => key() + '-grime-probe';
+      mat.needsUpdate = true;
+      await raf();
+      const u = d.renderer.properties.get(mat).uniforms?.uWx?.value;
+      let g = null;
+      if (u) { const g0 = u.y; u.y = 10; g = lum(); u.y = g0; }
+      mat.onBeforeCompile = obc; mat.customProgramCacheKey = key; mat.needsUpdate = true;
+      if (!u || !patched) { res[name] = { err: `${mname} 沒有 uWx 或找不到髒污的 GLSL（沒有風化）` }; continue; }
+      let a = 0, h = 0, n = 0;
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw - 1; x++, n++) {
+        const k = y * cw + x;
+        a += Math.abs(g[k]); h += Math.abs(g[k + 1] - g[k]);
+      }
+      res[name] = { mean: a / n, hf: h / n };
+    }
+    rt.dispose();
+    d.camera.fov = 70; d.camera.updateProjectionMatrix();
+    return res;
+  });
+  for (const [name, o] of Object.entries(r)) {
+    if (o.err) { check(false, `${name}：${o.err}`); continue; }
+    const ratio = o.hf / Math.max(o.mean, 1e-6);
+    // 髒污量 = 帶內強度 × (1 − |法線 y|)：鼓樓朱漆柱的頂點法線上下傾斜約 45°（另案），帶內只有 ~0.36
+    check(o.mean > 0.2 && ratio < 0.03,
+      `${name}：髒污量平均 ${o.mean.toFixed(3)}（需 > 0.2，取景在髒污帶內），水平相鄰 |Δgrime| / grime ${ratio.toFixed(4)}（需 < 0.03）`);
+  }
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 遠景 DDA 的取樣混疊
 if (run('moire')) {
   console.log('=== 遠景 DDA 的取樣混疊：650 m 空拍的同心圓紋、低空望地平線的彩色雜訊帶（hc-web-artifacts）===');
   // 兩個自由視角的固定機位（1920×1080、fov 55°，取自 v6 影片幀 2850、1850 的鏡頭）：

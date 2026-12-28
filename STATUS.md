@@ -40,9 +40,16 @@
      城樓與人物在 `tower.py`（build.py 匯入）。
    - 測試（`web/`）：`npm test`（電路：8 位元加法器全部 131072 組輸入、轉態、示範門、確定性）；
      `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞、主控台無錯誤）；
+     `node scripts/test_hc_shots.mjs`（不需 dev server：鏡頭表各鏡的速度曲線符合宣告的 ease）；
      `node scripts/bench_hc.mjs`（1080p 交錯剖析）。
-   - 錄影：`node scripts/shoot.mjs --scene human_computer --range 1 2400 --out ../renders/web_hc_frames`，ffmpeg 合成
+   - 錄影：`node scripts/shoot.mjs --scene human_computer --range 1 3660 --out ../renders/web_hc_frames`（122 s），ffmpeg 合成
      `renders/web_human_computer.mp4`。
+   - 分鏡（`web/src/scenes/human_computer/shots.js`：事件時間 SCRIPT、鏡頭 SHOTS；index.js 只接線）：17 個鏡頭、五幕，
+     依原著第十八章：一、黎明待命（巨毯空拍→城樓仰拍→秦始皇近景→越肩看全陣，0~27 s）；二、示範（加法器輸入兵→
+     升空跟進位鏈→牛頓與馮·諾伊曼，27~48 s，下令 t = 27.5）；三、啟動（鼓樓與啟動波 t = 52→越肩看波湧來→東端長焦看
+     綠旗進度條，48~74.5 s）；四、鎖死（t = 77.5 停止＋紅色警報：顯示陣列空拍→靜止的全陣→秦始皇長焦特寫，74.5~88 s）；
+     五、熱啟動 t = 88（主幹內跟拍騎兵→繞鼓樓→硬碟文士→自城樓拉升收尾、標籤 114.5~119.5 s，88~122 s）。
+     頭尾各 2 s 淡入淡出（曝光）。熱啟動時騎兵回到起跑位置（cavalry.js 電影模式不累計里程），切點在秦始皇特寫，畫面看不到。
 
 ## 決策紀錄
 - 否決：完全隨機的三體初始條件。600 組全數淘汰；診斷顯示 ~90% 太陽近乎相撞、~98% 行星在 t≈4 內被甩出。
@@ -223,7 +230,17 @@
       已合併（c882f6a）。旗面雜訊的原因是放下的旗被壓到 1/10 寬、剛體假設的凹凸被放大，士兵旗面改回素面（mipmap 正常）。
     - 旗色依原著已合併（b894032）：內存多色旗、顯示陣列綠色進度條／紅色警報／各色標誌；快取、插件、浮點、騎兵黑白。
     - 效能疑點：同時段交替量，合併人物材質與旗色前後，幀 600 約 29 → 35 ms、1850 約 27 → 32 ms（機器整體偏慢，3300 兩者都約
-      39 ms）。待審查 rv-review-hc-r4（agy，2026-12-28 審查中）找出成本來源，之後派 worker 優化。
+      39 ms）。審查 rv-review-hc-r4（agy）changes-requested，5 項 Medium/Low，我已核對程式位置與截圖屬實
+      （~/.local/state/agent-team/runs/review-hc-r4/result.md）：人物貼圖效能（GPU 空閒時實際 +1.0~3.6 ms，全部 < 33 ms）、文官笏被判成金屬、
+      主殿朱漆柱腳髒污豎紋、屋瓦 UV 北／東坡倒置與鼓樓屋頂中段對摺、figPlatformPatch 缺錨點檢查。
+    - r4 審查五項的修正（w-hc-r4-fix，已合併；platform.glb、clock.glb 重建並複製回主 repo；審查 rv-review-hc-r4-fix（agy）approve）：
+      人物貼圖各向異性上限 4、三平面權重 |n|⁸、依像素足跡淡出兩個尺度（遠處不取樣）、騎兵遠景改用不貼圖的材質
+      （同時段交錯量測幀 1100 −2.6 ms、1850 −2.3 ms；GPU 有干擾，待空閒複測）；FigLacquer 金屬度加上限（文官的笏不再是青銅）；
+      風化的髒污與雨痕改以世界座標 (x, z) 取樣（圓柱上原本放大 R/r 倍而混疊）；屋瓦 UV 四坡沿坡向上 +v、鼓樓屋頂 v = z − |x| 不再對摺；
+      figPlatformPatch 錨點缺少時丟錯。回歸測試：test_hc_figures 第 6、7 節、test_hc_render 的 figflags（各向異性 = min(4, 上限)）
+      與新段 wxgrime。另發現未修：鼓樓朱漆柱（ClockColumn）的頂點法線上下傾斜約 45°（|n.y| 0.6~0.8，側面與端面共用頂點的平滑著色），
+      光照與風化的「垂直度」都受影響，待派。
+    - 網頁端瑕疵（俯瞰同心圓紋、地平線彩色雜訊帶）→ worker w-hc-web-artifacts（t11p），先量測根因再修。
     - test_hc_interact「沿格線走道前進 3 s」偶發失敗（依幀率），重跑即過；應改成依模擬時間判定。
     - v6 已錄好：`renders/web_human_computer_v6.mp4`（115 s，唯一保留的影片；v5 mp4 與 v6 PNG 已刪）。
     - 已刪六個未使用的舊貼圖（concrete_layers、oak_wood_planks、grey_roof_tiles_02、dark_wood、clay_roof_tiles_02、
@@ -235,6 +252,33 @@
       對照圖用自由視角的固定機位，不用電影幀號（運鏡會重做）。
     - 使用者要求運鏡從零重新設計：worker w-hc-cinematic（t11m，分支 agent/hc-cinematic）依原著第十八章的敘事重寫分鏡，
       鏡頭搬到新檔 shots.js；可調既有事件時間，不加新場景內容；片長 100~130 s；同步更新 bench 與 test_hc_render 的幀號。
+      w-hc-cinematic 完成：17 鏡、122 s（3660 幀），依原著加入鎖死（77.5）與熱啟動（88）；
+      審查 rv-review-hc-cinematic（agy）changes-requested 6 項
+      （雙點 spline 退化多套一層緩動、t<52 切自由視角會漏帶啟動、bench／shadowedge 代表幀失效、鎖死時 HUD 錯、缺切換測試），
+      原 worker 修正，各項有舊 FAIL／新 PASS，已合併（88688d4）；新增 test_hc_shots（接進 npm test）。待 GPU 空閒時量 720、1170
+      （負載下約主線相近鏡頭 1.5~2.4 倍）。
+    - 素材調查完成（~/.local/state/agent-team/runs/assets-figures/、assets-arch-env/ 的 result.md，抽查 Sketchfab API 授權屬實）：
+      免登入可用：0 A.D. 漢代步兵與馬（CC-BY-SA 3.0）、MPFB2／MakeHuman（CC0）、Poly Haven／ambientCG 貼圖與散布物、DEM。
+      最好的寫實素材（兵馬俑掃描、斗拱、鴟尾、石階、鼎、寫實馬、先秦直裾）在 Sketchfab，下載需使用者登入。
+      找不到現成的寫實秦始皇（十二旒冕）與秦代文官，需以 MPFB2 人體＋古裝網格＋自建冠冕組合。使用者決定（2026-12-28）：只用免登入素材。
+      → 人物：0 A.D. 漢代步兵與馬、MPFB2／MakeHuman CC0 人體＋自建冠冕；建築：ambientCG／Poly Haven 層理土、石板貼圖，
+      斗拱、鴟尾、石階等構件在 Blender 依考古比例自建；地景：Poly Haven 碎石、乾草、灌木與 DEM。
+    - 打磨派工（2026-12-28 晚）：w-hc-polish-arch（t120：夯土層理、台基散水、真踏步、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線）、
+      w-hc-polish-court（t121：城樓近景人物換 MPFB2／CC0 寫實人體＋秦漢服飾，新檔 figures.py）。士兵與騎兵（0 A.D.）、
+      地景散布與 DEM 遠景等 w-hc-web-artifacts（army.js）合併後再派。
+      2026-12-29：w-hc-web-artifacts 審查 changes-requested（High：低機位 torsoVolColor 除以 1e-6 使畫面過曝；Medium：flagPairVol 0.02 跳變），已送回修。
+      w-hc-polish-arch 完成（版築、石踏步、台基散水、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線；platform +131k、clock +25k 三角形），
+      送回修青銅器顏色與中遠景版築可讀性。w-hc-polish-court 完成（MPFB2 寫實人體＋布料模擬袍服；人物 284k→494k 三角形，
+      npz 在 assets/models/hc_figures）。兩者都會重建 platform.glb：先合併建築，再把主線併進人物分支由人物 worker 重建，
+      之後派一位 reviewer 審合併後的整體，並在 GPU 空閒時量效能。
+    - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
+      版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
+      土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
+      一斗三升＋人字栱；殿內床榻、几案、屏風、燈、熏爐、兵器架與帷幔，門扇半開；建築與禮器青銅用暗綠褐鏽色（AGED_BRONZE），人物佩件不變。鼓樓同一套構件（tower.Acc），
+      朱漆柱側面法線修正（test_hc_figures 第 8 節，舊 glb FAIL）。貼圖：ambientCG Ground100（夯土）、Poly Haven
+      stone_pavers、clay_plaster（CC0）。platform.glb 46.0→55.2 MB（368k→500k 三角形，含人物），clock.glb 22.2→25.3 MB
+      （15.5k→40.1k）。bench 量測時 GPU 有其他負載（主線兩次相差達 1.5 倍），正式效能待 GPU 空閒時量。
+    - 2026-12-28 晚：Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效，Downloads 正常）；使用者在系統設定重設後恢復。
     - 網頁遠景瑕疵（w-hc-web-artifacts，分支 agent/hc-web-artifacts，只改 army.js 與 test_hc_render）：
       (1) 650 m 空拍同心圓：體積模式身體以「格內射線段中點高度」取色，斜看時中點落在戰袍或漆甲由格線相位決定 → 摩爾紋。
       改為依穿透率加權的色帶平均（torsoVolColor，與格線無關；向下的視線出口 0.05 m、向上與水平的出口 1.45 m）；
