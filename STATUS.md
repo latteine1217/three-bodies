@@ -266,6 +266,11 @@
     - 打磨派工（2026-12-28 晚）：w-hc-polish-arch（t120：夯土層理、台基散水、真踏步、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線）、
       w-hc-polish-court（t121：城樓近景人物換 MPFB2／CC0 寫實人體＋秦漢服飾，新檔 figures.py）。士兵與騎兵（0 A.D.）、
       地景散布與 DEM 遠景等 w-hc-web-artifacts（army.js）合併後再派。
+      2026-12-29：w-hc-web-artifacts 審查 changes-requested（High：低機位 torsoVolColor 除以 1e-6 使畫面過曝；Medium：flagPairVol 0.02 跳變），已送回修。
+      w-hc-polish-arch 完成（版築、石踏步、台基散水、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線；platform +131k、clock +25k 三角形），
+      送回修青銅器顏色與中遠景版築可讀性。w-hc-polish-court 完成（MPFB2 寫實人體＋布料模擬袍服；人物 284k→494k 三角形，
+      npz 在 assets/models/hc_figures）。兩者都會重建 platform.glb：先合併建築，再把主線併進人物分支由人物 worker 重建，
+      之後派一位 reviewer 審合併後的整體，並在 GPU 空閒時量效能。
     - 2026-12-28 晚：Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效，Downloads 正常）；使用者在系統設定重設後恢復。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
