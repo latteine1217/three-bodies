@@ -42,7 +42,8 @@ const TUNIC_BIAS = {
   ram: 1, diskctl: 1, rom: 2, io: 2, plugin_diff: 2, plugin_fem: 2, plugin_spec: 2, spare: -1, disk: -1,
 };
 const ZONE_GLSL = COMPONENTS.map((c, k) => (c ? `const int Z_${c.key.toUpperCase()} = ${k};` : '')).join('\n')
-  + `\nuniform int uTunicBias[${COMPONENTS.length}];`;   // uniform 陣列（動態索引常數陣列在部分 GPU 會放進區域記憶體）
+  + `\nuniform int uTunicBias[${COMPONENTS.length}];`   // uniform 陣列（動態索引常數陣列在部分 GPU 會放進區域記憶體）
+  + `\nuniform vec3 uTunicMean[${COMPONENTS.length}];`;  // 各部件戰袍色的期望值（tunicIdx 的平均；遠景體積模式用），見 createArmy 的 tunicMean
 
 // ---------------------------------------------------------------- 共用 GLSL
 const ARMY_SRC = /* glsl */ `
@@ -772,6 +773,26 @@ vec3 torsoAlbedo(ivec2 c, float y, Look L) {
   if (y < 0.8) return uTunics[tunicIdx(c, L.type)];
   return belt ? uPal[2] : uPal[1];
 }
+// 體積模式的身體顏色。舊版以「這一格內射線段的中點高度」取色：斜看時射線一兩格就穿過整個身體高度帶，中點落在戰袍
+// （0.5~0.8 m）還是漆甲由格線切在射線的哪裡決定，是格陣相位的週期函數，650 m 空拍在待命（旗放下）的方陣上拍出同心圓
+// 摩爾紋（scripts/test_hc_render.mjs moire）。均勻介質裡看到的顏色 = 各高度的顏色依「到達該高度前的穿透率」加權，
+// 權重只與視線有關、與格線位置無關：視線從高度 ye 進入身體高度帶，到達高度 y 時的穿透率
+// E(y) = exp(−mu·max(±(ye − y), 0) / |rd.y|)（mu = rho·|rd.xz|，每單位 t 的密度），色帶 [a, b] 的權重 |E(a) − E(b)|。
+// 向下的視線由上緣進入、到 0.05 m 為止（漆甲、戰袍、腿）；向上與水平的視線（鏡頭低於身體上緣）由 ye 進入、從上緣
+// 1.45 m 離開（腿、戰袍、漆甲）。正規化的分母是整個身體帶的吸收 1 − E(出口)，兩種方向的 E 都隨路徑單調遞減，各色帶的
+// 權重非負、總和 1 − fT（曾把出口固定在 0.05 m：向上的視線 E(0.05) = 1，分母落到下限，鏡頭低於 0.8 m 時整幅過曝）。
+// 只在命中身體的格子就地算（存成跨 DDA 迴圈的全域值實測多 ~1 ms：暫存器壓力）。頂面（比例 fT）是肩膀，與漆甲同色。
+// 戰袍、文士布袍是逐人隨機的顏色，體積模式取其期望值（uTunicMean、robeColor 的平均）
+vec3 torsoVolColor(vec3 ro, vec3 rd, float rho, float fT, Look L) {   // rho：volPrep 的 gRhoB
+  // 色帶邊界 0.8、0.5 m 與出口的 E；腰帶（0.99~1.04 m，權重約 3%）併入漆甲，省兩次 exp（每個命中格都要算）
+  bool dn = rd.y < 0.0;
+  float ye = dn ? min(ro.y, 1.45) : max(ro.y, 0.05), sg = dn ? 1.0 : -1.0;
+  vec3 E = exp(-rho * length(rd.xz) / max(abs(rd.y), 1e-4) * max(sg * (ye - vec3(0.8, 0.5, dn ? 0.05 : 1.45)), 0.0));
+  float w = (1.0 - fT) / max(1.0 - E.z, 1e-6);
+  float legs = (dn ? E.y - E.z : 1.0 - E.y) * w, tun = abs(E.x - E.y) * w, lac = 1.0 - legs - tun;   // 漆甲含頂面與腰帶
+  if (L.kind == 2) return legs * uPal[0] + (tun + 0.85 * lac) * vec3(0.49, 0.435, 0.33);
+  return legs * uPal[0] + tun * uTunicMean[L.type] + lac * uPal[1];
+}
 // 第 s 面旗（0 左、1 右）的代理矩形：F =（前移 z, 下緣 y, 上緣 y, 寬），x0 = 左緣的世界 x；沒有這面旗時回傳 false。
 // 大旗的代理置中在格內（網格的大旗跨到東鄰格、與東鄰的大旗相接成一整面；代理不可跨格，DDA 一次只看一格）
 bool flagProxy(Look L, int s, vec3 C, out vec4 F, out float x0) {
@@ -905,6 +926,23 @@ void compPrim(Prim p, vec3 ro, vec3 rd, inout float T, inout vec3 A, inout vec3 
   T *= 1.0 - p.a;
   if (tDepth < 0.0 && T < 0.5) tDepth = p.t;
 }
+// 旗面的預過濾：遠處一個像素涵蓋許多格，畫面該是這些旗的平均，但每條視線只逐格取樣前面幾面旗（體積模式每格覆蓋
+// ~0.4，三五格就不透明），結果是每個像素隨機取到一兩面旗的顏色：低空望向地平線時，遠方方陣成了一條彩色雜訊帶
+// （scripts/test_hc_render.mjs moire）。改為把逐格取樣與期望值依像素涵蓋的獨立圖樣塊數 N 混合，比例 k = 1 − 1/√N
+// （N 個獨立樣本平均後標準差剩 1/√N，取樣的雜訊幅度與真正的像素平均相當）。
+// 期望值：一般部件的位元旗左白右黑各半；內存的多色旗左手白紅黃、右手黑藍綠各半（colorFlags 的六個符號均勻）；
+// 這一格有沒有舉旗、舉多高（啟動波、掃描線、堆棧高度等大尺度結構）保留逐格的值，只把左右手與顏色換成期望值。
+// 顯示陣列的標誌是百人見方的大圖形，不做預過濾（k = 0）。電路區（模擬結果）不另外排除：k > 0 時一個像素涵蓋好幾個
+// 圖樣塊，區內的個別旗面本來就分辨不出來；每格多做一次 inRect 實測多 ~0.8 ms。只用在純體積模式（flagPairVol）：
+// k > 0 需要像素涵蓋多排，此時 lodMix 第二個條件已是 1
+const float MOSAIC = 4.0;   // 圖樣塊的邊長（格）：位元旗以 2×2~12×2 人一組（見 cellPattern），取約略的中間值
+float flagMeanK(float tLo, vec3 rd) {   // 呼叫端已確認 L.kind == 0
+  // 像素足跡（圖樣塊數）：橫向 fp、沿視線的深度方向 fp / |rd.y|；N = max(fp, 1)·max(fp / |rd.y|, 1)，|rd.y| ≤ 1 所以
+  // fp ≤ |rd.y| 時 N = 1。每格都要算（DDA 的成本約與每格運算數成正比），寫成迴圈不變量外提後只剩一次 inversesqrt
+  float fp = tLo * (uPixAng / (uSp * MOSAIC)), ay = abs(rd.y);
+  if (fp <= ay) return 0.0;
+  return 1.0 - sqrt(ay) * inversesqrt(max(fp, 1.0) * fp);
+}
 // 第 s 面旗（0 左、1 右）：垂直矩形（法線 ±Z），左旗在 x 0..w、右旗在 x −0.55..−0.55+w（大旗見 flagProxy）；
 // 寬度與高度依舉起程度內插
 Prim flagPrim(Look L, int s, vec3 C, vec3 ro, vec3 rd, float tLo, float tHi, float m) {
@@ -931,6 +969,28 @@ Prim flagPrim(Look L, int s, vec3 C, vec3 ro, vec3 rd, float tLo, float tHi, flo
   Prim p = mixPrim(g, v, m);
   p.c = s == 0 ? L.c0 : L.c1;
   return p;
+}
+// 純體積模式（m ≥ 0.999）的旗面：兩面旗在體積模式沒有 x 的差別（只看高度帶），合成一個表面（密度相加）與分開前後合成的
+// 覆蓋率相同，只算一次 bandSpan。旗面高度帶取舉得較高的一面 rm（只舉一面時與 flagPrim 相同；兩面都舉而高度不同時是近似：
+// 純體積模式一人不到 ~3 px，兩面的高度差看不出來）。密度 = 兩面旗依各自舉起程度的寬度 W 相加（同 flagPrim 的總寬，換旗時
+// 連續變化）；舉起程度 0.02 以下（flagPrim 視為放下）的寬度線性降到 0，不在 0.02 處跳變（曾以 step(0.02, 舉起程度) 計
+// 兩面的權重：另一面旗一離開 0.02 密度就翻倍、顏色跳成兩色平均，運作中的部件在 m = 0.999 交界亮 1~3%）。
+// 顏色依 W 加權，再依預過濾比例 k（flagMeanK）混向期望值（左右各半、內存取六色平均）；密度是逐格的值，不隨 k 改變
+Prim flagPairVol(Look L, ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi) {
+  if (L.kind == 2) return NONE;   // 文士不持旗（同 flagProxy）
+  bool big = L.kind == 1;          // 顯示陣列只有左手的大旗
+  float rm = big ? L.fl.x : max(L.fl.x, L.fl.y);
+  if (rm <= 0.0 || abs(rd.z) < 1e-5) return NONE;
+  float k = big ? 0.0 : flagMeanK(tLo, rd);   // 只在有舉旗的格子算（待命時多數格的旗是放下的）
+  vec4 F = big ? mix(uFlagLoB, uFlagHiB, L.fl.x) : mix(uFlagLo, uFlagHi, rm);
+  vec2 sp = bandSpan(ro, rd, tLo, tHi, F.y, F.z);
+  vec2 W = (big ? vec2(F.w, 0.0) : mix(vec2(uFlagLo.w), vec2(uFlagHi.w), L.fl)) * min(L.fl * 50.0, 1.0);
+  float d = W.x + W.y;
+  float a = 1.0 - exp(-sp.x * abs(rd.z) * d / (uSp * uSp));
+  if (a <= 0.003) return NONE;
+  vec3 m0 = L.c0, m1 = L.c1;
+  if (L.type == Z_RAM) { m0 = (uWhite + C_RED + C_YELLOW) / 3.0; m1 = (uBlack + C_BLUE + C_GREEN) / 3.0; }
+  return Prim(sp.y, a, mix((W.x * L.c0 + W.y * L.c1) / d, 0.5 * (m0 + m1), k), vec3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0), 0.9);
 }
 // 旗面碰得到嗎（還不知道舉起程度 r）？碰不到的話旗子不影響結果，不必算 cellPattern（它佔每格成本的大半）。
 // 體積模式：視線在本格 [tLo, tHi] 的高度範圍與所有旗面代理的高度帶重疊（bandSpan 才會 > 0）
@@ -983,7 +1043,9 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
   bool fv = flagsOn && m > 0.001 && flagsVol(ro, rd, tLo, tHi);
   bool fg = flagsOn && m < 0.999 && flagsGeoCoarse(c, ro, rd);
   if (!body && !head && !fv && !fg) return;
-  vec3 C = cellCenter(c);
+  // 格心（含抖動的兩次雜湊）只有幾何模式用得到（體積模式的身體、頭、旗面只看高度帶）；純體積模式不算，抵銷
+  // 體積模式取色（torsoVolColor）與旗面預過濾（flagMeanK）每格多出的運算
+  vec3 C = m < 0.999 ? cellCenter(c) : vec3(0.0);
   Look L = cellBase(c);
   // 硬碟文士沒有旗子；顯示陣列只有一面大旗
   fg = fg && (L.kind == 1 ? flagsGeo(uFlagLoB, uFlagHiB, C, ro, rd, true) : flagsGeo(uFlagLo, uFlagHi, C, ro, rd, true));
@@ -1013,13 +1075,23 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
       if (a > 0.003 && tt > tLo - 0.3 && tt < tHi + 0.3) g = Prim(tt, a, vec3(0.0), nn, 0.0);
     }
     Prim v = NONE;
-    if (m > 0.001) v = volCyl(ro, rd, tLo, tHi, 0.05, 1.45, 0.25, gRhoB, false);
+    float fT = -1.0;   // 體積模式的頂面比例（volCyl 暫存在 r）；−1 = 沒有體積模式的表面
+    if (m > 0.001) {
+      v = volCyl(ro, rd, tLo, tHi, 0.05, 1.45, 0.25, gRhoB, false);
+      if (v.a > 0.003) fT = v.r;
+    }
     pb = mixPrim(g, v, m);
     if (pb.a > 0.003) {
       float y = clamp(ro.y + rd.y * pb.t, 0.0, 1.44);
+      // 幾何模式取交點的顏色，體積模式見 torsoVolColor，過渡區依 m 混合
+      if (m >= 0.999 && fT >= 0.0) pb.c = torsoVolColor(ro, rd, gRhoB, fT, L);   // 純體積模式不算逐人的雜湊（tunicIdx）
+      else {
+        pb.c = torsoAlbedo(c, y, L);
+        if (fT >= 0.0) pb.c = mix(pb.c, torsoVolColor(ro, rd, gRhoB, fT, L), m);
+      }
       // 體積模式的粗糙度趨近 1：一個像素裡是許多朝向各異的圓柱，只用一條等效法線算鏡面反射的話，漆甲（0.4）的高光會
       // 攤成整片（實測遠方方陣因此亮了近一倍、偏粉白）；法線分散等效於更粗糙的表面（Toksvig）
-      pb.c = torsoAlbedo(c, y, L); pb.r = mix((y > 0.8 && L.kind != 2) ? 0.4 : 0.85, 1.0, m);
+      pb.r = mix((y > 0.8 && L.kind != 2) ? 0.4 : 0.85, 1.0, m);
     }
   }
   // 頭：球 r 0.115、中心 1.62 m；朝北（背面）與頂部是頭髮
@@ -1061,7 +1133,10 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
     }
     ph = mixPrim(g, v, m);
   }
-  Prim p0 = flagPrim(L, 0, C, ro, rd, tLo, tHi, m), p1 = flagPrim(L, 1, C, ro, rd, tLo, tHi, m);
+  Prim p0 = NONE, p1 = NONE;
+  // 純體積模式：兩面合成一個表面（flagPairVol）。只在兩面都舉時才分開算的話，同一個 warp 裡兩種路徑串行，實測多 ~1 ms
+  if (m >= 0.999) { if (fv) p0 = flagPairVol(L, c, ro, rd, tLo, tHi); }
+  else { p0 = flagPrim(L, 0, C, ro, rd, tLo, tHi, m); p1 = flagPrim(L, 1, C, ro, rd, tLo, tHi, m); }
   // 依 t 由近到遠合成：只排存在的表面（多數格子只有 1~2 個），各自的名次以純量比較求得（同 t 時維持身體、頭、
   // 左旗、右旗的順序，與穩定排序相同），再依名次逐一取出。以整個結構互換來排序（插入排序或排序網路）實測慢 3~4 ms
   bool eb = pb.a > 0.003, eh = ph.a > 0.003, e0 = p0.a > 0.003, e1 = p1.a > 0.003;
@@ -1405,6 +1480,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
     uRough: { value: Object.values(meta.palette).map((p) => p.rough) },
     uTunics: { value: meta.tunics.map((c) => new THREE.Color(...c)) },
     uTunicBias: { value: COMPONENTS.map((c) => (c ? TUNIC_BIAS[c.key] : -1)) },
+    uTunicMean: { value: COMPONENTS.map(() => new THREE.Color()) },
     uPal: { value: [7, 2, 8, 0, 0, 6, 4, 5].map(pal) },
     uWhite: { value: pal(4) }, uBlack: { value: pal(5) },
     uFlagZ0: { value: arm.flag.z0 }, uFlagZ1: { value: arm.flag.z1 },
@@ -1420,6 +1496,14 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
     uRelief: { value: relief.tex }, uReliefG: { value: relief.G },
     uFigTex: { value: figTex },
   };
+  // 各部件戰袍色的期望值（GLSL tunicIdx：一半穿偏好色、其餘四色均勻；沒有偏好時四色均勻）。每幀由 uTunics 重算
+  // （測試會就地改 uTunics 的顏色），遠景體積模式用它代替逐人的雜湊（torsoVolColor）
+  const tunicMean = () => {
+    const T = U.uTunics.value, avg = new THREE.Color(0, 0, 0);   // THREE.Color() 預設是白色
+    for (const c of T) avg.r += c.r / T.length, avg.g += c.g / T.length, avg.b += c.b / T.length;
+    U.uTunicBias.value.forEach((b, k) => { const m = U.uTunicMean.value[k].copy(avg); if (b >= 0) m.lerp(T[b], 0.5); });
+  };
+  tunicMean();
   // 旗面代理：由與 vertex shader 相同的舉旗變換算出（放下：貼著身體；舉起：手前上方）。
   // 前移量上限 0.5 m、寬 0.55 m（大旗 1.1 m、置中），讓代理旗留在自己的格子內（DDA 一次只看一格）
   const flagAt = (r, [bw, bh] = [1, 1], furl = arm.furl) => {
@@ -1603,6 +1687,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
   function update(camera, time, pixAng) {
     U.uTime.value = time;
     U.uPixAng.value = pixAng;
+    tunicMean();
     camera.getWorldDirection(fwd);
     fwd.y = 0;
     if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);

@@ -1,7 +1,7 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
-// 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗色依原著（只有內存與顯示陣列有彩色旗）、人物照片材質與近遠景交界的亮度。
+// 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗色依原著（只有內存與顯示陣列有彩色旗）、人物照片材質與近遠景交界的亮度、遠景 DDA 的取樣混疊（同心圓、地平線雜訊帶）。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、moire（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -728,6 +728,135 @@ if (run('nearfar')) {
       const d2 = lum(r.tex) / lum(r.far) - 1;
       check(Math.abs(d2) <= 0.06, `${tag}：近景網格（照片材質）${lum(r.tex).toFixed(1)} vs 全 DDA ${lum(r.far).toFixed(1)}，亮度差 ${(100 * d2).toFixed(1)}%（≤ 6%）`);
     }
+  }
+  await ctx.close();
+}
+
+if (run('moire')) {
+  console.log('=== 遠景 DDA 的取樣混疊：650 m 空拍的同心圓紋、低空望地平線的彩色雜訊帶（hc-web-artifacts）===');
+  // 兩個自由視角的固定機位（1920×1080、fov 55°，取自 v6 影片幀 2850、1850 的鏡頭）：
+  //   1. 空拍（650 m 高、俯角 34°，全陣待命、旗子放下）：舊版體積模式的身體依「這一格內射線段中點的高度」取色，
+  //      中點落在戰袍還是漆甲由格線的相位決定，在暗色方陣上拍出同心圓（週期 ~10 px）。量法：方陣內 320×192 的區域切成
+  //      64×64 的塊，各自做 2D DFT（Hann 窗），取週期 6~16 px 頻帶內最強的單一頻率分量的振幅（灰階），各塊取中位數。
+  //      同心圓是單一頻率的條紋：舊版色度 1.66、亮度 1.31，修後 0.12、0.54（亮度剩下的是地面的斑駁）。
+  //      不用「最大 / 中位數」的比值：修後逐人隨機的戰袍色在體積模式取期望值，雜訊底變低，比值反而變大
+  //   2. 地平線（騎兵主幹旁 8.3 m 高、近乎水平地看北方，全陣啟動 8.6 s）：舊版每條視線只取樣前幾面旗，3 km 外一個像素
+  //      本該是數百面旗的平均，卻是隨機一兩面旗的顏色。量法：方陣北緣到前方 1.5 km 的地平線那幾列，相鄰像素的亮度差、
+  //      色度差（|ΔCb| + |ΔCr|）平均（避開中央主幹的騎兵）。舊版亮度 5.7、色度 12.1，修後 0.8、1.5
+  const { ctx, page } = await freePage(1920, 1080);
+  const res = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), c = d.camera;
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
+    const grab = async (pos, dir, T) => {
+      c.fov = 55; c.updateProjectionMatrix();
+      c.position.set(...pos); c.lookAt(pos[0] + dir[0], pos[1] + dir[1], pos[2] + dir[2]); c.updateMatrixWorld();
+      d.live.start = T == null ? 1e9 : d.live.t - T; d.live.stop = 1e9;
+      await raf();
+      d.composer.render();
+      const a = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a);
+      // 上下翻成畫面座標；Y 亮度、Cb = B − Y、Cr = R − Y
+      const Y = new Float32Array(W * H), Cb = new Float32Array(W * H), Cr = new Float32Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const k = 4 * ((H - 1 - y) * W + x), i = y * W + x;
+        Y[i] = 0.2126 * a[k] + 0.7152 * a[k + 1] + 0.0722 * a[k + 2]; Cb[i] = a[k + 2] - Y[i]; Cr[i] = a[k] - Y[i];
+      }
+      return { Y, Cb, Cr };
+    };
+    // 64×64 塊的 2D DFT（列、行各做一次 1D），回傳週期 6~16 px 頻帶內最強分量的正弦振幅（灰階）
+    const N = 64, cs = Float64Array.from({ length: N }, (_, k) => Math.cos(2 * Math.PI * k / N)),
+      sn = Float64Array.from({ length: N }, (_, k) => Math.sin(2 * Math.PI * k / N));
+    const hann = Float64Array.from({ length: N }, (_, k) => 0.5 - 0.5 * Math.cos(2 * Math.PI * k / (N - 1)));
+    const hannSum = hann.reduce((a, v) => a + v, 0) ** 2;
+    const peakAmp = (I, x0, y0) => {
+      let mean = 0;
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) mean += I[(y0 + y) * W + x0 + x];
+      mean /= N * N;
+      const re = new Float64Array(N * N), im = new Float64Array(N * N);
+      for (let y = 0; y < N; y++) for (let u = 0; u < N; u++) {
+        let sr = 0, si = 0;
+        for (let x = 0; x < N; x++) { const v = (I[(y0 + y) * W + x0 + x] - mean) * hann[x] * hann[y], k = (u * x) % N; sr += v * cs[k]; si -= v * sn[k]; }
+        re[y * N + u] = sr; im[y * N + u] = si;
+      }
+      let best = 0;
+      for (let v = 0; v < N; v++) for (let u = 0; u < N; u++) {
+        const fu = (u < N / 2 ? u : u - N) / N, fv = (v < N / 2 ? v : v - N) / N, f = Math.hypot(fu, fv);
+        if (f < 1 / 16 || f > 1 / 6) continue;
+        let sr = 0, si = 0;
+        for (let y = 0; y < N; y++) { const k = (v * y) % N; sr += re[y * N + u] * cs[k] + im[y * N + u] * sn[k]; si += im[y * N + u] * cs[k] - re[y * N + u] * sn[k]; }
+        best = Math.max(best, sr * sr + si * si);
+      }
+      return 2 * Math.sqrt(best) / hannSum;
+    };
+    const median = (a) => a.slice().sort((p, q) => p - q)[a.length >> 1];
+    // 1. 空拍：堆棧下方的部件（畫面 x 1050~1370、y 700~892）
+    const P1 = await grab([126.26, 620.49, 790.98], [-0.1147, -0.5639, -0.8179], null);
+    const tiles = [];
+    for (let y = 700; y + N <= 892; y += N) for (let x = 1050; x + N <= 1370; x += N) tiles.push([x, y]);
+    const ring = { Y: median(tiles.map(([x, y]) => peakAmp(P1.Y, x, y))), Cr: median(tiles.map(([x, y]) => peakAmp(P1.Cr, x, y))) };
+    // 2. 地平線：方陣北緣（z = −3240）旗面頂（3.6 m）到前方 1.5 km 地面的那幾列
+    const P2 = await grab([-13, 8.3, 2820.94], [0.0348, -0.0124, -0.9993], 8.6);
+    const row = (p) => Math.round((1 - new d.THREE.Vector3(...p).project(c).y) / 2 * H);
+    const y0 = row([0, 3.6, -3240]) - 1, y1 = row([0, 0, c.position.z - 1500]);
+    let sY = 0, sC = 0, n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = 1; x < W; x++) {
+      if (x > 860 && x < 1100) continue;
+      const k = y * W + x;
+      sY += Math.abs(P2.Y[k] - P2.Y[k - 1]); sC += Math.abs(P2.Cb[k] - P2.Cb[k - 1]) + Math.abs(P2.Cr[k] - P2.Cr[k - 1]); n++;
+    }
+    // 3. 低機位（review hc-web-artifacts Finding 1）：鏡頭低於戰袍上緣 0.8 m 時，平視或俯 3° 的視錐裡仍有向上、水平的視線
+    //    打到遠景（體積模式）的人群。torsoVolColor 曾只為向下的視線推導，向上時分母落到下限，算出 1e5 量級的反照率，
+    //    經 bloom 整幅畫面變白（89%）。量法：整幅畫面亮度 ≥ 250 的像素比例；正常時是 0（遠景人群與天空都暗於 200）
+    const lit = [];
+    for (const [name, pos, dir] of [
+      ['步兵區 y 0.6 m 平視', [0, 0.6, 2000], [0.25, 0.002, -0.968]],
+      ['步兵區 y 0.6 m 俯 3°', [0, 0.6, 2000], [0.25, -0.05, -0.967]],
+      ['文士區 y 0.6 m 平視', [0, 0.6, -2400], [0.25, 0.002, -0.968]],
+      ['文士區 y 0.6 m 俯 3°', [0, 0.6, -2400], [0.25, -0.05, -0.967]],
+    ]) {
+      const P = await grab(pos, dir, null);
+      let hi = 0;
+      for (let i = 0; i < W * H; i++) if (P.Y[i] >= 250) hi++;
+      lit.push({ name, pct: 100 * hi / (W * H) });
+    }
+    // 4. 純體積模式的旗面與過渡區（m < 0.999，flagPrim）的交界（review Finding 2）：同一畫面以 uLod 0.998 與 1.0 各算一次，
+    //    中央區域的平均亮度應相同。運作中的部件隨時約四分之一的人在換旗（兩面都部分舉起）；舊版兩面旗的密度以
+    //    step(0.02, 舉起程度) 計，另一面旗一離開 0.02 密度就翻倍，交界處 CACHE 亮 2.7%。375 m、俯角 ~36°、fov 40°，
+    //    中央 360×240 像素都是方陣；全陣啟動 40 s
+    const seam = [];
+    for (const [name, x, z] of [['CACHE', -900, 900], ['ALU', -540, 540], ['RAM', -1260, 1260]]) {
+      const Ys = [];
+      for (const lod of [0.998, 1.0]) {
+        d.army.U.uLod.value = lod;
+        const pos = [x, 220, z + 305];
+        c.fov = 40; c.updateProjectionMatrix();
+        c.position.set(...pos); c.lookAt(x, 1, z); c.updateMatrixWorld();
+        d.live.start = d.live.t - 40; d.live.stop = 1e9;
+        await raf();
+        d.composer.render();
+        const bw = 360, bh = 240, a = new Uint8Array(bw * bh * 4);
+        gl.readPixels((W - bw) >> 1, (H - bh) >> 1, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, a);
+        let s = 0;
+        for (let k = 0; k < bw * bh; k++) s += 0.2126 * a[4 * k] + 0.7152 * a[4 * k + 1] + 0.0722 * a[4 * k + 2];
+        Ys.push(s / (bw * bh));
+      }
+      seam.push({ name, y998: Ys[0], y1: Ys[1] });
+    }
+    d.army.U.uLod.value = -1;
+    d.live.start = 1e9; c.fov = 70; c.updateProjectionMatrix();
+    return { ring, tiles: tiles.length, hz: { y0, y1, Y: sY / n, C: sC / n }, lit, seam };
+  });
+  check(res.ring.Cr < 0.6 && res.ring.Y < 0.9, `650 m 空拍（待命）同心圓：${res.tiles} 塊、週期 6~16 px 最強分量的振幅 `
+    + `色度 ${res.ring.Cr.toFixed(2)}（< 0.6）、亮度 ${res.ring.Y.toFixed(2)}（< 0.9）`);
+  check(res.hz.Y < 2.5 && res.hz.C < 4, `地平線雜訊帶（第 ${res.hz.y0}~${res.hz.y1} 列）：相鄰像素亮度差 ${res.hz.Y.toFixed(2)}（< 2.5）、`
+    + `色度差 ${res.hz.C.toFixed(2)}（< 4）`);
+  for (const r of res.lit) check(r.pct < 0.5, `低機位不過曝（${r.name}）：亮度 ≥ 250 的像素 ${r.pct.toFixed(2)}%（< 0.5%）`);
+  // 門檻 1%：大片均勻區域的亮度跳變約 1~2% 開始看得出來（Weber）；待命時（沒有換旗）兩者差 ~0.02%
+  for (const r of res.seam) {
+    const dY = 100 * (r.y1 / r.y998 - 1);
+    check(Math.abs(dY) < 1, `${r.name} 啟動 40 s、375 m：uLod 0.998 → 1.0 平均亮度 ${r.y998.toFixed(2)} → ${r.y1.toFixed(2)}`
+      + `（${dY >= 0 ? '+' : ''}${dY.toFixed(2)}%，|Δ| < 1%）`);
   }
   await ctx.close();
 }
