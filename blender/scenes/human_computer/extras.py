@@ -625,11 +625,15 @@ def build_clock():
     for s in (1, -1):
         tower.beam(acc, "Black", (-up - 0.55, s * (up + 0.45), zp2 + 0.05), (up + 0.55, s * (up + 0.45), zp2 + 0.05), 0.15, 0.1)
         tower.beam(acc, "Black", (s * (up + 0.45), -up - 0.55, zp2 + 0.05), (s * (up + 0.45), up + 0.55, zp2 + 0.05), 0.15, 0.1)
+    # 上檐簷口高：坡面在撩檐枋外緣處，椽底（瓦面下 BOARD + 0.105 m）恰好壓在枋頂。原本簷口取 ztop，
+    # 上層斗栱與撩檐枋（頂高 zp2 + 0.1）穿出上檐瓦面最多 55 cm（review hc-polish 第 1 項）
     top_roof = (up + 2.2, up + 2.2, up * 0.55, 0.15, ztop, 3.3, 0.2)
+    z_eave = max(ztop, eave_for(top_roof, up + 0.45 + 0.075, zp2 + 0.1))
+    top_roof = top_roof[:4] + (z_eave,) + top_roof[5:]
     roof("ClockRoof", *top_roof, mats["roof"], root, under=mats["wood"])
     clock_rafters(acc, top_roof, up)
     # 正脊（三層脊瓦＋筒瓦）與兩端鴟尾；原為一根方條與兩塊直立的方塊
-    zr = ztop + 3.3
+    zr = z_eave + 3.3
     tower.ridge_stack(acc, (-up * 0.55 - 0.25, 0, zr - 0.05), (up * 0.55 + 0.25, 0, zr - 0.05), 0.34, 0.42)
     for s in (1, -1):
         tower.chiwei(acc, (s * (up * 0.55 + 0.1), 0, zr + 0.36), (-s, 0, 0), 0.95)
@@ -641,8 +645,19 @@ def build_clock():
         box(f"ClockBannerS{s}", (1.4, 0.04, 2.4), (s * SPAN / 2, -h, floor + COL_H - 1.8), mats["black"], root)
     acc.build({"Red": mats["column"], "Black": mats["black"], "Wood": mats["wood"], "Roof": mats["ridge"],
                "Plaster": mats["plaster"]}, root, prefix="ClockAcc")
-    print(f"=== clock tower: height {ztop + 3.3 + 1.3:.1f} m ===")
+    print(f"=== clock tower: height {zr + 1.3:.1f} m ===")
     return root
+
+
+def eave_for(spec, w, z_need):
+    """roof() 的簷口高 z0（spec 為其前 7 個參數，其中 z0 不用）：使坡面在半寬 w 處（四邊中較低的一邊、邊中央），
+    椽底（瓦面下 tower.BOARD + 0.105，見 clock_rafters）高 z_need。"""
+    hx0, hy0, hx1, hy1, _, h, _ = spec
+
+    def u_at(e0, e1):  # 坡面半寬由 e0 收到 e1：半寬 = w 時的 u
+        return 1 - (1 - (e0 - w) / (e0 - e1)) ** (1 / 1.4)
+    u = min(u_at(hx0, hx1), u_at(hy0, hy1))
+    return z_need - h * u ** 1.6 + tower.BOARD + 0.105
 
 
 def clock_rafters(acc, spec, wall, spacing=0.42):

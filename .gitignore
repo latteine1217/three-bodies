@@ -12,6 +12,8 @@ data/*.npz
 
 # 下載的 Poly Haven CC0 貼圖（來源與清單見 STATUS.md）
 assets/textures/
+# 模型來源與快取（MPFB2 擴充、城樓人物快取 hc_figures；來源見 STATUS.md）
+assets/models/
 
 # 網頁素材：由 blender/ 的匯出腳本產生
 web/public/**/*.glb

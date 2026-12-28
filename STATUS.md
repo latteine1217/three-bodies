@@ -37,9 +37,16 @@
      → `renders/human_computer.blend` 與預覽圖；匯出：`blender --background renders/human_computer.blend --python
      blender/scenes/human_computer/export_web.py` → `web/public/scenes/human_computer/`（soldier.glb、platform.glb、meta.json）；
      騎兵與鼓樓另由 `blender --background --factory-startup --python blender/scenes/human_computer/extras.py` → cavalry.glb、clock.glb。
-     城樓與人物在 `tower.py`（build.py 匯入）。
+     城樓在 `tower.py`（build.py 匯入）；城樓上的人物、傳令兵與旗手在 `figures.py`，讀 `assets/models/hc_figures/*.npz`
+     （不進 git）。人物快取由 `figures_gen.py` 產生（人物或服飾改了才需重跑，約 10 分鐘）：
+     `BLENDER_USER_RESOURCES=assets/models/mpfb2/blender_user blender --background --python
+     blender/scenes/human_computer/figures_gen.py -- [--only emperor,guard0] [--preview DIR]`（不可加 --factory-startup：
+     要載入 MPFB2 擴充；MPFB2 v2.0.18 解壓安裝在 `assets/models/mpfb2/`，資產 CC0）。
+     人物為 MPFB2 寫實人體＋game_engine 骨架擺姿勢（解析式兩骨 IK），服飾：下裳與寬袖以 Blender 布料模擬垂墜（袖子截面為
+     上緣固定在手臂的水滴形；大圓袖筒模擬會塌、滑落，已否決），上衣與甲衣為人體外推的殼，甲片貼在甲衣殼上；
+     傳令兵（每人 ~1k 三角形）為整個人體依部位外推後減面（薄殼分開減面會碎、體素重建會丟薄殼，皆已否決）。
    - 測試（`web/`）：`npm test`（電路：8 位元加法器全部 131072 組輸入、轉態、示範門、確定性）；
-     `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞、主控台無錯誤）；
+     `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞與上大階梯、主控台無錯誤）；
      `node scripts/test_hc_shots.mjs`（不需 dev server：鏡頭表各鏡的速度曲線符合宣告的 ease）；
      `node scripts/bench_hc.mjs`（1080p 交錯剖析）。
    - 錄影：`node scripts/shoot.mjs --scene human_computer --range 1 3660 --out ../renders/web_hc_frames`（122 s），ffmpeg 合成
@@ -263,6 +270,21 @@
       找不到現成的寫實秦始皇（十二旒冕）與秦代文官，需以 MPFB2 人體＋古裝網格＋自建冠冕組合。使用者決定（2026-12-28）：只用免登入素材。
       → 人物：0 A.D. 漢代步兵與馬、MPFB2／MakeHuman CC0 人體＋自建冠冕；建築：ambientCG／Poly Haven 層理土、石板貼圖，
       斗拱、鴟尾、石階等構件在 Blender 依考古比例自建；地景：Poly Haven 碎石、乾草、灌木與 DEM。
+    - w-hc-polish-court（2026-12-29，未合併）：城樓人物換成 MPFB2 寫實人體＋秦漢服飾（流程見第 6 項），站位、服色不變。
+      人物部分 368k → 592k 三角形（主要人物 12 人 ~236k、傳令兵與旗手 270 人 ~262k）；併入建築打磨後重建，
+      platform.glb 69.8 MB、724k 三角形。新建築的散水石牙（9 cm）在靠上層牆腳的第一排傳令兵腳下，兩排改站牆腳外
+      1.45、2.4 m（原 1.0、2.2 m）；全部 282 人與建築無穿插、腳底離地 0~3 cm（Blender BVH 檢查）。
+      六組固定機位前後對照（五組人物＋城樓遠景）在 `renders/hc_figures_compare/`。效能由 orchestrator 在 GPU 空閒時量。
+      整體審查（review-hc-polish，changes-requested，9 項）Round 3 全修，每項有能抓到舊問題的檢查：鼓樓上檐依斗栱頂高抬
+      0.84 m（extras.eave_for；test_hc_figures 第 9 節：構件不穿出瓦面，舊版 3160 點、最多 55 cm）；南面大階梯石縫下加灰漿條、
+      player.js 水平移動切成 ≤ 0.3 m 子步（test_hc_interact：步行與奔跑、dt 0.05／0.016 共 6 例上到台頂，舊版 0/6）；
+      華蓋侍從改成人、面向皇帝、兩手握點依臂長求得；馮·諾伊曼褲管與袖口不回縮（shell 的 rim、own 只給需要的人物開：
+      皇帝開了上衣腋下反面變多）；皇帝佩劍避開寬袖、文官袖不再出尖刺；旗手旗桿落地；人物網格無孤立頂點
+      （build 時檢查，有就丟錯）；版築遠景淡出逐版明暗與鼓出、切向不再偏 1e-5（test_hc_render earthfar 幀間穩定度、
+      test_hc_figures 第 7 節以 glb 版塊頂點核對豎縫）。platform.glb 70.2 MB、729k 三角形；clock.glb 三角形數不變。
+      複審（review-hc-polish-r3，4 項）Round 4 修正：皇帝佩劍貼回左腰（護手投到衣面外 5~8 cm，劍柄避開寬袖與衣身）；
+      band() 只取貼著軀幹的連續衣層、collar() 碰不到衣面時貼頸部皮膚（華蓋侍從腰帶前凸、侍從與文官領緣懸空）；
+      armor() 窄袖開 rim（衛士、信號官手腕）；灰漿條前後多伸 1 cm（中途平台前緣貫通孔）。檢查在 test_hc_figures 第 9、10 節。
     - 打磨派工（2026-12-28 晚）：w-hc-polish-arch（t120：夯土層理、台基散水、真踏步、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線）、
       w-hc-polish-court（t121：城樓近景人物換 MPFB2／CC0 寫實人體＋秦漢服飾，新檔 figures.py）。士兵與騎兵（0 A.D.）、
       地景散布與 DEM 遠景等 w-hc-web-artifacts（army.js）合併後再派。

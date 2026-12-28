@@ -1,7 +1,7 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
 // 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗色依原著（只有內存與顯示陣列有彩色旗）、人物照片材質與近遠景交界的亮度、遠景 DDA 的取樣混疊（同心圓、地平線雜訊帶）。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、moire（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -848,6 +848,65 @@ if (run('wxgrime')) {
     // 髒污量 = 帶內強度 × (1 − |法線 y|)：鼓樓朱漆柱的頂點法線上下傾斜約 45°（另案），帶內只有 ~0.36
     check(o.mean > 0.2 && ratio < 0.03,
       `${name}：髒污量平均 ${o.mean.toFixed(3)}（需 > 0.2，取景在髒污帶內），水平相鄰 |Δgrime| / grime ${ratio.toFixed(4)}（需 < 0.03）`);
+  }
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 遠景版築的時間穩定度
+if (run('earthfar')) {
+  console.log('=== 遠景（400~950 m）的夯土牆：鏡頭每幀上移 0.25 px，牆面像素的幀間變化（review hc-polish 第 6 項）===');
+  // 版築的版縫、層線與每版明暗在遠處小於一個像素：沒有依像素足跡淡出時，鏡頭微動就整面閃爍。牆面像素 = 有無 PlatformEarth
+  // 兩張畫面相異處（內縮 2 px）。變化 > 4/255 的像素：舊版（逐版明暗與鼓出不淡出、切向偏 1e-5）400 m 4.3%、650 m 5.7%、950 m 10.1%；
+  // 夯層與版築的調變整個關掉時 1.4%、1.4%、4.3%（950 m 一像素約 1.15 m，剩下的是貼圖與版塊幾何本身），門檻依此取
+  const { ctx, page } = await freePage(1280, 720);
+  const r = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), W = sz.x, H = sz.y, px = new Uint8Array(W * H * 4);
+    const grab = () => { d.composer.render(); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px.slice(); };
+    const earth = [];
+    d.scene.traverse((o) => { if (o.isMesh && o.name === 'PlatformEarth') earth.push(o); });
+    if (!earth.length) return { err: '場景裡沒有 PlatformEarth' };
+    const fov = 50, Z = 3281 + 35;   // 第一層台南面牆（城樓局部 y = −35）的世界 z
+    d.camera.fov = fov; d.camera.updateProjectionMatrix();
+    const out = [];
+    for (const D of [400, 650, 950]) {
+      const step = 0.25 * D * 2 * Math.tan(fov * Math.PI / 360) / H;   // 牆面上 0.25 px 的高度
+      const at = (k) => { d.camera.position.set(0, 30 + k * step, Z + D); d.camera.lookAt(0, 14 + k * step, Z); d.camera.updateMatrixWorld(); };
+      at(0);
+      const a = grab();
+      earth.forEach((o) => { o.visible = false; });
+      const b = grab();
+      earth.forEach((o) => { o.visible = true; });
+      // 牆面內部：本身與 2 px 內的鄰點都是牆（輪廓、牆前的欄杆與人物邊緣隨鏡頭移動本來就會變）
+      const wall = new Uint8Array(W * H), mask = [];
+      for (let i = 0; i < W * H; i++) wall[i] = Math.abs(a[i * 4] - b[i * 4]) + Math.abs(a[i * 4 + 1] - b[i * 4 + 1]) + Math.abs(a[i * 4 + 2] - b[i * 4 + 2]) > 12;
+      for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) {
+        let all = 1;
+        for (let dy = -2; dy <= 2 && all; dy++) for (let dx = -2; dx <= 2; dx++) if (!wall[(y + dy) * W + x + dx]) { all = 0; break; }
+        if (all) mask.push(y * W + x);
+      }
+      const cmp = (p, q) => {
+        let s = 0, n4 = 0;
+        for (const i of mask) {
+          let m = 0;
+          for (let c = 0; c < 3; c++) { const v = Math.abs(p[i * 4 + c] - q[i * 4 + c]); s += v; m = Math.max(m, v); }
+          if (m > 4) n4++;
+        }
+        return [s / (3 * mask.length), n4 / mask.length];
+      };
+      const still = cmp(a, grab());
+      let prev = a, sm = 0, sf = 0;
+      for (let k = 1; k <= 8; k++) { at(k); const f = grab(); const [m, fr] = cmp(prev, f); sm += m; sf += fr; prev = f; }
+      out.push({ D, n: mask.length, mean: sm / 8, frac: sf / 8, still });
+    }
+    d.camera.fov = 70; d.camera.updateProjectionMatrix();
+    return { out };
+  });
+  if (r.err) check(false, r.err);
+  else for (const o of r.out) {
+    const lim = { 400: 0.025, 650: 0.025, 950: 0.06 }[o.D];
+    check(o.n > 300 && o.frac < lim,
+      `${o.D} m：牆面 ${o.n} px，幀間平均差 ${o.mean.toFixed(2)}/255、變化 > 4/255 的像素 ${(100 * o.frac).toFixed(2)}%（需 < ${100 * lim}%；不動時 ${(100 * o.still[1]).toFixed(2)}%）`);
   }
   await ctx.close();
 }

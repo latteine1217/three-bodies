@@ -5,7 +5,7 @@
 //   4. 朝上面的積塵（台面、瓦面、欄杆頂）：混入黃土色
 //   5. 夯層與版築（只有夯土）：每 0.11 m 一道夯層細線（逐層微小明暗，不錯縫：舊版逐層錯縫看起來像砌磚）；
 //      版築格網 WX_GRID 上每版（0.9 m 高、3 m 長、上下錯半版）頂部一道漸層陰影、整層為主的深淺、淡淡的豎縫，與
-//      tower.py rammed_wall 的版塊幾何在同一格上。線條小於像素時換成其週期平均（不出摩爾紋），分層深淺遠處保留
+//      tower.py rammed_wall 的版塊幾何在同一格上。線條小於像素時換成其週期平均（不出摩爾紋）；逐版的深淺與鼓出在一版不到 ~5 像素時淡回平均（中遠景不閃）
 // 2、3 以世界座標的水平分量 (x, z) 取樣，不依賴法線：圓柱上也不會混疊
 // 不需要的材質（人物、旗、青銅）不在 WEATHER 表內，維持原樣。本檔不匯入 three，給 scripts/test_hc_figures.mjs 直接讀表。
 
@@ -34,6 +34,9 @@ export const WEATHER = {
 // 版築格網（tower.py LIFT0、LIFT、PANEL_L；test_hc_figures 第 7 節核對兩邊一致）：版界在世界 y = lift0 + k·lift，
 // 豎縫在 s / panel + (k 的奇偶) / 2 為整數處，s = 世界 (x, z) 在牆面水平切向 (−n.z, n.x) 上的投影
 export const WX_GRID = { lift0: 0.65, lift: 0.9, panel: 3.0 };
+// 牆面水平切向 tw（h = (−n.z, n.x)，GLSL 運算式；test_hc_figures 第 7 節在 JS 求值，以 platform.glb 的版塊頂點核對豎縫）。
+// 不可寫成 normalize(h + 1e-5)：兩個分量都加 1e-5 使切向偏 1e-5 rad，城樓在 z ≈ 3281 m，s 偏 3.3 cm（review hc-polish 第 6 項）
+export const WX_TANGENT = 'dot(h, h) > 1e-8 ? normalize(h) : vec2(1.0, 0.0)';
 
 const MAX_LEVELS = 6;
 const DUST = [0.36, 0.28, 0.19];   // 黃土塵（線性 RGB，約為方陣地面亮處的顏色）
@@ -69,7 +72,8 @@ const APPLY = /* glsl */ `
   {
     // 沿牆的水平座標 s（夯層的版縫）：只用於平的夯土牆。s 隨法線轉動，在圓柱上 ds/d弧長 ≈ 到原點距離 / 半徑
     // （3.3 km 外 0.34 m 的柱子約 9,700 倍），故髒污與雨痕改以世界座標的水平分量取樣（review r4 Finding 3）
-    vec2 tw = normalize(vec2(-Nw.z, Nw.x) + 1e-5);
+    vec2 h = vec2(-Nw.z, Nw.x);
+    vec2 tw = ${WX_TANGENT};
     float s = dot(P.xz, tw);
     float ly = P.y / 0.11;
     float fw = fwidth(ly);
@@ -82,14 +86,18 @@ const APPLY = /* glsl */ `
     float L = (P.y - ${WX_GRID.lift0.toFixed(4)}) / ${WX_GRID.lift.toFixed(4)};
     float li = floor(L);
     float sp = s / ${WX_GRID.panel.toFixed(4)} + 0.5 * mod(li, 2.0);
-    float fl = fwidth(L), fs = fwidth(sp);   // 垂直與水平方向分開淡出：斜看牆面時 fs 大，不可連帶抹掉水平的版底陰影
+    // 垂直與水平方向分開淡出：斜看牆面時 fs 大，不可連帶抹掉水平的版底陰影。fs 取連續的 s（sp 含錯半版的跳階，
+    // 2×2 像素跨版界時 fwidth 跳到 ≥ 0.5，把版界旁的豎縫誤淡出）
+    float fl = fwidth(L), fs = fwidth(s / ${WX_GRID.panel.toFixed(4)});
     // 版底陰影帶：每版頂部 0.2 版（約 18 cm）由亮漸暗，是上一版底緣鼓出投下的影子；帶寬約 1 像素以上（fl < 0.2）才畫出。
     // 鼓出量沿牆不一（fbm，數公尺尺度），陰影時深時淺：整齊等寬的暗線會像橫釘的木板
     float bed = mix(0.1, smoothstep(0.8, 1.0, fract(L)), 1.0 - smoothstep(0.2, 0.5, fl));   // 0.1 = 週期平均
-    float bulge = 0.35 + 1.1 * fbm(vec3(s * 0.22, li * 1.73, 9.0), 2);
+    // 版序 li、版號 floor(sp) 是離散的：像素跨過 0.2 版以上時，逐版的鼓出與深淺淡回平均（否則中遠景鏡頭一動就閃）
+    float kl = 1.0 - smoothstep(0.2, 0.5, fl), ks = 1.0 - smoothstep(0.2, 0.5, fs);
+    float bulge = mix(0.9, 0.35 + 1.1 * fbm(vec3(s * 0.22, li * 1.73, 9.0), 2), kl);   // 0.9 ≈ 平均（fbm 平均 0.5）
     float joint = (1.0 - smoothstep(0.0, 0.012 + fs, min(fract(sp), 1.0 - fract(sp)))) * (1.0 - smoothstep(0.1, 0.3, fs));
     // 每版深淺：整層一致的成分（同一天夯的土，遠看是水平分層）為主、單版成分為輔，避免像錯縫砌塊
-    float tone = 0.65 * (hash13(vec3(li, 0.0, 5.0)) - 0.5) + 0.35 * (hash13(vec3(li, floor(sp), 3.0)) - 0.5);
+    float tone = 0.65 * kl * (hash13(vec3(li, 0.0, 5.0)) - 0.5) + 0.35 * kl * ks * (hash13(vec3(li, floor(sp), 3.0)) - 0.5);
     // 夾板接縫在夯土上只是淡淡的豎痕；版與版之間的水平陰影與分層深淺才是版築遠看的主要紋理
     c *= (1.0 + 0.34 * tone * vert) * (1.0 - vert * (0.06 * joint + 0.28 * bulge * bed));
   }
