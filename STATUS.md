@@ -227,7 +227,7 @@
     - test_hc_interact「沿格線走道前進 3 s」偶發失敗（依幀率），重跑即過；應改成依模擬時間判定。
     - v6 已錄好：`renders/web_human_computer_v6.mp4`（115 s，唯一保留的影片；v5 mp4 與 v6 PNG 已刪）。
     - 使用者：這批做完後準備下一個場景。
-  - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v4 mp4）。
+  - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
     舊引擎 LUT 每列 2.8°、地平線上下兩列差 10 倍且有取樣雜訊，就是地平線帶直紋橫帶的根因。環境光因此變亮（0.38→0.63）。
