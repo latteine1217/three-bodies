@@ -98,7 +98,7 @@ export function createShots(g) {
     { name: 'wave', t0: 56, t1: 62, fov: 44, ease: 'out', shake: 0.06,
       pos: [V(0, 38, HALF + 24), V(0, 37, HALF + 21)], look: [V(-10, 0, HALF - 700), V(-4, 0, HALF - 500)] },
     // 自檢：東端長焦沿顯示陣列望向西，綠旗進度條湧到鏡前時完成，同時拉廣角
-    { name: 'progress', t0: 62, t1: 74.5, fov: [20, 34], ease: 'inout',
+    { name: 'progress', t0: 62, t1: 74.5, fov: [20, 34], ease: 'inout', labels: [64, 73.5],
       pos: [V(HALF + 80, 130, HALF - 120), V(HALF + 40, 95, HALF - 180)], look: [V(800, 0, HALF - 360), V(600, 0, HALF - 380)] },
     // ---- 四、鎖死
     // 載入→鎖死：顯示陣列由綠旗、各色標誌轉為閃動的紅
@@ -159,7 +159,13 @@ export function createShots(g) {
     if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
     return s;
   }
-  const labelsAt = (t) => { const L = shotAt(t).labels; return !!L && t >= L[0] && t < L[1]; };   // labels：[開, 關] 的場景時間
+  // labels：[開, 關] 的場景時間；回傳標籤的不透明度 0..1（前後各 LABEL_FADE 秒淡入淡出，只依 t，錄影可重現）
+  const LABEL_FADE = 0.8;
+  const labelsAt = (t) => {
+    const L = shotAt(t).labels;
+    if (!L || t < L[0] || t >= L[1]) return 0;
+    return THREE.MathUtils.smoothstep(t, L[0], L[0] + LABEL_FADE) * (1 - THREE.MathUtils.smoothstep(t, L[1] - LABEL_FADE, L[1]));
+  };
   // 開頭 2 s 由黑淡入、結尾 2 s 淡出到黑（乘在曝光上）
   const fadeAt = (t) => THREE.MathUtils.smoothstep(t, 0, 2) * (1 - THREE.MathUtils.smoothstep(t, DURATION - 2, DURATION));
   // 每個鏡頭的起、中、末幀（截圖總表與測試用）

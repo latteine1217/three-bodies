@@ -116,7 +116,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     platformMeshes.push(o);
   });
   scene.add(platformGlb.scene);
-  const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir, figTex });
+  const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir, figTex, sun });   // sun：揚塵讀場景實際的太陽方向與顏色
   const clock = createClock({ meta, glb: clockGlb, aniso });
   scene.add(cavalry.group, clock.root);
   // 固定的繪製順序：GLTFLoader 等內嵌貼圖解碼完才建立材質，material.id（three 預設不透明排序的第一鍵）與網格 id
@@ -554,7 +554,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       composer.render();
     }
     if (panel) panel.refresh(cinematic, settledSum(), live, lastOrder);
-    labels.setVisible(cinematic ? params.has('labels') || shots.labelsAt(tNow) : labelsOn);
+    // tNow 是幀時間本身（運動模糊時 setPost 已還原）：標籤的淡入淡出與後製、鏡頭同一時刻
+    const labelFade = cinematic ? (params.has('labels') ? 1 : shots.labelsAt(tNow)) : (labelsOn ? 1 : 0);   // 淡入淡出（shots.js）
+    labels.setVisible(labelFade > 0, labelFade);
     labels.render(renderer, camera);
   }
 
