@@ -106,7 +106,9 @@ export function makeComposer(renderer, scene, camera, w, h, opts = {}) {
 
   // 運動模糊（錄影）：場景在 n 個子幀各自設定狀態（setSub(k)），各畫一次場景進主緩衝，以 1/n 權重累加到線性 HDR 的累積
   // 緩衝，再寫回主緩衝、跑一次其餘後製（bloom、色散、tone mapping 都在平均之後，等同快門期間的光量平均）。
-  // 景深用最後一個子幀的深度（寫回時不寫深度）。全部只依 setSub 給的狀態：同一幀重算結果相同
+  // 景深用最後一個子幀的深度（寫回時不寫深度）。全部只依 setSub 給的狀態：同一幀重算結果相同。
+  // setPost：子幀都畫完、跑後製之前呼叫，把場景狀態（曝光、鏡頭、景深對焦）設回幀時間本身——後製的 tone mapping 用的是
+  // 那時的曝光，之後的標籤投影也用那時的鏡頭
   let acc = null, addQ = null, copyQ = null;
   const quadMat = (blend) => new THREE.ShaderMaterial({
     uniforms: { tDiffuse: { value: null }, uW: { value: 1 } }, vertexShader: LensShader.vertexShader,
@@ -114,7 +116,7 @@ export function makeComposer(renderer, scene, camera, w, h, opts = {}) {
     depthTest: false, depthWrite: false,
     ...(blend ? { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendEquation: THREE.AddEquation } : {}),
   });
-  function renderAccum(n, setSub) {
+  function renderAccum(n, setSub, setPost) {
     const main = composer.renderTarget2;
     if (!acc) {
       acc = new THREE.WebGLRenderTarget(main.width, main.height, { type: THREE.FloatType, depthBuffer: false });
@@ -140,6 +142,7 @@ export function makeComposer(renderer, scene, camera, w, h, opts = {}) {
     copyQ.render(renderer);
     renderer.autoClear = autoClear;
     renderer.setRenderTarget(prevTarget);
+    if (setPost) setPost();
     renderPass.enabled = false;
     try { composer.render(); } finally { renderPass.enabled = true; }
   }

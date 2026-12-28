@@ -211,9 +211,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const look = { rim: true, drum: true, dof: true };
   // 火光的閃爍：只依 t（確定性）
   const flick = (t, ph) => 1 + 0.07 * Math.sin(7.3 * t + ph) + 0.05 * Math.sin(13.1 * t + 2.3 * ph);
-  function updateLights(t) {
-    rim.intensity = look.rim && t < 21 ? RIM_I : 0;
-    rimHaze.visible = look.rim && t < 21;
+  // 側逆光只屬於電影開場三鏡（t < 21）：自由視角的時鐘不是電影時間，一律關閉（否則走到 21 s 會突然熄滅）
+  function updateLights(t, cinematic) {
+    const rimOn = look.rim && cinematic && t < 21;
+    rim.intensity = rimOn ? RIM_I : 0;
+    rimHaze.visible = rimOn;
     drumLights.forEach((l, k) => { l.intensity = look.drum ? 60 * flick(t, k * 2.1) : 0; });
     const pixAng = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / H;
     for (const g of glows) {
@@ -535,16 +537,18 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     cavalry.update(camera, tNow, army.U.uStart.value, army.U.uStop.value, cinematic, army.U.uPixAng.value);
     clock.update(tNow, army.U.uStart.value, army.U.uStop.value);
     sky.update(camera);
-    updateLights(tNow);
+    updateLights(tNow, cinematic);
     if (cinematic) updateDof(tNow); else if (dof) dof.enabled = false;
   }
   function update(frame, cinematic, dt) {
     if (cinematic && MB > 1) {
-      // 運動模糊：MB 個子幀，幀時間 ± 快門／2 內等距（子幀 k 在 (k + 0.5) / MB − 0.5 個快門處）；最後回到幀時間本身的
-      // 曝光（淡入淡出）與 HUD 時間。景深的對焦與深度取最後一個子幀
-      renderAccum(MB, (k) => prepare(frame + ((k + 0.5) / MB - 0.5) * SHUTTER, true, dt));
-      tNow = (frame - 1) / FPS;
-      renderer.toneMappingExposure = EXPOSURE * shots.fadeAt(tNow);
+      // 運動模糊：MB 個子幀，在快門窗（長 SHUTTER 幀）內等距（子幀 k 在窗的 (k + 0.5) / MB 處）。快門窗整個留在
+      // 這一幀所屬的鏡頭內：窗心是幀時間，但不早於鏡頭開始後半個快門、不晚於鏡頭結束前半個快門（剪輯點首幀的窗往後移，
+      // 不會混進上一個鏡頭；第 1 幀不會有負的時間）。子幀畫完後由 setPost 把狀態設回幀時間本身（曝光、鏡頭、景深對焦、
+      // 標籤與 HUD 都用它）；景深的深度取最後一個子幀
+      const t = (frame - 1) / FPS, s = shots.shotAt(t), half = SHUTTER / 2 / FPS;
+      const tm = Math.min(Math.max(t, s.t0 + half), s.t1 - half - 1e-6);
+      renderAccum(MB, (k) => prepare(1 + (tm + ((k + 0.5) / MB - 0.5) * 2 * half) * FPS, true, dt), () => prepare(frame, true, dt));
     } else {
       prepare(frame, cinematic, dt);
       composer.render();
@@ -571,7 +575,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, EXPOSURE, sun, rim, drumLights, glows, dof, bloom, lens, MB, sunDir, look, dust: dustUniforms, shots, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
+    debug: { scene, renderer, camera, THREE, composer, army, EXPOSURE, sun, rim, rimHaze, drumLights, glows, dof, bloom, lens, MB, sunDir, look, dust: dustUniforms, shots, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }

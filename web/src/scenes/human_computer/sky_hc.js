@@ -37,11 +37,13 @@ export const dustUniforms = {
   uDustCol: { value: new THREE.Vector3(...DUST.color) }, uDustG: { value: DUST.g },
   uDustAmb: { value: DUST.amb }, uDustSun: { value: new THREE.Vector3() }, uDustSunDir: { value: new THREE.Vector3(0, 1, 0) },
 };
-// 從 ro 到 p 的沙塵穿透率（JS 版 dustTau，雜訊取平均 1.0）：給不經材質的發光體（鼓樓燈火的光暈）
+// 從 ro 到 p 的沙塵穿透率（JS 版 dustTau，雜訊取平均 1.0）：給不經材質的發光體（鼓樓燈火的光暈）。
+// 讀 uniform 的現值，與著色器的沙塵一起開關
 export function dustT(ro, p) {
-  const L = ro.distanceTo(p), y0 = Math.max(ro.y, 0), y1 = Math.max(p.y, 0), dy = (y1 - y0) / DUST.H, e0 = Math.exp(-y0 / DUST.H);
-  const k = Math.abs(dy) < 1e-3 ? e0 : (e0 - Math.exp(-y1 / DUST.H)) / dy;
-  return Math.exp(-DUST.sigma * L * k);
+  const H = dustUniforms.uDustH.value, sigma = dustUniforms.uDustSigma.value;
+  const L = ro.distanceTo(p), y0 = Math.max(ro.y, 0), y1 = Math.max(p.y, 0), dy = (y1 - y0) / H, e0 = Math.exp(-y0 / H);
+  const k = Math.abs(dy) < 1e-3 ? e0 : (e0 - Math.exp(-y1 / H)) / dy;
+  return Math.exp(-sigma * L * k);
 }
 // t：場景時間（雜訊隨風平移，確定性）
 export function setDustTime(t) { dustUniforms.uDustOff.value.set(DUST.wind[0] * t, DUST.wind[1] * t); }
@@ -131,17 +133,20 @@ void main() {
     dx.x -= floor(dx.x + 0.5);
     dy.x -= floor(dy.x + 0.5);
     c = dusk(decode(textureGrad(uSky, uv, dx, dy).rgb), d);
-    c = skyDust(c, cameraPosition, vec3(d.x, max(d.y, 0.0), d.z));
-    // 地平線以下（高空鏡頭在遠景外緣與地平線之間看得到）：與遠方地面、遠景的空氣透視同色（army.js 的 hazeDir 取 1.7°）
+    // 地平線以下（高空鏡頭在遠景外緣與地平線之間看得到）：與遠方地面、遠景的空氣透視同色（army.js 的 hazeDir 取 1.7°）。
+    // 沙塵在混合之後才加（haze cube 不含沙塵，與材質相同：先空氣透視、再即時的沙塵）
     vec3 hz = textureLod(uHaze, normalize(vec3(d.x, max(d.y, 0.03), d.z)), 0.0).rgb;
     c = mix(hz, c, smoothstep(-0.004, 0.03, d.y));
+    c = skyDust(c, cameraPosition, vec3(d.x, max(d.y, 0.0), d.z));
   } else if (uMode < 1.5) {
     // 空氣透視：霾的顏色只隨太陽方位平滑變化、不含個別的雲。直接取照片的話，地平線附近的小雲會沿方位照到整片遠方地面，
     // 出現一條條直紋（原本 LUT 版地平線的直條紋也是這個機制：LUT 地平線那列的取樣雜訊）。
     // 第 7 層 mip（64 × 16，每格 5.6°）再沿方位 ±17° 平均 13 點
     vec3 s = vec3(0.0);
     for (int i = -6; i <= 6; i++) s += decode(textureLod(uSky, uv + vec2(float(i) * 0.008, 0.0), 7.0).rgb);
-    c = skyDust(dusk(s / 13.0, d), vec3(0.0), vec3(d.x, max(d.y, 0.0), d.z));
+    // 不含沙塵：材質（fixHaze、horizon.js）混向這個顏色之後才以即時的 uniform 加沙塵，烘進來的話會重複一次，
+    // 且關掉沙塵（uDustSigma = 0）時仍殘留
+    c = dusk(s / 13.0, d);
   } else {
     // 環境光：64² cube 每格約 1.4°，照片 8192 寬每格 0.044°，取第 5 層 mip（256 寬）免得疊頻；PMREM 再做模糊
     c = d.y < 0.0 ? uGround * uSkyGain : skyDust(dusk(decode(textureLod(uSky, uv, 5.0).rgb), d), vec3(0.0), d);
@@ -149,8 +154,8 @@ void main() {
   gl_FragColor = vec4(c, 1.0);
 }`;
 
-// 太陽圓盤穿過沙塵層的穿透率（地面看；雜訊取平均 1.0）：exp(−σ0 · H / sin(仰角))
-const sunDiskT = (sunDir) => Math.exp(-DUST.sigma * DUST.H / Math.max(sunDir.y, 0.02));
+// 太陽圓盤穿過沙塵層的穿透率（地面看；雜訊取平均 1.0）：exp(−σ0 · H / sin(仰角))，讀 uniform 的現值
+const sunDiskT = (sunDir) => Math.exp(-dustUniforms.uDustSigma.value * dustUniforms.uDustH.value / Math.max(sunDir.y, 0.02));
 // 照片天空的整體亮度（照片是午後；黃昏的天光較弱，Blender 預覽的天空強度 0.022 / 0.04）
 const SKY_GAIN = 0.62;
 
@@ -211,6 +216,7 @@ export async function createSky({ renderer, sunDir, sunColor }) {
       dome.position.copy(camera.position);
       dome.scale.setScalar(camera.far * 0.9);
       sun.position.copy(sunDir).multiplyScalar(D).add(camera.position);
+      sun.material.color.setRGB(...sunColor).multiplyScalar(40 * sunDiskT(sunDir));
     },
   };
 }
