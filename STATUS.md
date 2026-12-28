@@ -271,6 +271,9 @@
       送回修青銅器顏色與中遠景版築可讀性。w-hc-polish-court 完成（MPFB2 寫實人體＋布料模擬袍服；人物 284k→494k 三角形，
       npz 在 assets/models/hc_figures）。兩者都會重建 platform.glb：先合併建築，再把主線併進人物分支由人物 worker 重建，
       之後派一位 reviewer 審合併後的整體，並在 GPU 空閒時量效能。
+      整合（efaa934）：傳令兵前兩排移出新散水石牙（原 88 人腳陷 8.6 cm），platform.glb 69.8 MB、724k 三角形。整體審查
+      rv-review-hc-polish changes-requested 9 項（High：鼓樓上層斗栱穿出屋頂、南面石階走不上去、華蓋侍從破面與手構不到傘柄、
+      馮·諾伊曼腳踝與袖口斷開），全部交 w-hc-polish-court 在同一 worktree 修並補檢查。web-artifacts 已合併（76fc44e）。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
