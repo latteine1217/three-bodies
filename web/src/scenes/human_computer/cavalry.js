@@ -394,19 +394,22 @@ export function createCavalry({ meta, glb, sunDir, figTex, sun = null }) {
     const DP = dust.iPos.array, DD = dust.iDat.array;
     for (let k = 0; k < N; k++) {
       const o = k * 6, x = state[o], z = state[o + 1];
-      // 揚塵：塵團拖在馬後最多 DUST_N·DUST_STEP ≈ 14 m，包圍球放大到 10 m
-      const g = state[o + 5];
-      if (g > 0.25 && ndr < DUST_RIDERS && (x - cx) ** 2 + (z - cz) ** 2 < DUST_DIST ** 2) {
+      // 揚塵：塵團拖在馬後最多 DUST_N·DUST_STEP ≈ 14 m，包圍球放大到 10 m。距離用 3D（高空鏡頭不畫下方的塵）；
+      // 奔馳程度 0.25~0.45 漸入漸出（加速、減速時不單幀突現突滅）
+      const g = state[o + 5], fadeG = THREE.MathUtils.smoothstep(g, 0.25, 0.45);
+      if (fadeG > 0 && ndr < DUST_RIDERS && (x - cx) ** 2 + (1.5 - cy) ** 2 + (z - cz) ** 2 < DUST_DIST ** 2) {
         sphere.center.set(x, 1.5, z); sphere.radius = 10;
         if (frustum.intersectsSphere(sphere)) {
           ndr++;
           const r = riders[k], L = loops[r.loop], top = Math.floor(odo[k] / DUST_STEP);
           for (let m = 0; m < DUST_N; m++) {
             const e = (top - m) * DUST_STEP, u = (odo[k] - e) / (DUST_N * DUST_STEP);
+            // 塵團錨在馬後 1.1 m（e − 1.1）：還沒跑過的路段（起跑點或停駐點 base[k] 之後方）不放
+            if (e - 1.1 < base[k]) break;
             sample(L, r.s0 + e - 1.1);
             const h = hash(k * 31 + top - m, 5), side = (h - 0.5) * 1.4 * (0.4 + u);
             DP.set([PX - HZ * side, 0.35 + 0.9 * u, PZ + HX * side, 0.7 + 2.4 * u], nd * 4);
-            DD[nd * 2] = 0.5 * g * THREE.MathUtils.smoothstep(u, 0, 0.1) * (1 - u) ** 1.5;
+            DD[nd * 2] = 0.5 * g * fadeG * THREE.MathUtils.smoothstep(u, 0, 0.1) * (1 - u) ** 1.5;
             DD[nd * 2 + 1] = h;
             nd++;
           }

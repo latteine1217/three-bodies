@@ -218,7 +218,8 @@ export function figPlatformPatch(material, figTex) {
         ${cloth ? CLOTH_GLSL : ''}`);
     if (cloth) fs = sub(fs, 'fragment', '#include <lights_fragment_end>', `#include <lights_fragment_end>
         #if NUM_DIR_LIGHTS > 0
-        reflectedLight.directDiffuse += gTrans * diffuseColor.rgb * directionalLights[0].color
+        // 與 three 的 Lambert 漫射同單位（BRDF_Lambert = RECIPROCAL_PI · c），gTrans 即背光面相對正面漫射的比例
+        reflectedLight.directDiffuse += gTrans * RECIPROCAL_PI * diffuseColor.rgb * directionalLights[0].color
           * max(dot(-normal, directionalLights[0].direction), 0.0);
         #endif`);
     fs = sub(fs, 'fragment', '#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;');

@@ -5,7 +5,8 @@
 //   jitter   軍陣微擾：同一格兩次結果相同、舉起程度有差異、不超出 1（旗面不出格）
 //   display  顯示陣列是點陣螢幕：沒有大面積實心圖形、內容隨時間變化
 //   labels   標註沒有實心底框、依場景時間淡入淡出
-//   dust     騎兵揚塵只在奔馳時出現
+//   dust     騎兵揚塵只在奔馳時出現；不在未跑過的路段生成、跨奔馳門檻不突現突滅、高空鏡頭不畫（review-hc-look-color）
+//   cloth    華蓋與旗的背光透光強度 ≈ 正面漫射的 0.2 倍（review：曾漏乘 RECIPROCAL_PI，實為 0.63 倍）
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_look.mjs [section ...]
 import { chromium } from 'playwright';
 
@@ -206,6 +207,92 @@ if (run('dust')) {
   check(r[0].n === 0, `${r[0].name}：塵團 ${r[0].n}（= 0）`);
   check(r[1].n > 50, `${r[1].name}：塵團 ${r[1].n}（> 50）`);
   check(r[2].n === 0, `${r[2].name}：塵團 ${r[2].n}（= 0）`);
+}
+
+// ---------------------------------------------------------------- 揚塵的邊界（review-hc-look-color Finding 1、3）
+if (run('dust')) {
+  console.log('=== 揚塵：起跑、門檻、高空 ===');
+  const r = await page.evaluate(() => {
+    const d = window.trisolaris.debug, C = d.cavalry, out = {};
+    const place = d.shots.place;
+    const cam = (pos, look) => { d.shots.place = (c) => { c.position.set(...pos); c.fov = 50; c.updateProjectionMatrix(); c.lookAt(...look); }; };
+    const puffs = () => { const g = C.dust.geometry, P = g.attributes.iPos.array, A = g.attributes.iDat.array, o = [];
+      for (let i = 0; i < g.instanceCount; i++) o.push([P[i * 4], P[i * 4 + 2], A[i * 2]]); return o; };
+    const riders = () => { const o = []; for (let k = 0; k < C.count; k++) o.push([C.state[k * 6], C.state[k * 6 + 1]]); return o; };
+    // 1. 熱啟動（88 s，幀 2641）起跑後 0.5~3 s：每個塵團到最近騎兵的距離，不超過該騎兵自起跑點跑過的距離 + 1.5 m（塵團側偏 < 1 m）。
+    //    舊版：剛跑 1 m 就在起跑點後方 2.9~13.7 m 冒出 7 團
+    cam([0, 4.5, 300], [0, 2, 380]);
+    window.trisolaris.renderFrame(2641);
+    const P0 = riders();
+    let n = 0, bad = 0, worst = 0;
+    for (let f = 2656; f <= 2731; f += 5) {
+      window.trisolaris.renderFrame(f);
+      const R = riders();
+      for (const [x, z] of puffs()) {
+        let kb = 0, db = 1e9;
+        R.forEach(([rx, rz], k) => { const dd = Math.hypot(x - rx, z - rz); if (dd < db) { db = dd; kb = k; } });
+        const ran = Math.hypot(R[kb][0] - P0[kb][0], R[kb][1] - P0[kb][1]);
+        n++; worst = Math.max(worst, db - ran);
+        if (db > ran + 1.5) bad++;
+      }
+    }
+    out.start = { n, bad, worst };
+    // 2. 跨奔馳門檻（鎖死減速 77.5 s 起、熱啟動加速 88 s 起）逐幀：塵團最大不透明度的相鄰幀變化。舊版硬切 g > 0.25，單幀 0.105 → 0
+    let jump = 0, prev = null, peak = 0;
+    for (const [f0, f1] of [[2326, 2440], [2641, 2760]]) {
+      prev = null;
+      for (let f = f0; f <= f1; f++) {
+        window.trisolaris.renderFrame(f);
+        const a = Math.max(0, ...puffs().map((p) => p[2]));
+        peak = Math.max(peak, a);
+        if (prev !== null) jump = Math.max(jump, Math.abs(a - prev));
+        prev = a;
+      }
+    }
+    out.jump = jump; out.peak = peak;
+    // 3. 500 m 高空俯視總線交叉口（幀 2761 奔馳中）：到騎兵的 3D 距離都 > 160 m，不畫塵。舊版只算水平距離：1720 團
+    cam([0, 500, 0], [0, 0, 1]);
+    window.trisolaris.renderFrame(2761);
+    out.high = C.dust.geometry.instanceCount;
+    d.shots.place = place;
+    return out;
+  });
+  check(r.start.n > 50 && r.start.bad === 0,
+    `起跑後 0.5~3 s：${r.start.n} 團中落在起跑點後方的 ${r.start.bad} 團（= 0；最差超出 ${r.start.worst.toFixed(1)} m，容許 1.5 m）`);
+  check(r.peak > 0.1 && r.jump < 0.05, `跨奔馳門檻逐幀：最大不透明度 ${r.peak.toFixed(3)}，相鄰幀最大變化 ${r.jump.toFixed(3)}（< 0.05）`);
+  check(r.high === 0, `500 m 高空俯視（3D 距離 > 160 m）：塵團 ${r.high}（= 0）`);
+}
+
+// ---------------------------------------------------------------- 布的透光（review-hc-look-color Finding 2）
+if (run('cloth')) {
+  console.log('=== 華蓋與旗的背光透光 ===');
+  // 一塊華蓋紅布（Banner 材質、頂點色 = CLOTH_LOOK 紅布原色）正對鏡頭，平行光分別從正面、背面照：
+  // 背面亮度 / 正面亮度 ≈ gTrans = 0.2（正面另有少量鏡面反射，比例略低）。漏乘 RECIPROCAL_PI 時 ≈ 0.63
+  const r = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, T = d.THREE;
+    const fig = await import('/src/scenes/human_computer/figtex.js');
+    const src = fig.CLOTH_LOOK[0][0];
+    const geo = new T.PlaneGeometry(2, 2);
+    geo.setAttribute('color', new T.Float32BufferAttribute(Array(4).fill(src).flat(), 3));
+    const mat = new T.MeshStandardMaterial({ name: 'Banner', vertexColors: true, roughness: 0.9 });
+    const { hook } = await import('/src/engine/shaderlib.js');   // 同 index.js：先注入共用 GLSL 與 //__MAT_DECL__ 錨點
+    hook(mat, null, fig.figPlatformPatch(mat, d.figTex), 'test-cloth-' + Math.random());
+    const scene = new T.Scene(), light = new T.DirectionalLight(0xffffff, 3);
+    scene.add(new T.Mesh(geo, mat), light, light.target);
+    const cam = new T.PerspectiveCamera(30, 1, 0.1, 10); cam.position.set(0, 0, 3); cam.lookAt(0, 0, 0);
+    const rt = new T.WebGLRenderTarget(16, 16, { type: T.FloatType });
+    const lum = (z) => {
+      light.position.set(0.3, 0.2, z);
+      const tm = d.renderer.toneMapping; d.renderer.toneMapping = T.NoToneMapping;
+      d.renderer.setRenderTarget(rt); d.renderer.render(scene, cam); d.renderer.setRenderTarget(null);
+      d.renderer.toneMapping = tm;
+      const px = new Float32Array(16 * 16 * 4); d.renderer.readRenderTargetPixels(rt, 0, 0, 16, 16, px);
+      let s = 0; for (let i = 0; i < px.length; i += 4) s += px[i]; return s / 256;
+    };
+    return { front: lum(5), back: lum(-5) };
+  });
+  const ratio = r.back / r.front;
+  check(ratio > 0.12 && ratio < 0.26, `紅布背光 / 正面亮度 ${ratio.toFixed(3)}（正面 ${r.front.toFixed(4)}、背面 ${r.back.toFixed(4)}；應 ≈ 0.2，介於 0.12 與 0.26）`);
 }
 
 console.log('=== 主控台 ===');
