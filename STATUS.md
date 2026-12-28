@@ -206,7 +206,12 @@
   - 第三輪完成：`renders/web_human_computer_v5.mp4`（唯一保留的影片；v4 與 PNG 已刪）。審查 rv-review-hc-r3-post（agy）approve，
     bench 10.5~30.1 ms。剩兩項 Low 未修（本機與電影鏡頭不觸發）：maxTextureSize < 8192 時陰影 x 軸 texel 對齊錯半格
     （應依實際 mapSize 分軸 snap）；fitShadow 只移光空間 x、y 不移深度，自由視角距城樓 ~440~500 m 順光看時遠平面裁掉陰影。
-    可再提升：人物仍偏風格化；加法器鏡頭左半在城樓影中（太陽 22°，物理正確，待使用者決定是否調太陽）。
+    加法器鏡頭左半在城樓影中：使用者決定保留，不調太陽。
+  - 第四輪（2026-12-28 起，使用者要求）：
+    - 旗子只用黑白（原著 0 白 1 黑）：拿掉顯示陣列的彩色幾何標誌、內存／快取多色旗、插件與浮點的彩旗、騎兵彩色小旗。
+      程式註解「原著：內存用多種顏色的旗幟」查無出處，刪除。worker w-hc-bw-flags。
+    - 人物不再補幾何，改做寫實貼圖（CC0 掃描布料、皮革、甲片、皮膚、馬毛）：w-hc-tex-figs，等 bw-flags 合併後派（同改 army.js）。
+    - 建築寫實材質（夯土、木構、朱漆、瓦、磚）：w-hc-tex-arch。與 tex-figs 分界：tower.py make_materials 建築行 vs 人物行。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v4 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
