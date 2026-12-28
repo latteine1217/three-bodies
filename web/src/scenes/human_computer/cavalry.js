@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { BUS, CLOCK } from './components.js';
 import { hook } from '../../engine/shaderlib.js';
 import { fixHaze } from './army.js';
+import { FIGTEX } from './figtex.js';
 
 const COATS = [[0.28, 0.13, 0.06], [0.38, 0.17, 0.07], [0.10, 0.06, 0.035], [0.46, 0.42, 0.37]];   // 騮、栗、黑、青
 
@@ -162,7 +163,25 @@ void cavPose(inout vec3 p, inout vec3 n) {
 }
 `;
 
-export function createCavalry({ meta, glb, sunDir }) {
+// 騎兵的照片材質（figtex.js），依 _part（extras.py CAV_PALETTE）對應；p 為靜止姿勢的物件座標（腿、矛跟著動畫走）。
+// 馬毛的絨面沿身體（z）拉長 2.5 倍，成為順毛的方向；鬃與尾用更細的同一張
+const CAV_TEX = /* glsl */ `
+vec3 cavTex(vec3 p, vec3 n, int part, vec3 dpx, vec3 dpy, inout vec3 alb, inout float rough, inout float metal) {
+  if (part == 0 || part == 1) {
+    const vec3 K = vec3(1.0, 1.0, 0.4);
+    return K * figApply(p * K, normalize(n / K), dpx * K, dpy * K, FIG_COAT, FIG_P[FIG_COAT].x * (part == 0 ? 1.0 : 0.4),
+                         FIG_P[FIG_COAT].y, FIG_P[FIG_COAT].z, FIG_P[FIG_COAT].w, alb, rough);
+  }
+  if (part == 5 || part == 10 || part == 11) return figMat(p, n, dpx, dpy, FIG_LINEN, alb, rough);
+  if (part == 6) return figMat(p, n, dpx, dpy, FIG_LACQUER, alb, rough);
+  if (part == 4) return figMat(p, n, dpx, dpy, FIG_SKIN, alb, rough);
+  if (part == 9) { metal = 0.9; return vec3(0.0); }
+  if (part != 8) return figMat(p, n, dpx, dpy, FIG_LEATHER, alb, rough);   // 蹄與靴、鞍韉、弁、轡頭
+  return vec3(0.0);
+}
+`;
+
+export function createCavalry({ meta, glb, sunDir, figTex }) {
   const S = meta.spacing, HALF = meta.half;
   const loops = busLoops(S, HALF);
   // 騎兵：每個迴圈依長度平均分配，起點 s0 加 ±10% 抖動
@@ -198,6 +217,7 @@ export function createCavalry({ meta, glb, sunDir }) {
     uCoats: { value: COATS.map((c) => new THREE.Color(...c)) },
     uFlagBlack: { value: new THREE.Color(...meta.palette[5].color) },   // 矛上小旗一律黑旗（秦尚黑），與步兵的黑旗同色
     uCavTime: { value: 0 },
+    uFigTex: { value: figTex },
   };
   const mat = hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
     Object.assign(shader.uniforms, U);
@@ -205,18 +225,27 @@ export function createCavalry({ meta, glb, sunDir }) {
       .replace('#include <common>', '#include <common>\n' + POSE + `
         uniform vec3 uCavPal[13], uCoats[4], uFlagBlack;
         uniform float uCavRough[13];
-        varying vec3 vAlbedo; varying float vRough;`)
+        varying vec3 vAlbedo; varying float vRough;
+        varying vec3 vRest, vRestN; flat varying int vCavPart;`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
         vec3 cavP = position;
         cavPose(cavP, objectNormal);
         int cavPart = int(_part + 0.5);
         vAlbedo = cavPart == 0 ? uCoats[int(aGait.w * 4.0)] : (cavPart == 10 ? uFlagBlack : uCavPal[cavPart]);
-        vRough = uCavRough[cavPart];`)
+        vRough = uCavRough[cavPart];
+        vRest = position; vRestN = normal; vCavPart = cavPart;`)
       .replace('#include <begin_vertex>', 'vec3 transformed = cavP;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('//__MAT_DECL__', 'varying vec3 vAlbedo;\nvarying float vRough;')
-      .replace('#include <color_fragment>', 'diffuseColor.rgb = vAlbedo;')
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRough;');
+      .replace('//__MAT_DECL__', 'varying vec3 vAlbedo;\nvarying float vRough;\nvarying vec3 vRest, vRestN;\nflat varying int vCavPart;\n'
+        + FIGTEX + CAV_TEX)
+      .replace('#include <color_fragment>', `diffuseColor.rgb = vAlbedo;
+        float gRough = vRough, gMetal = 0.0;
+        vec3 gDpx = dFdx(vRest), gDpy = dFdy(vRest);
+        vec3 gG = cavTex(vRest, normalize(vRestN), vCavPart, gDpx, gDpy, diffuseColor.rgb, gRough, gMetal);`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gMetal;')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = figBump(-vViewPosition, normal, dot(gG, gDpx), dot(gG, gDpy));`);
     fixHaze(shader);
   }, 'hc-cavalry');
   const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });

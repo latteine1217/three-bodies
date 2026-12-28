@@ -1,7 +1,7 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
-// 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗子只有黑白兩色。
+// 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗子只有黑白兩色、人物照片材質與近遠景交界的亮度。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -527,6 +527,187 @@ if (run('bwflags')) {
   }, views);
   for (const r of px) check(r.n > 2000 && r.sat / r.n < 0.005,
     `${r.name}：舉旗前後相異 ${r.n} px，其中帶色 ${r.sat}（${(100 * r.sat / Math.max(r.n, 1)).toFixed(2)}%，< 0.5%）`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 人物照片材質
+if (run('figtex')) {
+  console.log('=== 人物照片材質（figtex.js）：每層都有法線與粗糙度，近景士兵 H、城樓人物、騎兵的法線、粗糙度、亮度細節都有作用（hc-tex-figs）===');
+  const { ctx, page } = await freePage(960, 540);
+  const r = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), T = d.figTex;
+    if (!T?.isDataArrayTexture) return { err: 'debug.figTex 不存在或不是 DataArrayTexture（人物沒有照片材質）' };
+    const { width: S, height: S2, depth: L, data } = T.image;
+    // 1. 每層的法線（GB）與粗糙度（A）不是常數：標準差（/255）
+    const layers = [];
+    for (let l = 0; l < L; l++) {
+      const m = [0, 0, 0, 0], q = [0, 0, 0, 0], N = S * S2, o = l * N * 4;
+      for (let i = 0; i < N; i += 7) for (let c = 0; c < 4; c++) { const v = data[o + i * 4 + c]; m[c] += v; q[c] += v * v; }
+      const n = Math.ceil(N / 7);
+      layers.push(m.map((v, c) => Math.sqrt(Math.max(q[c] / n - (v / n) ** 2, 0))));
+    }
+    // 2. 畫面：把某些通道換成「無細節」（比值 1、法線朝外）後與原圖的平均絕對差（/255）
+    const raf = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), W = sz.x, H = sz.y, px = new Uint8Array(W * H * 4);
+    const grab = () => { d.composer.render(); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px.slice(); };
+    const orig = data.slice();
+    const setFlat = (chs) => { data.set(orig); for (let i = 0; i < data.length; i += 4) for (const c of chs) data[i + c] = 128; T.needsUpdate = true; };
+    const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 4) for (let c = 0; c < 3; c++) s += Math.abs(a[i + c] - b[i + c]); return s / (W * H * 3); };
+    const Hh = 3240, Sp = 1.2, cx = (i) => -Hh + (i + 0.5) * Sp, cz = (j) => Hh - (j + 0.5) * Sp;
+    const st = d.cavalry.state, k = 40, x = st[k * 6], z = st[k * 6 + 1], hx = st[k * 6 + 2], hz = st[k * 6 + 3];
+    const views = {
+      '近景士兵 H': [[cx(2792) + 0.6, 1.65, cz(30) + 0.6], [cx(2792) - 0.6, 1.2, cz(32)], 55],
+      '秦始皇與隨從': [[0.0, 29.9, Hh + 16.6], [0, 29.4, Hh + 18.4], 40],
+      '騎兵': [[x + hx * 2.5 - hz * 3.0, 1.7, z + hz * 2.5 + hx * 3.0], [x, 1.1, z], 40],
+    };
+    const out = {};
+    for (const [name, [pos, look, fov]] of Object.entries(views)) {
+      d.camera.position.set(...pos); d.camera.lookAt(...look); d.camera.fov = fov; d.camera.updateProjectionMatrix();
+      await raf();
+      setFlat([]); const ref = grab();
+      const o = {};
+      for (const [key, chs] of [['all', [0, 1, 2, 3]], ['normal', [1, 2]], ['rough', [3]], ['albedo', [0]]]) { setFlat(chs); o[key] = diff(ref, grab()); }
+      setFlat([]);
+      out[name] = o;
+    }
+    d.camera.fov = 70; d.camera.updateProjectionMatrix();
+    return { layers, out, L, S };
+  });
+  if (r.err) check(false, r.err);
+  else {
+    check(r.L === 6 && r.S === 1024, `貼圖陣列 ${r.S}² × ${r.L} 層（應為 1024² × 6）`);
+    r.layers.forEach((sd, l) => check(sd[1] > 2 && sd[2] > 2 && sd[3] > 2,
+      `第 ${l} 層：法線 x/y 標準差 ${sd[1].toFixed(1)}/${sd[2].toFixed(1)}、粗糙度 ${sd[3].toFixed(1)}、亮度 ${sd[0].toFixed(1)}（/255；法線與粗糙度都要 > 2，不是常數）`));
+    for (const [name, o] of Object.entries(r.out)) {
+      const f = (v) => v.toFixed(3);
+      check(o.normal > 0.05 && o.rough > 0.01 && o.albedo > 0.05,
+        `${name}：細節換成平的後畫面平均差（/255）全部 ${f(o.all)}、法線 ${f(o.normal)}、粗糙度 ${f(o.rough)}、亮度 ${f(o.albedo)}（法線、亮度 > 0.05，粗糙度 > 0.01）`);
+    }
+  }
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 人物貼圖的 mipmap 與旗面
+if (run('figflags')) {
+  console.log('=== 人物貼圖陣列有完整 mip 鏈與各向異性過濾、最粗一層退回比值 1；放下的旗面不因貼圖出現雜訊般的密紋（hc-tex-figs）===');
+  // 1. 遠處 mipmap 自然退回原色的前提：GPU 上的貼圖有 log2(1024) + 1 = 11 層、三線性過濾、各向異性 ≥ min(4, 硬體上限)，
+  //    最粗一層（1 × 1）每層的亮度比值、粗糙度比值 ≈ 128（比值 1）、法線 ≈ 平的
+  // 2. 陣中近景（同 figtex 的「近景士兵 H」）畫面頂端 24% 只有天空、旗桿與放下的旗：照片材質 vs 細節換成平的，
+  //    高頻能量（亮度的離散 Laplacian 絕對值平均）比值 ≤ 1.1。放下的旗面被壓成約 1/10 寬，若貼了凹凸，斜率放大成密紋（1.45）
+  const { ctx, page } = await freePage(960, 540);
+  const r = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), T = d.figTex;
+    if (!T?.isDataArrayTexture) return { err: 'debug.figTex 不存在（人物沒有照片材質）' };
+    const raf = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    await raf();   // 確保貼圖已上傳
+    const tex = d.renderer.properties.get(T).__webglTexture;
+    if (!tex) return { err: '貼圖陣列尚未上傳到 GPU' };
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+    const levels = gl.getTexParameter(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_IMMUTABLE_LEVELS);
+    const trilinear = gl.getTexParameter(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER) === gl.LINEAR_MIPMAP_LINEAR;
+    const ext = gl.getExtension('EXT_texture_filter_anisotropic');
+    const aniso = ext ? gl.getTexParameter(gl.TEXTURE_2D_ARRAY, ext.TEXTURE_MAX_ANISOTROPY_EXT) : 1;
+    const anisoMax = ext ? gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1;
+    const fb = gl.createFramebuffer(), one = new Uint8Array(4), top = [];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    for (let l = 0; l < T.image.depth; l++) {
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, Math.max(levels - 1, 0), l);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+      top.push([...one]);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb);
+    d.renderer.resetState();
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), W = sz.x, H = sz.y, px = new Uint8Array(W * H * 4);
+    const grab = () => { d.composer.render(); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px.slice(); };
+    const data = T.image.data, orig = data.slice();
+    const flat = (on) => { data.set(orig); if (on) data.fill(128); T.needsUpdate = true; };
+    const y0 = Math.round(H * 0.76);   // readPixels 第一列是底端：y0 以上為畫面頂端 24%
+    const hf = (a) => {
+      const L = (x, y) => { const o = (y * W + x) * 4; return 0.2126 * a[o] + 0.7152 * a[o + 1] + 0.0722 * a[o + 2]; };
+      let s = 0, n = 0;
+      for (let y = y0 + 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++, n++) s += Math.abs(4 * L(x, y) - L(x - 1, y) - L(x + 1, y) - L(x, y - 1) - L(x, y + 1));
+      return s / n;
+    };
+    const Hh = 3240, Sp = 1.2, cx = (i) => -Hh + (i + 0.5) * Sp, cz = (j) => Hh - (j + 0.5) * Sp;
+    d.camera.position.set(cx(2792) + 0.6, 1.65, cz(30) + 0.6); d.camera.lookAt(cx(2792) - 0.6, 1.2, cz(32));
+    d.camera.fov = 55; d.camera.updateProjectionMatrix();
+    await raf();
+    flat(false); const eTex = hf(grab());
+    flat(true); const ePlain = hf(grab());
+    flat(false);
+    d.camera.fov = 70; d.camera.updateProjectionMatrix();
+    return { levels, trilinear, aniso, anisoMax, top, S: T.image.width, eTex, ePlain };
+  });
+  if (r.err) check(false, r.err);
+  else {
+    const want = Math.log2(r.S) + 1;
+    check(r.levels === want && r.trilinear, `GPU 上的貼圖陣列 ${r.levels} 層 mip（應為 ${want}）、三線性過濾 ${r.trilinear}`);
+    check(r.aniso >= Math.min(4, r.anisoMax), `各向異性過濾 ${r.aniso}（硬體上限 ${r.anisoMax}；應 ≥ min(4, 上限)）`);
+    r.top.forEach((c, l) => check(Math.abs(c[0] - 128) <= 3 && Math.abs(c[3] - 128) <= 3 && Math.abs(c[1] - 128) <= 8 && Math.abs(c[2] - 128) <= 8,
+      `第 ${l} 層最粗一層 mip RGBA ${c.join(',')}（亮度、粗糙度比值 128 ± 3；法線 128 ± 8）`));
+    const ratio = r.eTex / r.ePlain;
+    check(ratio <= 1.1, `近景畫面頂端（旗面）高頻能量：照片材質 ${r.eTex.toFixed(2)} / 細節換成平的 ${r.ePlain.toFixed(2)} = ${ratio.toFixed(3)}（≤ 1.1）`);
+  }
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 近景網格與遠景 DDA 的交界
+if (run('nearfar')) {
+  console.log('=== 近景與遠景交界（22~45 m）的平均亮度：照片材質不可讓近景網格士兵變亮或變暗（hc-tex-figs）===');
+  // 鏡頭在內存部件中央、高 8 m，看前方 22~45 m（近景窗口的遠端，接著就是遠景 DDA）的士兵，取畫面中央區域的平均亮度：
+  //   1. 近景網格士兵：照片材質 vs 細節換成平的（比值 1、法線朝外）。遠景 DDA 代理不貼圖，兩者相同即交界不因貼圖跳色。
+  //   2. 全陣啟動（旗子舉起）：近景網格 vs 關掉近景窗口、全由 DDA 畫。待命時不比：DDA 代理依設計不畫放下的旗（見 army.js）
+  const { ctx, page } = await freePage(960, 540);
+  const res = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), U = d.army.U, T = d.figTex;
+    if (!T?.isDataArrayTexture) return { err: 'debug.figTex 不存在（人物沒有照片材質）' };
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    const W = Math.round(480 * sz.x / 960), H = Math.round(120 * sz.y / 540), px = new Uint8Array(W * H * 4);
+    const mean = () => {
+      d.composer.render();
+      gl.readPixels((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const m = [0, 0, 0];
+      for (let k = 0; k < W * H; k++) for (let c = 0; c < 3; c++) m[c] += px[k * 4 + c];
+      return m.map((v) => v / (W * H));
+    };
+    const orig = T.image.data.slice();
+    const flat = (on) => { T.image.data.set(orig); if (on) for (let i = 0; i < orig.length; i += 4) T.image.data.fill(128, i, i + 4); T.needsUpdate = true; };
+    const x = -3240 + 1650.5 * 1.2, z = 3240 - 1650.5 * 1.2;
+    d.camera.fov = 40; d.camera.updateProjectionMatrix();
+    const out = [];
+    for (const [phi, start] of [[0, 1e9], [30, 1e9], [0, -100], [30, -100]]) {
+      const a = phi * Math.PI / 180;
+      d.camera.position.set(x, 8, z);
+      d.camera.lookAt(x - Math.sin(a) * 32, 0.8, z - Math.cos(a) * 32);
+      d.live.start = start;
+      await raf();
+      const tex = mean();
+      flat(true); const plain = mean(); flat(false);
+      let far = null;
+      if (start < 0) {
+        const w = U.uWin.value.w;
+        U.uWin.value.w = 0; d.army.near.visible = false;
+        far = mean();
+        U.uWin.value.w = w; d.army.near.visible = true;
+      }
+      out.push({ phi, active: start < 0, tex, plain, far });
+    }
+    d.live.start = 1e9;
+    d.camera.fov = 70; d.camera.updateProjectionMatrix();
+    return { out };
+  });
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  if (res.err) check(false, res.err);
+  else for (const r of res.out) {
+    const tag = `phi = ${r.phi}°${r.active ? '、全陣啟動' : '、待命'}`;
+    const d1 = lum(r.tex) / lum(r.plain) - 1;
+    check(Math.abs(d1) <= 0.02, `${tag}：近景網格 照片材質 ${lum(r.tex).toFixed(1)} vs 無細節 ${lum(r.plain).toFixed(1)}，亮度差 ${(100 * d1).toFixed(2)}%（≤ 2%）`);
+    if (r.far) {
+      const d2 = lum(r.tex) / lum(r.far) - 1;
+      check(Math.abs(d2) <= 0.06, `${tag}：近景網格（照片材質）${lum(r.tex).toFixed(1)} vs 全 DDA ${lum(r.far).toFixed(1)}，亮度差 ${(100 * d2).toFixed(1)}%（≤ 6%）`);
+    }
+  }
   await ctx.close();
 }
 

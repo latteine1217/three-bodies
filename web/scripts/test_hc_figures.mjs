@@ -5,6 +5,7 @@
 //   3. SoldierBody_H 的腰帶在每個方位都包住甲裙與胸甲（第 4 項）。
 //   4. LOD0 的腿與鞋都在 H 的腿與鞋之內（第 3 項：LOD0 代 H 投影，外凸處會把陰影投到 H 的鞋面上）。
 //   5. build.py soldier_material() 的色帶：每個部位編號查到自己的顏色與粗糙度（第 7 項；用 Blender 執行）。
+//   6. 人物照片材質（hc-tex-figs）：figtex.js 每層的顏色、法線、粗糙度貼圖都在；城樓人物材質、士兵與騎兵的每個部位都有對應。
 // 用法：node scripts/test_hc_figures.mjs [glb 資料夾]（預設 public/scenes/human_computer）
 //       BLENDER=/path/to/Blender 可覆寫 Blender 路徑；找不到 Blender 時第 5 節記為 FAIL
 import fs from 'node:fs';
@@ -265,6 +266,45 @@ print('RESULT ' + json.dumps({'ramps': len(ramps), 'scale': norm.inputs[1].defau
   } catch (e) { console.log(`  Blender 執行失敗：${e.message.split('\n')[0]}`); }
   check(res && res.ramps === 2 && res.bad.length === 0,
     res ? `色帶除數 ${res.scale}，查錯的部位 ${JSON.stringify(res.bad)}（PALETTE 0~12 都要對）` : '無法以 Blender 檢查色帶');
+}
+
+console.log('=== 6. 人物的照片材質（figtex.js）：每個部位、每個人物材質都有對應的顏色、法線、粗糙度貼圖 ===');
+{
+  const SRC = path.join(HERE, '../src/scenes/human_computer');
+  const figPath = path.join(SRC, 'figtex.js');
+  if (!fs.existsSync(figPath)) check(false, 'src/scenes/human_computer/figtex.js 不存在（人物沒有照片材質）');
+  else {
+    const fig = await import(figPath);
+    // 6a. 每層三張 1k 貼圖（顏色、OpenGL 法線、粗糙度）都在 public/common/textures/
+    const TEX = path.join(HERE, '../public/common/textures');
+    const missing = fig.FIG_LAYERS.flatMap(({ id }) => ['diff', 'nor_gl', 'rough'].map((k) => `${id}/${id}_${k}_1k.jpg`))
+      .filter((f) => !fs.existsSync(path.join(TEX, f)));
+    check(fig.FIG_LAYERS.length >= 6 && missing.length === 0,
+      `${fig.FIG_LAYERS.length} 層（${fig.FIG_LAYERS.map((l) => l.key).join('、')}）的顏色／法線／粗糙度貼圖，缺 ${missing.length ? missing.join('、') : '0 張'}`);
+    // 6b. platform.glb 以頂點顏色上色的材質（人物與青銅）中，除了青銅器（建築）都要在 PLATFORM_FIG
+    const b = fs.readFileSync(path.join(DIR, 'platform.glb'));
+    const j = JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString());
+    const vcol = new Set(j.meshes.flatMap((m) => m.primitives.filter((p) => p.attributes.COLOR_0 !== undefined)
+      .map((p) => j.materials[p.material].name)));
+    const uncovered = [...vcol].filter((n) => n !== 'Bronze' && !fig.PLATFORM_FIG[n]);
+    check(vcol.size >= 5 && uncovered.length === 0, `platform.glb 頂點色材質 ${[...vcol].join('、')}：沒有照片材質的人物材質 ${uncovered.join('、') || '無'}`);
+    // 6c. 近景士兵與騎兵：網格上出現的每個部位（_part）都在 army.js soldierTex／cavalry.js cavTex 有分支，
+    //     例外是不需要織物細節的木杆、頭髮（已有程序化梳紋）、眼睛，以及旗面（放下時被壓窄、不是剛體，凹凸會變成雜訊；見 soldierTex）
+    const branchParts = (file, fn) => {
+      const src = fs.readFileSync(path.join(SRC, file), 'utf8');
+      const body = src.split(`vec3 ${fn}(`)[1]?.split('\n}\n')[0] ?? '';
+      return new Set([...body.matchAll(/part == (\d+)/g)].map((m) => +m[1]).concat(/part != 8/.test(body) ? [...Array(13).keys()].filter((k) => k !== 8) : []));
+    };
+    const soldierParts = new Set(Object.entries(soldier).filter(([n]) => /^Soldier(Body|Arm[WB])_(H|L0)$/.test(n)).flatMap(([, m]) => m.part ?? []));
+    const sCover = branchParts('army.js', 'soldierTex');
+    const sMiss = [...soldierParts].filter((k) => ![3, 4, 5, 6, 9, 11].includes(k) && !sCover.has(k)).sort((x, y) => x - y);
+    check(soldierParts.size >= 12 && sMiss.length === 0, `士兵網格的部位 ${[...soldierParts].sort((x, y) => x - y).join(',')}：沒有照片材質者 ${sMiss.join(',') || '無'}（木杆 3、旗面 4、5、頭髮 6、眼 9、11 除外）`);
+    const cav = readGlb(path.join(DIR, 'cavalry.glb'));
+    const cavParts = new Set(Object.values(cav).flatMap((m) => m.part ?? []));
+    const cCover = branchParts('cavalry.js', 'cavTex');
+    const cMiss = [...cavParts].filter((k) => k !== 8 && !cCover.has(k)).sort((x, y) => x - y);
+    check(cavParts.size >= 12 && cMiss.length === 0, `騎兵網格的部位 ${[...cavParts].sort((x, y) => x - y).join(',')}：沒有照片材質者 ${cMiss.join(',') || '無'}（矛桿 8 除外）`);
+  }
 }
 
 console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');

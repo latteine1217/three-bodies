@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hook } from '../../engine/shaderlib.js';
 import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, isTrunk } from './components.js';
+import { FIGTEX } from './figtex.js';
 
 export const WIN = 48;      // 近景網格窗口邊長（格）：57.6 m；2304 名士兵 × 1,524 三角形
 // 高細節窗口（近景窗口內、鏡頭周圍 WIN_HI × WIN_HI 格，12 m 見方）：寫實的頭臉、手與方口履（SoldierBody_H 等，
@@ -237,6 +238,7 @@ attribute float aSide;             // 0 身體、+1 左臂與白旗、−1 右�
 varying vec3 vAlbedo;
 varying float vRough;
 varying vec3 vRest;                // 靜止姿勢的局部座標（x 向左、y 向上、z 向前）：甲片、衣褶等細節依此畫，跟著手臂轉
+varying vec3 vRestN;               // 靜止姿勢的法線：照片材質三平面投影的權重（figtex.js）
 flat varying vec4 vInfo;           // 部位、aSide、外觀種類（Look.kind）、每人的雜湊（flat：部位不可在三角形內內插）
 flat varying float vBlend;         // LOD0 → H 的混合比（見 hiBlend）
 const vec2 BIG = vec2(${BIG[0].toFixed(2)}, ${BIG[1].toFixed(2)});
@@ -371,6 +373,7 @@ float hcNoise(vec2 q) {
   vec2 i = floor(q), f = fract(q), u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hcHash(i), hcHash(i + vec2(1, 0)), u.x), mix(hcHash(i + vec2(0, 1)), hcHash(i + vec2(1, 1)), u.x), u.y);
 }
+float gMetal = 0.0;   // 金屬度：甲釘、青銅帶鉤
 float hcFine(vec3 p, vec4 info, inout vec3 alb, inout float rough, float fw) {
   float fade = 1.0 - smoothstep(0.004, 0.012, fw);
   if (fade <= 0.0) return 0.0;
@@ -392,7 +395,8 @@ float hcFine(vec3 p, vec4 info, inout vec3 alb, inout float rough, float fw) {
     h = plate * (0.0008 + 0.0028 * (1.0 - fy)) + rv * 0.0018;
     alb = mix(uPalette[8] * 0.6, alb * (0.84 + 0.32 * hcHash(vec2(row, col) + info.w)), plate);
     alb = mix(alb, uPalette[12] * 0.75, rv);
-    rough = mix(0.75, mix(rough, 0.45, rv), plate);
+    rough = mix(0.75, mix(rough, 0.35, rv), plate);
+    gMetal = rv * fade;   // 青銅甲釘是金屬：高光帶銅色、沒有漫射
   } else if (part == 1) {
     float n = hcNoise(p.xy * 60.0 + info.w * 17.0);
     if (body) h = 0.004 * sin(ang * 13.0 + 3.0 * hcNoise(p.xz * 8.0 + p.y * 4.0 + info.w)) * smoothstep(1.0, 0.5, p.y);
@@ -424,13 +428,22 @@ float hcDetail(vec3 p, vec4 info, inout vec3 alb, inout float rough, float fw) {
   }
   return h;
 }
-// 以高度場 h（公尺）擾動法線（Mikkelsen 的表面梯度；位置與高度同單位，凹凸的深淺即實際尺寸）
-vec3 hcBump(vec3 pos, vec3 n, float h) {
-  vec3 dpx = dFdx(pos), dpy = dFdy(pos);
-  vec3 r1 = cross(dpy, n), r2 = cross(n, dpx);
-  float det = dot(dpx, r1);
-  vec3 g = dFdx(h) * r1 + dFdy(h) * r2;
-  return abs(det) < 1e-12 ? n : normalize(abs(det) * n - sign(det) * g);
+`;
+
+const SOLDIER_TEX = /* glsl */ `
+// 照片材質（figtex.js）依部位對應：麻布＝戰袍、袖、行縢、文士布袍；漆皮＝甲；皮革＝鞋、腰帶與綴繩；皮膚＝臉、手、唇。
+// 旗面（part 4、5）不貼：放下時旗面寬度縮成 uFurl（約 1/10，見 poseLocal），不是剛體，靜止姿勢座標的高度梯度換到螢幕空間後
+// 斜率被放大約 10 倍，5 m 外就成了電視雜訊般的密紋（test_hc_render 的 figflags 段）。
+// 各材質的尺寸與強度見 figtex.js 的 FIG_LAYERS。回傳物件空間的高度梯度
+vec3 soldierTex(vec3 p, vec3 n, vec4 info, vec3 dpx, vec3 dpy, inout vec3 alb, inout float rough) {
+  int part = int(info.x + 0.5);
+  bool scribe = info.z > 1.5;
+  if (part == 12) gMetal = 0.9;
+  if (part == 1 || (part == 2 && scribe) || (part == 7 && p.y > 0.05)) return figMat(p, n, dpx, dpy, FIG_LINEN, alb, rough);
+  if (part == 2) return figMat(p, n, dpx, dpy, FIG_LACQUER, alb, rough);
+  if (part == 7 || part == 8) return figMat(p, n, dpx, dpy, FIG_LEATHER, alb, rough);
+  if (part == 0 || part == 10) return figMat(p, n, dpx, dpy, FIG_SKIN, alb, rough);
+  return vec3(0.0);
 }
 `;
 
@@ -1322,7 +1335,7 @@ function reliefTexture() {
 // meta：public/scenes/human_computer/meta.json；zone：{ tex, rect: [i0, j0, w, h] }
 // dirt、grass、mud、crack：地面貼圖 { diff, nor }
 // conservativeDepth：可用 EXT_conservative_depth（見 FRONT_DEPTH）
-export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir, conservativeDepth = false }) {
+export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, figTex, sunDir, conservativeDepth = false }) {
   SHADOW_U.uHcArmyHalf.value = meta.half;
   if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
   const pal = (k) => new THREE.Color(...meta.palette[k].color);
@@ -1367,6 +1380,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
     uMudD: { value: mud.diff }, uMudN: { value: mud.nor }, uCrackD: { value: crack.diff },
     uNoise: { value: noiseTexture() },
     uRelief: { value: relief.tex }, uReliefG: { value: relief.G },
+    uFigTex: { value: figTex },
   };
   // 旗面代理：由與 vertex shader 相同的舉旗變換算出（放下：貼著身體；舉起：手前上方）。
   // 前移量上限 0.5 m、寬 0.55 m（大旗 1.1 m、置中），讓代理旗留在自己的格子內（DDA 一次只看一格）
@@ -1424,6 +1438,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
         vAlbedo = partAlbedo(gPart, gC, gL);
         vRough = uRough[gPart];
         vRest = position;
+        vRestN = normal;
         vInfo = vec4(_part, aSide, float(gL.kind), hashc(gC, 31) * 50.0);
         vBlend = gBlend;`);
     }
@@ -1435,9 +1450,9 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
     const mat = hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
       vertPatch(shader, true);
       shader.fragmentShader = shader.fragmentShader
-        .replace('//__MAT_DECL__', `varying vec3 vAlbedo;\nvarying float vRough;\nvarying vec3 vRest;\nflat varying vec4 vInfo;
+        .replace('//__MAT_DECL__', `varying vec3 vAlbedo;\nvarying float vRough;\nvarying vec3 vRest;\nvarying vec3 vRestN;\nflat varying vec4 vInfo;
           flat varying float vBlend;
-          uniform vec3 uPalette[${nPal}];\nuniform float uRough[${nPal}];\n` + DETAIL)
+          uniform vec3 uPalette[${nPal}];\nuniform float uRough[${nPal}];\n` + FIGTEX + DETAIL + SOLDIER_TEX)
         .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
           #if defined(HI) || defined(XFADE)
           {
@@ -1453,9 +1468,13 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, su
           #endif`)
         .replace('#include <color_fragment>', `float gRough = vRough;
           diffuseColor.rgb = vAlbedo;
-          float gH = hcDetail(vRest, vInfo, diffuseColor.rgb, gRough, length(fwidth(vRest)));`)
+          vec3 gDpx = dFdx(vRest), gDpy = dFdy(vRest);
+          float gH = hcDetail(vRest, vInfo, diffuseColor.rgb, gRough, length(fwidth(vRest)));
+          vec3 gG = soldierTex(vRest, normalize(vRestN), vInfo, gDpx, gDpy, diffuseColor.rgb, gRough);`)
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
-        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n        normal = hcBump(-vViewPosition, normal, gH);')
+        .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gMetal;')
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = figBump(-vViewPosition, normal, dFdx(gH) + dot(gG, gDpx), dFdy(gH) + dot(gG, gDpy));`)
         .replace('#include <aomap_fragment>', `#include <aomap_fragment>
           { float hao = mix(0.45, 1.0, smoothstep(0.0, 2.2, vWPos.y));
             reflectedLight.indirectDiffuse *= hao; reflectedLight.indirectSpecular *= hao; }`);

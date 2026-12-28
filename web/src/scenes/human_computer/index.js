@@ -16,6 +16,7 @@ import { createLabels } from './labels.js';
 import { createSky } from './sky_hc.js';
 import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
+import { loadFigTex, figPlatformPatch } from './figtex.js';
 
 const DIR = 'scenes/human_computer/';
 const FPS = 30;
@@ -89,9 +90,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const ph = (id) => ({ diff: tex(id, 'diff', aniso), nor: tex(id, 'nor_gl', aniso) });
   const [dirt, grass, mud, crack] = ['dirt', 'aerial_grass_rock', 'brown_mud_dry', 'dry_ground_01'].map(ph);
   const gltf = new GLTFLoader();
-  const [soldierGlb, platformGlb, cavalryGlb, clockGlb] = await Promise.all(
-    ['soldier', 'platform', 'cavalry', 'clock'].map((k) => gltf.loadAsync(DIR + k + '.glb')));
-  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, sunDir,
+  const [soldierGlb, platformGlb, cavalryGlb, clockGlb, figTex] = await Promise.all(
+    [...['soldier', 'platform', 'cavalry', 'clock'].map((k) => gltf.loadAsync(DIR + k + '.glb')), loadFigTex(aniso)]);
+  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, figTex, sunDir,
     conservativeDepth: enableConservativeDepth(renderer) });
   const groundDetail = createGroundDetail({ army });
   scene.add(army.ground, army.near, army.far, groundDetail.group);
@@ -100,15 +101,16 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   platformGlb.scene.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
-    if (!hooked.has(o.material)) {   // 只加空氣透視
+    if (!hooked.has(o.material)) {   // 空氣透視；人物材質另加照片材質（figtex.js）
       hooked.add(o.material);
-      hook(o.material, null, fixHaze, 'hc-platform-' + o.material.name);
+      const fig = figPlatformPatch(o.material, figTex);
+      hook(o.material, null, (shader) => { if (fig) fig(shader); fixHaze(shader); }, 'hc-platform-' + o.material.name);
     }
     o.geometry.computeBoundsTree();
     platformMeshes.push(o);
   });
   scene.add(platformGlb.scene);
-  const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir });
+  const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir, figTex });
   const clock = createClock({ meta, glb: clockGlb });
   scene.add(cavalry.group, clock.root);
   // 固定的繪製順序：GLTFLoader 等內嵌貼圖解碼完才建立材質，material.id（three 預設不透明排序的第一鍵）與網格 id
@@ -472,7 +474,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
+    debug: { scene, renderer, camera, THREE, composer, army, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }
