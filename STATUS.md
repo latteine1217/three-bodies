@@ -232,6 +232,9 @@
       使用者：有現成素材就用現成的。計畫：(1) researcher（agy）rs-assets-figures（人物／騎兵）、rs-assets-arch-env（建築構件／地景）
       找 CC0／CC-BY 素材；(2) 依結果派 worker：建築、人物（含騎兵）、地面環境，各自出固定 8 個鏡頭的前後對照圖；
       網頁端（俯瞰同心圓紋、地平線彩色雜訊帶、人物貼圖效能）另派。驗收：使用者看對照圖點頭、bench ≤ 33 ms、測試全過。
+      對照圖用自由視角的固定機位，不用電影幀號（運鏡會重做）。
+    - 使用者要求運鏡從零重新設計：worker w-hc-cinematic（t11m，分支 agent/hc-cinematic）依原著第十八章的敘事重寫分鏡，
+      鏡頭搬到新檔 shots.js；可調既有事件時間，不加新場景內容；片長 100~130 s；同步更新 bench 與 test_hc_render 的幀號。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
