@@ -122,7 +122,10 @@ if (run('shadow')) {
 
 // ---------------------------------------------------------------- 陰影貼圖涵蓋範圍
 if (run('shadowedge')) {
-  console.log('=== 陰影貼圖涵蓋範圍：幀 1100、1850、3300 與 ±160 × ±60 m 的參考貼圖相同（review hc-r3-fix Finding 2）===');
+  console.log('=== 陰影貼圖涵蓋範圍：幀 1170、2760、1650 與 ±160 × ±60 m 的參考貼圖相同（review hc-r3-fix Finding 2）===');
+  // 1170：加法器升空（城樓長影落在電路區）、2760：主幹內跟拍騎兵（走道與主幹上的長影）、1650：斜俯鼓樓（鼓樓長影）。
+  // 把 index.js 退回修前（±40 × ±40 m、4096²）時三幀各差 1、35、19 px，現行為 1、0、0 px（2026-12-28 量）；
+  // 原本的 3000 繞鼓樓在修前只差 8 px，攔不住（review hc-cinematic Finding 4）。1170 只剩攔不到的 1 px，由另兩幀把關
   // 參考：光空間 ±160 m × ±60 m、texel 尺寸相同（16384 × 6144）的陰影貼圖，畫面內的陰影不會碰到它的邊界。
   // 受測：場景本身的貼圖，關閉方陣內的邊緣淡出（army.js 的 SHADOW_U，經 debug 取得），只看貼圖範圍；相差 > 15/255 的像素應 ≤ 10
   // （修前 ±40 m 時為 175、17、1300：走道與主幹上的長影、騎兵與鼓樓的影子在貼圖邊界切斷）
@@ -151,7 +154,7 @@ if (run('shadowedge')) {
     const half = SHADOW_U.uHcArmyHalf.value;
     SHADOW_U.uHcArmyHalf.value = 0;
     const out = [];
-    for (const f of [1100, 1850, 3300]) {
+    for (const f of [1170, 2760, 1650]) {
       const a = grab(f);
       setMap(160, 60);
       const ref = grab(f);
@@ -171,14 +174,20 @@ if (run('shadowedge')) {
 
 // ---------------------------------------------------------------- 錄影決定性
 if (run('determinism')) {
-  console.log('=== 錄影跨次載入逐位元組相同：幀 100、600、720（review Finding 1）===');
-  const FRAMES = [100, 600, 720];
+  console.log('=== 錄影跨次載入、跨鎖死／熱啟動跳幀逐位元組相同：幀 230、540、720、2390、2760（review Finding 1、hc-cinematic Finding 6）===');
+  // 230：開場空拍末段，城樓在 ~430 m 外；540：秦始皇近景；720：越肩看全陣，3.3 km 外的鼓樓在畫面內；
+  // 2390：鎖死中（t ≈ 79.6，顯示陣列閃紅）；2760：熱啟動後在主幹內跟拍騎兵。
+  // 兩次載入的算圖順序不同：第一次從 2760 開始、倒跳回鎖死再跳回開頭，第二次依序往後。同一幀的畫面不可依賴先前算過的幀
+  // （電影模式的全陣、警報、騎兵、曝光、加法器都只由 t 決定）。例：騎兵若沿用自由視角的里程累計，依序算到 2760 時
+  // 會多出首次啟動到鎖死之間跑過的距離
+  const FRAMES = [230, 540, 720, 2390, 2760];
+  const ORDER = { first: [2760, 2390, 230, 540, 720], second: [230, 540, 720, 2390, 2760] };
   // permute：載入後依 material.id 的相反順序重建 platform.glb／clock.glb 的材質（clone 取得新的 id），所有材質對的
   // id 先後都翻轉，等於最壞情況的非同步載入順序（自然載入約 1/6 的機率翻轉，見 review Finding 1；只靠重開頁面碰運氣
   // 的測試在修正前也常通過）。材質內容（貼圖、參數、著色器 hook）不變，畫面只可能因繪製順序而改變
-  const grab = async (permute) => {
+  const grab = async (permute, order) => {
     const { ctx, page } = await recordPage(1920, 1080);
-    const out = await page.evaluate(({ frames, permute }) => {
+    const out = await page.evaluate(({ frames, order, permute }) => {
       const d = window.trisolaris.debug, gl = d.renderer.getContext();
       const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
       const meshes = [];
@@ -196,19 +205,20 @@ if (run('determinism')) {
       const ids = {};
       for (const o of meshes) if (/^(ClockRoofMesh|ClockWoodMesh|PlatformEarth|PlatformBrick)$/.test(o.name)) ids[o.name] = o.material.id;
       const px = new Uint8Array(sz.x * sz.y * 4);
-      const shots = frames.map((f) => {
+      const byFrame = {};
+      for (const f of order) {
         window.trisolaris.renderFrame(f);
         gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);   // 同一個 task 內讀回
         let s = '';
         for (let k = 0; k < px.length; k += 0x8000) s += String.fromCharCode.apply(null, px.subarray(k, k + 0x8000));
-        return btoa(s);
-      });
-      return { ids, shots, size: [sz.x, sz.y] };
-    }, { frames: FRAMES, permute });
+        byFrame[f] = btoa(s);
+      }
+      return { ids, shots: frames.map((f) => byFrame[f]), size: [sz.x, sz.y] };
+    }, { frames: FRAMES, order, permute });
     await ctx.close();
     return { ...out, shots: out.shots.map((s) => Buffer.from(s, 'base64')) };
   };
-  const a = await grab(false), b = await grab(true);
+  const a = await grab(false, ORDER.first), b = await grab(true, ORDER.second);
   const fmt = (ids) => Object.entries(ids).map(([k, v]) => `${k} ${v}`).join('、');
   console.log(`      material.id：第一次載入 {${fmt(a.ids)}}；第二次載入、反序重建材質 {${fmt(b.ids)}}`);
   FRAMES.forEach((f, k) => {
@@ -218,7 +228,8 @@ if (run('determinism')) {
       const dm = Math.max(Math.abs(x[i] - y[i]), Math.abs(x[i + 1] - y[i + 1]), Math.abs(x[i + 2] - y[i + 2]));
       if (dm) { n++; maxD = Math.max(maxD, dm); }
     }
-    check(n === 0, `幀 ${f}（${a.size.join('×')}）兩次載入（第二次材質 id 反序）：相異像素 ${n}、最大差 ${maxD}/255`);
+    const prev = (o) => (o.indexOf(f) ? `接在 ${o[o.indexOf(f) - 1]} 之後` : '載入後第一幀');
+    check(n === 0, `幀 ${f}（${a.size.join('×')}）兩次載入（第一次${prev(ORDER.first)}；第二次${prev(ORDER.second)}、材質 id 反序）：相異像素 ${n}、最大差 ${maxD}/255`);
   });
 }
 

@@ -17,7 +17,10 @@ const r = await p.evaluate(() => {
   };
   const reset = () => { d.army.far.visible = d.army.near.visible = true; };
   const out = {};
-  for (const f of [120, 330, 600, 1100, 1850, 2400, 2850, 3300]) {
+  // 代表幀（shots.js 的鏡頭）：120 開場空拍遠望城樓、720 越肩看全陣、1170 加法器升空、1650 鼓樓與啟動波（t ≈ 55，
+  // CPU 已舉旗、騎兵起跑；啟動前的幀會走待命的早退路徑）、2160 顯示陣列進度條（東端長焦）、2760 主幹內跟拍騎兵、
+  // 3000 繞鼓樓（全陣全速、騎兵全部奔馳）、3500 收尾高空（部件標籤）。秦始皇近景（540）城樓人物為主、最輕，不列
+  for (const f of [120, 720, 1170, 1650, 2160, 2760, 3000, 3500]) {
     const ms = Object.fromEntries(Object.keys(cfg).map((k) => [k, []]));
     for (let round = 0; round < 5; round++) {
       for (const [k, set] of Object.entries(cfg)) {
