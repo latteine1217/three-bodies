@@ -13,7 +13,7 @@ import { createArmy, gridHelpers, fixHaze, enableConservativeDepth, SHADOW_U } f
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
-import { createSky } from './sky_hc.js';
+import { createSky, SUN, sunDirection, setDustTime, dustT, dustUniforms } from './sky_hc.js';
 import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
 import { loadFigTex, figPlatformPatch } from './figtex.js';
@@ -21,7 +21,10 @@ import { weathering, setAnisotropy } from './weathering.js';
 import { FPS, DURATION, SCRIPT, arrayAt, createShots } from './shots.js';
 
 const DIR = 'scenes/human_computer/';
-const EXPOSURE = Math.pow(2, -0.2);   // 單一太陽、光源強度 4（實測 −0.6 時整體偏暗）
+// 黃昏斜光（SUN：仰角 10°）下水平面的直射照度只剩午後的一半：曝光由 −0.2 EV 提到 +0.4 EV（人物臉與軍陣不可太暗）
+const EXPOSURE = Math.pow(2, 0.4);
+// 錄影的運動模糊：網址 &mb=子幀數（scripts/shoot.mjs 錄人列計算機時預設 8）；快門 180°（半幀），子幀對稱分布在幀時間兩側
+const SHUTTER = 0.5;
 const TAU_SCRIPT = SCRIPT.tau;
 const FRAMES = DURATION * FPS;
 
@@ -29,7 +32,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   say('載入場景資料…');
   const meta = await fetch(DIR + 'meta.json').then((r) => r.json());
   const S = meta.spacing, HALF = meta.half;
-  const sunDir = new THREE.Vector3(...meta.sun.dir).normalize();
+  // 太陽：黃昏的低角度斜光（sky_hc.js SUN；meta.json 的午後太陽不用）
+  const sunDir = sunDirection();
+  const sunColor = SUN.color, sunLight = SUN.light;
   camera.near = 0.2;   // 引擎預設 0.1；遠景與地面相距只有幾公尺，深度精度要盡量留給遠處
   // 引擎預設 30 km。地面平面 60 km 見方，從一側邊緣看對角最遠 60·√2 ≈ 84.9 km，遠平面要涵蓋整片（60 km 時從邊緣
   // 遠望對角會切出一道 22/255 的邊）。深度精度由 near 主導，far 從 60 km 加到 90 km 幾乎不變
@@ -38,14 +43,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // ---------------------------------------------------------------- 天空與光
   // 照片天空（sky_hc.js）：空氣透視與環境光都由同一張照片產生，太陽不動，載入時算一次
-  const sky = await createSky({ renderer, sunDir, sunColor: meta.sun.color });
+  const sky = await createSky({ renderer, sunDir, sunColor });
   scene.add(...sky.objects);
   shared.skyCube.value = sky.hazeCube;
   scene.environment = sky.environment;
   shared.hazeLength.value = 10000;   // 晴朗的平原：亂紀元的 4 km 讓 6.5 km 見方的方陣從高空看整片發白
   // 遠景（horizon.js）：地面平面之外的丘陵、黃土塬與山脈，接到地平線
-  scene.add(createHorizon({ sunDir, sunColor: meta.sun.color, sunLight: meta.sun.light, eSky: sky.eSky }));
-  const sun = new THREE.DirectionalLight(new THREE.Color(...meta.sun.color), meta.sun.light);
+  scene.add(createHorizon({ sunDir, sunColor, sunLight, eSky: sky.eSky }));
+  const sun = new THREE.DirectionalLight(new THREE.Color(...sunColor), sunLight);
   sun.castShadow = true;
   // 陰影貼圖預設以鏡頭前方 30 m 為中心（fitShadow 再移到蓋住可見的城樓、鼓樓），texel 1.95 cm（城樓近景的人物、
   // 欄杆要這個精度）。光空間 x 軸（水平、垂直於太陽方位）±80 m：鏡頭多半朝北看方陣，這一軸幾乎就是視線方向，
@@ -132,10 +137,111 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // ---------------------------------------------------------------- 後製、環境光
   const pr = renderer.getPixelRatio();
-  const { composer, lens, bloom } = makeComposer(renderer, scene, camera, W * pr, H * pr);
+  const { composer, lens, bloom, dof, renderAccum } = makeComposer(renderer, scene, camera, W * pr, H * pr, { dof: RECORD });
   lens.uniforms.uAspect.value = W / H;
   renderer.toneMappingExposure = EXPOSURE;
-  bloom.threshold = 3.0 / EXPOSURE;
+  // bloom 只讓高光泛光：曝光後 ≥ 1.5（Blender Glare Fog Glow threshold 1.5）——太陽、逆光的沙塵、鼓樓燈火
+  bloom.threshold = 1.5 / EXPOSURE;
+  bloom.strength = 0.35;
+  // 色散：Blender Lens Distortion dispersion 0.004（LensShader 的 0.006 對應 Blender 0.012）
+  lens.uniforms.uDispersion.value = 0.002;
+  // 對比：近似 AgX Medium High Contrast（見 post.js）
+  lens.uniforms.uContrast.value = 1.12;
+  const MB = RECORD ? Math.max(1, Math.round(+(params.get('mb') || 1))) : 1;
+
+  // ---------------------------------------------------------------- 開場的暖色側逆光、鼓樓燈火
+  // 秦始皇後方（南偏東；Blender 預覽 emperor_rim 的方位）的聚光燈，約 4000 K：勾出冕旒、華蓋流蘇、衛士長戈的
+  // 輪廓。只在開場三鏡（carpet、tower、emperor，t < 21）點亮；之後強度 0（不移除：光源數改變會重新編譯所有材質）
+  const EMPEROR_HEAD = new THREE.Vector3(0, 29.7, HALF + 18.4);
+  const RIM_I = 70;   // 燭光：到頭部 ~6.7 m，照度 ~1.6（迎光的冕板、衣袖在 110 時過曝）
+  const rim = new THREE.SpotLight(new THREE.Color(1.0, 0.64, 0.37), 0, 30, THREE.MathUtils.degToRad(55), 0.7, 2);
+  // 高度只比頭高 0.6 m：Blender 的 +2.5 m 在網頁的聚光燈（無面光源的柔化）下把冕板頂面打到全白
+  rim.position.set(EMPEROR_HEAD.x + 1.5, EMPEROR_HEAD.y + 0.6, EMPEROR_HEAD.z + 6.5);
+  rim.target.position.copy(EMPEROR_HEAD).add(new THREE.Vector3(0, -0.6, 0));
+  scene.add(rim, rim.target);
+  // 燈在沙塵裡的光暈（Blender 體積霧裡面光看得到的那團暖光）：燈後方一片加色的柔光精靈，被前方的人物擋住
+  const rimHaze = new THREE.Sprite(new THREE.SpriteMaterial({ map: null, color: new THREE.Color(1.0, 0.62, 0.34).multiplyScalar(0.0),
+    blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+  rimHaze.position.copy(rim.position).add(new THREE.Vector3(1.0, 0.8, 2.0));
+  rimHaze.scale.setScalar(9);
+  rimHaze.renderOrder = 2;
+  scene.add(rimHaze);
+  // 鼓樓（主幹交叉口 (6.6, −6.6)）：腰簷四角燈籠、台基四周 12 支火把（2500 K、1900 K；位置同 Blender 預覽 clock_tower）。
+  // 真光源只有四盞（每個角落一盞，照亮台基、簷下與附近地面）；燈與火焰本身是發光的光暈精靈（加色、HDR，經 bloom 泛光），
+  // 精靈的大小隨距離放大到至少 ~4 像素，從 650 m 高空、3 km 外的收尾鏡頭仍看得到鼓樓是全陣中心的光點
+  const DRUM = new THREE.Vector3(6.6, 0, -6.6);
+  const LANTERN = new THREE.Color(1.0, 0.36, 0.07), TORCH = new THREE.Color(1.0, 0.26, 0.03);
+  const drumLights = [];
+  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const l = new THREE.PointLight(LANTERN, 0, 26, 2);
+    l.position.set(DRUM.x + sx * 8.2, 3.6, DRUM.z + sz * 8.2);
+    scene.add(l);
+    drumLights.push(l);
+  }
+  const glowTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d'), grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grd.addColorStop(0, 'rgba(255,255,255,1)'); grd.addColorStop(0.25, 'rgba(255,255,255,0.6)');
+    grd.addColorStop(0.6, 'rgba(255,255,255,0.12)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
+  rimHaze.material.map = glowTex;
+  rimHaze.material.color.set(1.0, 0.62, 0.34).multiplyScalar(0.55);
+  const glows = [];
+  const addGlow = (x, y, z, col, size, gain) => {
+    const m = new THREE.SpriteMaterial({ map: glowTex, color: col.clone(), blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+    const sp = new THREE.Sprite(m);
+    sp.position.set(x, y, z);
+    sp.renderOrder = 2;
+    scene.add(sp);
+    glows.push({ sp, col, size, gain, ph: glows.length * 1.7 });
+  };
+  {
+    const h = 1.5 * 3.6 + 2.3 - 0.4, yEave = 2.52 + 4.4 + 0.56 - 0.5;   // extras.py：SPAN 3.6、FLOOR 2.52、COL_H 4.4
+    for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) addGlow(DRUM.x + sx * h, yEave - 0.6, DRUM.z + sz * h, LANTERN, 0.9, 12);
+    const r = 16 / 2 + 3;   // extras.BASE 16 m
+    for (let side = 0; side < 4; side++) for (const u of [-0.6, 0, 0.6]) {
+      const a = side * Math.PI / 2, x = r * Math.cos(a) - u * r * Math.sin(a), y = r * Math.sin(a) + u * r * Math.cos(a);
+      addGlow(DRUM.x + x, 2.35, DRUM.z - y, TORCH, 0.7, 16);   // Blender (x, y) → three (x, −z)
+    }
+  }
+  // 各效果的開關（scripts/test_hc_render.mjs look 以開／關比較畫面）
+  const look = { rim: true, drum: true, dof: true };
+  // 火光的閃爍：只依 t（確定性）
+  const flick = (t, ph) => 1 + 0.07 * Math.sin(7.3 * t + ph) + 0.05 * Math.sin(13.1 * t + 2.3 * ph);
+  // 側逆光只屬於電影開場三鏡（t < 21）：自由視角的時鐘不是電影時間，一律關閉（否則走到 21 s 會突然熄滅）
+  function updateLights(t, cinematic) {
+    const rimOn = look.rim && cinematic && t < 21;
+    rim.intensity = rimOn ? RIM_I : 0;
+    rimHaze.visible = rimOn;
+    drumLights.forEach((l, k) => { l.intensity = look.drum ? 60 * flick(t, k * 2.1) : 0; });
+    const pixAng = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / H;
+    for (const g of glows) {
+      g.sp.visible = look.drum;
+      const d = g.sp.position.distanceTo(camera.position);
+      g.sp.scale.setScalar(Math.max(g.size, d * pixAng * 5));
+      // 沙塵的衰減（與 DUST 同一個積分，不含雜訊）：遠處的光點穿過塵霾變暗
+      g.sp.material.color.copy(g.col).multiplyScalar(g.gain * flick(t, g.ph) * dustT(camera.position, g.sp.position));
+    }
+    setDustTime(t);
+  }
+  // 景深（只在錄影的 emperor 鏡，t ∈ [15, 21)）：光圈 f/2.8、對焦於秦始皇頭部、全片幅（片幅高 24 mm）由 fov 換算焦距
+  const FSTOP = 2.8, SENSOR_H = 0.024;
+  function updateDof(t) {
+    if (!dof) return;
+    dof.enabled = look.dof && t >= 15 && t < 21;
+    if (!dof.enabled) return;
+    const f = SENSOR_H / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    const zf = camera.position.distanceTo(EMPEROR_HEAD);
+    // 模糊圈直徑（片幅上）= (f / N) · f · z_f / (z_f − f) · |1/z_f − 1/z|；換成半徑、像素
+    const u = dof.uniforms;
+    u.uK.value = (f / FSTOP) * f * zf / (zf - f) / 2 / SENSOR_H * H * pr;
+    u.uFocus.value = zf;
+    u.uNear.value = camera.near;
+    u.uFar.value = camera.far;
+  }
 
   // ---------------------------------------------------------------- 加法器模擬
   let sim = new Sim(layout, { tau: TAU_SCRIPT });
@@ -381,7 +487,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let wasCinematic = true;
   let tNow = 0;
 
-  function update(frame, cinematic, dt) {
+  // 一個（子）幀的場景狀態：時間、加法器、鏡頭、全陣、陰影、光源。frame 可為小數（運動模糊的子幀）
+  function prepare(frame, cinematic, dt) {
     if (cinematic) {
       if (!wasCinematic) scriptT = Infinity;   // 自由視角改過同一個 sim（下令、點兵、放旗）：回到電影鏡頭一律從頭重播
       tNow = (frame - 1) / FPS;
@@ -430,8 +537,23 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     cavalry.update(camera, tNow, army.U.uStart.value, army.U.uStop.value, cinematic, army.U.uPixAng.value);
     clock.update(tNow, army.U.uStart.value, army.U.uStop.value);
     sky.update(camera);
+    updateLights(tNow, cinematic);
+    if (cinematic) updateDof(tNow); else if (dof) dof.enabled = false;
+  }
+  function update(frame, cinematic, dt) {
+    if (cinematic && MB > 1) {
+      // 運動模糊：MB 個子幀，在快門窗（長 SHUTTER 幀）內等距（子幀 k 在窗的 (k + 0.5) / MB 處）。快門窗整個留在
+      // 這一幀所屬的鏡頭內：窗心是幀時間，但不早於鏡頭開始後半個快門、不晚於鏡頭結束前半個快門（剪輯點首幀的窗往後移，
+      // 不會混進上一個鏡頭；第 1 幀不會有負的時間）。子幀畫完後由 setPost 把狀態設回幀時間本身（曝光、鏡頭、景深對焦、
+      // 標籤與 HUD 都用它）；景深的深度取最後一個子幀
+      const t = (frame - 1) / FPS, s = shots.shotAt(t), half = SHUTTER / 2 / FPS;
+      const tm = Math.min(Math.max(t, s.t0 + half), s.t1 - half - 1e-6);
+      renderAccum(MB, (k) => prepare(1 + (tm + ((k + 0.5) / MB - 0.5) * 2 * half) * FPS, true, dt), () => prepare(frame, true, dt));
+    } else {
+      prepare(frame, cinematic, dt);
+      composer.render();
+    }
     if (panel) panel.refresh(cinematic, settledSum(), live, lastOrder);
-    composer.render();
     labels.setVisible(cinematic ? params.has('labels') || shots.labelsAt(tNow) : labelsOn);
     labels.render(renderer, camera);
   }
@@ -453,7 +575,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, shots, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
+    debug: { scene, renderer, camera, THREE, composer, army, EXPOSURE, sun, rim, rimHaze, drumLights, glows, dof, bloom, lens, MB, sunDir, look, dust: dustUniforms, shots, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }

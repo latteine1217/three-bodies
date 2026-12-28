@@ -11,8 +11,10 @@
 //
 // 光照：太陽直射（Lambert）＋天空照度；空氣透視與地面相同（shared.hazeLength、army.js 的 hazeDir 取色），
 // 但濃度隨高度以 exp(−y / HAZE_H) 遞減：地面平面邊緣（y ≈ 0）與地面的霧完全一致，高處的山頂露出霾層。
+// 之後再疊上與方陣相同的沙塵（sky_hc.js DUST）。
 import * as THREE from 'three';
 import { shared } from '../../engine/shaderlib.js';
+import { DUST_GLSL, dustUniforms } from './sky_hc.js';
 
 const EDGE = 30000;        // 地面平面半寬（army.js 的 PlaneGeometry(60000, 60000)）
 const R_OUT = 160000;      // 遠景外緣：曲率下沉 2 km，從 1400 m 高看已在地平線之下
@@ -130,6 +132,7 @@ uniform vec3 uSunDir, uSunCol, uESky;
 uniform samplerCube uSkyCube;
 uniform float uHazeLength, uHazeH;
 varying vec3 vW, vN;
+${DUST_GLSL}
 float hash12(vec2 p) { vec3 a = fract(vec3(p.xyx) * 0.1031); a += dot(a, a.yzx + 33.33); return fract((a.x + a.y) * a.z); }
 float vn(vec2 p) {
   vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
@@ -152,6 +155,8 @@ void main() {
   vec3 v = vW - cameraPosition;
   float tau = length(v) / uHazeLength * exp(-max(h, 0.0) / uHazeH);
   c = mix(textureLod(uSkyCube, hazeDir(v), 0.0).rgb, c, exp(-tau));
+  // 沙塵（與方陣同一個霧）：高度取地形本身（扣掉曲率下沉），地平線附近的遠景整片融進霧裡
+  c = dustApply(c, cameraPosition, vec3(vW.x, h, vW.z));
   gl_FragColor = vec4(c, 1.0);
 }`;
 
@@ -161,7 +166,7 @@ export function createHorizon({ sunDir, sunColor, sunLight, eSky }) {
     uniforms: {
       uSunDir: { value: sunDir }, uSunCol: { value: new THREE.Vector3(...sunColor).multiplyScalar(sunLight) },
       uESky: { value: new THREE.Vector3(...eSky) }, uSkyCube: shared.skyCube, uHazeLength: shared.hazeLength,
-      uHazeH: { value: HAZE_H },
+      uHazeH: { value: HAZE_H }, ...dustUniforms,
     },
   });
   const mesh = new THREE.Mesh(buildGeometry(), mat);

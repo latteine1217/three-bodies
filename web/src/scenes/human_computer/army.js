@@ -12,6 +12,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hook } from '../../engine/shaderlib.js';
 import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, isTrunk } from './components.js';
 import { FIGTEX } from './figtex.js';
+import { DUST_GLSL, dustUniforms } from './sky_hc.js';
 
 export const WIN = 48;      // 近景網格窗口邊長（格）：57.6 m；2304 名士兵 × 1,524 三角形
 // 高細節窗口（近景窗口內、鏡頭周圍 WIN_HI × WIN_HI 格，12 m 見方）：寫實的頭臉、手與方口履（SoldierBody_H 等，
@@ -843,15 +844,15 @@ float latticeGap(vec3 rd, float y0, float y1, float R, out float lh, out int k) 
   if (g.w > best) { best = g.w; k = 3; }
   return max(best, 0.0);
 }
-// 從格線空隙中的地面朝太陽的穿透率（第 k 組格線）：太陽射線在升到身體頂端（1.45 m）前橫移 P = ls·|sin δs|；
+// 從格線空隙中高度 y0 的點（地面 y0 = 0）朝太陽的穿透率（第 k 組格線）：太陽射線在升到身體頂端（1.45 m）前橫移 P = ls·|sin δs|；
 // 起點均勻分布在空隙內（寬 D − 2R），橫移不到下一條格線的比例 q0 完全受光，其餘每穿過一條格線被擋的機率
 // p =（2R + 2R / tan δs）/ 格線上的士兵間距。逆光時太陽與視線同在空隙方向附近，影子正好躺在空隙裡（幾何模式幾乎全暗）
-float gapShadow(int k) {
+float gapShadow(int k, float y0) {
   vec3 L = uSunW;
   float lxz = length(L.xz);
   if (lxz < 1e-4) return 1.0;
   float sd = latticeSin(L.xz / lxz)[k], D = uSp * LAT_D[k], along = uSp / LAT_D[k];
-  float P = 1.45 * lxz / max(L.y, 0.05) * sd, gap = D - 0.5;
+  float P = max(1.45 - y0, 0.0) * lxz / max(L.y, 0.05) * sd, gap = D - 0.5;
   float q0 = clamp(1.0 - P / gap, 0.0, 1.0);
   float p = min(1.0, (0.5 + 0.5 * sqrt(1.0 - sd * sd) / max(sd, 1e-3)) / along);
   return q0 + (1.0 - q0) * pow(1.0 - p, max(1.0, P / D));
@@ -862,6 +863,7 @@ float gapShadow(int k) {
 // gGapShare、身體側面與頭的等效法線（見 volCyl）。
 // 這些變數在 DDA 迴圈中一直佔著暫存器，只放迴圈內每格都要用的；其餘（格線組別、側面的平均受光）用到時再算
 float gRhoB = 0.0, gGapShare = 0.0;
+int gGapK = 0;   // 視線最對齊的格線組（latticeGap 的 k）：從空隙看進去的身體用它算朝太陽的陰影
 vec3 gNSide = vec3(0.0, 1.0, 0.0), gNHead = vec3(0.0, 1.0, 0.0);
 // 垂直圓柱被看到的半側（依投影面積加權）的平均 max(n·L, 0) = |L_xz| · (sin α + (π − α) cos α) / 4，
 // α：視線反方向與太陽的水平夾角（順光 α = 0 時 π/4·|L_xz|、側光 90° 時 1/4、逆光 180° 時 0）。PI：three.js 已定義
@@ -878,8 +880,14 @@ void volPrep(vec3 rd) {
   rnd = exp(-gRhoB * lh);
   gGapShare = g > rnd ? 1.0 - rnd / g : 0.0;
   if (g > rnd) gRhoB = -log(g) / lh;
+  gGapK = k;
   vec3 v = -vec3(rd.x, 0.0, rd.z) / max(length(rd.xz), 1e-6);
-  gNSide = lambertNormal(v, sideLambert(v));
+  // 從格線空隙看進去的部分（gGapShare）：視線在空隙中緩慢橫移，掠射打到格線上士兵朝空隙的側面，法線垂直於格線、
+  // 左右各半（一側朝太陽、一側背光），平均 Lambert = |L_xz|·|sin δs| / 2（δs：太陽與格線的水平夾角）。
+  // 只用朝鏡頭的半圓柱（sideLambert）時，黃昏 10° 順著行列看（phi 0°）體積模式的日照多 57%（test_hc_render lod）
+  float ls = length(uSunW.xz);
+  float lamGap = ls > 1e-4 ? 0.5 * ls * latticeSin(uSunW.xz / ls)[k] : 0.0;
+  gNSide = lambertNormal(v, mix(sideLambert(v), lamGap, gGapShare));
   // 球（頭；看到的半球依投影面積加權）的平均 max(n·L, 0) = 2 / (3π) · (sin ψ + (π − ψ) cos ψ)，ψ：視線反方向與太陽的夾角
   float cp = clamp(dot(-rd, uSunW), -1.0, 1.0);
   gNHead = lambertNormal(-rd, 2.0 / (3.0 * PI) * (sqrt(1.0 - cp * cp) + (PI - acos(cp)) * cp));
@@ -911,6 +919,20 @@ Prim mixPrim(Prim g, Prim v, float m) {
 }
 
 float sunShadowVol(float y0, float flags);
+// 體積模式在世界位置 p 的舉旗程度（旗帶陰影的權重），與 cellPattern 同一套時間：啟動波由中央以 400 m/s 擴散、
+// 舉旗 0.6 s、停止後 0.8 s 放下（反應時間取平均 0.125 s）；警報只作用於顯示陣列（閃動約半數時間舉起）；
+// 磁碟、備用擴展槽不舉旗；電路區（uZoneRect）的旗子隨時可能舉起，取 1。
+// 原本一律當作舉起：黃昏 10° 時旗帶的影子 τ ≈ 1.8，待命的遠景比逐人幾何暗 16~25%（test_hc_render lod）
+float volFlagsAt(vec3 p) {
+  ivec2 c = cellAt(p);
+  if (inRect(c, uZoneRect)) return 1.0;
+  int type = zoneType(c);
+  if (type == Z_DISPLAY && uTime >= uAlarm) return 0.5;
+  if (uTime <= uStart || type == Z_DISK || type == Z_SPARE) return 0.0;
+  float t = uTime - uStart - length(p.xz) / 400.0 - 0.125;
+  float up = smoothstep(0.0, 0.6, t) * (1.0 - smoothstep(0.0, 0.8, uTime - uStop - 0.125));
+  return type == Z_DISPLAY ? 0.5 * up : up;
+}
 // 前到後合成一個表面；p.a ≤ 0.003 視為沒有
 // SH：以各表面自己的高度累積體積陰影（遠處一個像素混了旗子與身體，共用深度點的陰影會讓 3 m 高的旗子也被壓暗）。
 // x = Σ w·Lambert·陰影、y = Σ w·Lambert（Lambert = max(n·L, 0)，見 armyTrace 結尾）
@@ -922,7 +944,10 @@ void compPrim(Prim p, vec3 ro, vec3 rd, inout float T, inout vec3 A, inout vec3 
   A += w * p.c; N += w * p.n; R += w * p.r;
   AO += w * mix(0.45, 1.0, smoothstep(0.0, 2.2, y));   // 人群裡越低越暗（與網格士兵相同）
   float lam = max(dot(p.n, uSunW), 0.0);
-  SH += w * lam * vec2(sunShadowVol(y, 1.0), 1.0);
+  // 從格線空隙看進去的部分（gGapShare）是空隙兩側的身體，朝太陽的路徑橫越整排士兵（gapShadow），不是隨機介質
+  float sv = sunShadowVol(y, volFlagsAt(ro + rd * p.t));
+  if (gGapShare > 0.0) sv = mix(sv, min(sv, gapShadow(gGapK, y)), gGapShare);
+  SH += w * lam * vec2(sv, 1.0);
   T *= 1.0 - p.a;
   if (tDepth < 0.0 && T < 0.5) tDepth = p.t;
 }
@@ -1162,7 +1187,8 @@ float sunShadowVol(float y0, float flags) {
   return exp(-tau);
 }
 
-// 朝太陽的陰影：沿格子走最多 9 格（3.6 m 高的旗子在 22° 太陽下影長 ~9 m），遇到身體、頭或舉起的旗子即在陰影中
+// 朝太陽的陰影：沿格子走最多 24 格（3.6 m 高的旗子在 10° 黃昏太陽下影長 ~20 m、斜向走格 ~24 格；射線高過最高的
+// 遮擋物即提早結束，成本隨實際影長），遇到身體、頭或舉起的旗子即在陰影中
 float sunShadow(vec3 p) {
   vec3 rd = uSunW;
   ivec2 c = cellAt(p);
@@ -1172,11 +1198,11 @@ float sunShadow(vec3 p) {
   float bx = -uHalf + float(c.x + (stp.x > 0 ? 1 : 0)) * uSp;
   float bz = uHalf - float(c.y + (stp.y > 0 ? 1 : 0)) * uSp;
   vec2 tMax = vec2(abs(rd.x) > 1e-6 ? (bx - p.x) / rd.x : 1e30, abs(rd.z) > 1e-6 ? (bz - p.z) / rd.z : 1e30);
-  // 待命時旗子全部放下（電路區除外，射線最多走 9 格）：射線高過頭頂後就碰不到任何東西
-  bool flagsUp = uTime > uStart || uTime >= uAlarm || inRect(c, ivec4(uZoneRect.xy - 9, uZoneRect.zw + 18));
+  // 待命時旗子全部放下（電路區除外，射線最多走 24 格）：射線高過頭頂後就碰不到任何東西
+  bool flagsUp = uTime > uStart || uTime >= uAlarm || inRect(c, ivec4(uZoneRect.xy - 24, uZoneRect.zw + 48));
   float yCap = flagsUp ? uFlagBand.y : 1.735;
   float tIn = 0.0;   // 射線進入目前這一格的 t
-  for (int it = 0; it < 9; it++) {
+  for (int it = 0; it < 24; it++) {
     float tOut = min(tMax.x, tMax.y);
     // 身體、頭、旗面代理都在自己的格子內，擋到的話交點在 [tIn, tOut]：依射線在這一格的高度決定要檢查哪些
     // （cellPattern 佔每格成本的大半）
@@ -1286,7 +1312,7 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
     if (gOcc) {
       float lh; int k;
       latticeGap(rd, 0.05, 1.45, 0.25, lh, k);
-      sV = mix(sunShadowVol(0.0, 1.0), gapShadow(k), gGapShare);
+      sV = mix(sunShadowVol(0.0, volFlagsAt(gP)), gapShadow(k, 0.0), gGapShare);
     }
     sG = mix(mG < 0.999 ? sunShadow(gP + vec3(0.0, 0.02, 0.0)) : 0.0, sV, mG);
   }
@@ -1345,12 +1371,16 @@ export function enableConservativeDepth(renderer) {
 const HAZE = /* glsl */ `
 vec3 hazeDir(vec3 v) { v = normalize(v); v.y = max(v.y, 0.03); return normalize(v); }
 `;
+// 沙塵（sky_hc.js DUST）接在空氣透視之後：所有人列計算機材質都經過這裡（遠景 DDA 的 vWPos 是 #define 的命中點）
+const HAZE_MIX = 'gl_FragColor.rgb = mix(gl_FragColor.rgb, textureLod(uSkyCube, hazeDir(toFrag), 0.0).rgb, fogF);';
 export function fixHaze(shader) {
   shader.fragmentShader = shader.fragmentShader
-    .replace('void main() {', HAZE + SHADOW_EDGE + 'void main() {')
+    .replace('void main() {', HAZE + DUST_GLSL + SHADOW_EDGE + 'void main() {')
     .replace('textureLod(uSkyCube, normalize(toFrag), 0.0)', 'textureLod(uSkyCube, hazeDir(toFrag), 0.0)')
     .replace('#include <lights_fragment_begin>', LIGHTS_SHADOW_EDGE);
-  Object.assign(shader.uniforms, SHADOW_U);
+  if (!shader.fragmentShader.includes(HAZE_MIX)) throw new Error('shaderlib.js 的 FOG 改了：沙塵接不上');
+  shader.fragmentShader = shader.fragmentShader.replace(HAZE_MIX, HAZE_MIX + '\n  gl_FragColor.rgb = dustApply(gl_FragColor.rgb, cameraPosition, vWPos);');
+  Object.assign(shader.uniforms, SHADOW_U, dustUniforms);
 }
 
 // 陰影貼圖邊緣淡出（每個人列計算機材質都經過 fixHaze，所以掛在這裡）。陰影貼圖只涵蓋鏡頭前方 160 m × 80 m（光空間，
