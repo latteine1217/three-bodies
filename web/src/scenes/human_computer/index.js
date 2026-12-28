@@ -16,6 +16,7 @@ import { createLabels } from './labels.js';
 import { createSky } from './sky_hc.js';
 import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
+import { weathering, setAnisotropy } from './weathering.js';
 
 const DIR = 'scenes/human_computer/';
 const FPS = 30;
@@ -100,16 +101,18 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   platformGlb.scene.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
-    if (!hooked.has(o.material)) {   // 只加空氣透視
+    if (!hooked.has(o.material)) {   // 空氣透視；建築材質另加風化與各向異性濾波
       hooked.add(o.material);
-      hook(o.material, null, fixHaze, 'hc-platform-' + o.material.name);
+      const wx = weathering(o.material.name, meta.levels.platform);
+      if (wx) setAnisotropy(o.material, aniso);
+      hook(o.material, null, wx ? (s) => { fixHaze(s); wx(s); } : fixHaze, 'hc-platform-' + o.material.name);
     }
     o.geometry.computeBoundsTree();
     platformMeshes.push(o);
   });
   scene.add(platformGlb.scene);
   const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir });
-  const clock = createClock({ meta, glb: clockGlb });
+  const clock = createClock({ meta, glb: clockGlb, aniso });
   scene.add(cavalry.group, clock.root);
   // 固定的繪製順序：GLTFLoader 等內嵌貼圖解碼完才建立材質，material.id（three 預設不透明排序的第一鍵）與網格 id
   // 的先後每次載入都可能不同；遠處 24 位元深度平手的像素（3.3 km 外鼓樓的屋頂與木作、188 m 外城樓的夯土與磚）

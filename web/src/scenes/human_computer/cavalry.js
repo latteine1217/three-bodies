@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { BUS, CLOCK } from './components.js';
 import { hook } from '../../engine/shaderlib.js';
 import { fixHaze } from './army.js';
+import { weathering, setAnisotropy } from './weathering.js';
 
 const COATS = [[0.28, 0.13, 0.06], [0.38, 0.17, 0.07], [0.10, 0.06, 0.035], [0.46, 0.42, 0.37]];   // 騮、栗、黑、青
 
@@ -322,7 +323,7 @@ export function createCavalry({ meta, glb, sunDir }) {
 
 // ---------------------------------------------------------------- 鼓樓
 // 鼓手的手臂繞肩（物件原點）的 X 軸舉起；靜止姿勢＝鼓棒打在鼓面上。左手在偶數拍、右手在奇數拍落下
-export function createClock({ meta, glb }) {
+export function createClock({ meta, glb, aniso }) {
   const S = meta.spacing, HALF = meta.half;
   const root = glb.scene;
   root.position.set(-HALF + CLOCK.i * S, 0, HALF - CLOCK.j * S);   // CLOCK 為連續格座標：交叉口 [2690, 2720) 的中心
@@ -331,9 +332,11 @@ export function createClock({ meta, glb }) {
   root.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
-    if (!hooked.has(o.material)) {   // 只加空氣透視（與觀陣台相同）
+    if (!hooked.has(o.material)) {   // 空氣透視、建築風化（與觀陣台相同）
       hooked.add(o.material);
-      hook(o.material, null, fixHaze, 'hc-clock-' + o.material.name);
+      const wx = weathering(o.material.name, meta.levels.clock);
+      if (wx) setAnisotropy(o.material, aniso);
+      hook(o.material, null, wx ? (s) => { fixHaze(s); wx(s); } : fixHaze, 'hc-clock-' + o.material.name);
     }
     meshes.push(o);
   });

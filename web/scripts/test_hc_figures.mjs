@@ -267,5 +267,68 @@ print('RESULT ' + json.dumps({'ramps': len(ramps), 'scale': norm.inputs[1].defau
     res ? `色帶除數 ${res.scale}，查錯的部位 ${JSON.stringify(res.bad)}（PALETTE 0~12 都要對）` : '無法以 Blender 檢查色帶');
 }
 
+console.log('=== 6. 建築材質：貼圖、UV 與風化表 ===');
+{
+  // 城樓與鼓樓的建築材質（weathering.js 的 WEATHER 表）都要有內嵌的法線貼圖與顏色貼圖（皮鼓面只有法線：單色牛皮），
+  // 用到這些材質的網格都要有不退化的 TEXCOORD_0：鼓樓的圓柱曾因 bmesh 沒有 UV 層而沒有 UV（鼓面、鼓腔）
+  // 或 UV 全為 0（與木構件合併的朱漆柱），法線貼圖只取到常數
+  const FLAT_COLOR = new Set(['ClockHide']);
+  let WEATHER = null;
+  try { ({ WEATHER } = await import('../src/scenes/human_computer/weathering.js')); } catch (e) { console.log(`  ${e.message}`); }
+  check(WEATHER !== null, '載入 weathering.js 的 WEATHER 表');
+  const meta = JSON.parse(fs.readFileSync(path.join(DIR, 'meta.json'), 'utf8'));
+  check(Array.isArray(meta.levels?.platform) && Array.isArray(meta.levels?.clock),
+    `meta.json 有建築台面高度 levels：${JSON.stringify(meta.levels)}`);
+  const found = new Set();
+  for (const file of ['platform.glb', 'clock.glb']) {
+    const b = fs.readFileSync(path.join(DIR, file));
+    const jl = b.readUInt32LE(12);
+    const j = JSON.parse(b.subarray(20, 20 + jl).toString());
+    const bin = b.subarray(20 + jl + 8);
+    const image = (ti) => {   // 貼圖 → 內嵌圖片的名稱與位元組數
+      if (!ti) return null;
+      const img = j.images[j.textures[ti.index].source];
+      return { name: img.name, bytes: img.bufferView !== undefined ? j.bufferViews[img.bufferView].byteLength : 0 };
+    };
+    const uvOf = (k) => {
+      const a = j.accessors[k], v = j.bufferViews[a.bufferView];
+      if (a.componentType !== 5126 || a.type !== 'VEC2') throw new Error(`${file} TEXCOORD_0 不是 float VEC2`);
+      const stride = v.byteStride ?? 8, base = bin.byteOffset + (v.byteOffset ?? 0) + (a.byteOffset ?? 0);
+      const dv = new DataView(bin.buffer), out = new Float64Array(a.count * 2);
+      for (let i = 0; i < a.count; i++) { out[2 * i] = dv.getFloat32(base + i * stride, true); out[2 * i + 1] = dv.getFloat32(base + i * stride + 4, true); }
+      return out;
+    };
+    const idxOf = (k) => {
+      const a = j.accessors[k], v = j.bufferViews[a.bufferView];
+      const T = { 5125: Uint32Array, 5123: Uint16Array, 5121: Uint8Array }[a.componentType];
+      const off = bin.byteOffset + (v.byteOffset ?? 0) + (a.byteOffset ?? 0);
+      return new T(bin.buffer.slice(off, off + a.count * T.BYTES_PER_ELEMENT));
+    };
+    j.materials.forEach((m, mi) => {
+      if (!WEATHER?.[m.name]) return;
+      found.add(m.name);
+      const base = image(m.pbrMetallicRoughness?.baseColorTexture), nor = image(m.normalTexture);
+      const texOk = nor?.bytes > 0 && (FLAT_COLOR.has(m.name) || base?.bytes > 0);
+      let tris = 0, bad = 0;
+      for (const mesh of j.meshes) for (const p of mesh.primitives) {
+        if (p.material !== mi) continue;
+        const I = idxOf(p.indices);
+        if (p.attributes.TEXCOORD_0 === undefined) { bad += I.length / 3; tris += I.length / 3; continue; }
+        const uv = uvOf(p.attributes.TEXCOORD_0);
+        for (let t = 0; t < I.length; t += 3) {
+          const [a, c, d] = [I[t], I[t + 1], I[t + 2]];
+          const area = (uv[2 * c] - uv[2 * a]) * (uv[2 * d + 1] - uv[2 * a + 1]) - (uv[2 * d] - uv[2 * a]) * (uv[2 * c + 1] - uv[2 * a + 1]);
+          tris++; if (Math.abs(area) < 1e-9) bad++;
+        }
+      }
+      check(texOk && tris > 0 && bad / tris <= 0.01,
+        `${file} ${m.name}：顏色 ${base ? `${base.name} ${(base.bytes / 1e6).toFixed(1)} MB` : '（單色）'}、`
+        + `法線 ${nor ? `${nor.name} ${(nor.bytes / 1e6).toFixed(1)} MB` : '無'}；${tris} 個三角形中 UV 退化或缺少 ${bad} 個（需 ≤ 1%）`);
+    });
+  }
+  const missing = WEATHER ? Object.keys(WEATHER).filter((k) => !found.has(k)) : [];
+  check(WEATHER !== null && missing.length === 0, `WEATHER 表的材質都在 glb 內（找不到：${JSON.stringify(missing)}）`);
+}
+
 console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');
 process.exit(fails ? 1 : 0);
