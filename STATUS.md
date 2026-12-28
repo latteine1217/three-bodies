@@ -37,7 +37,14 @@
      → `renders/human_computer.blend` 與預覽圖；匯出：`blender --background renders/human_computer.blend --python
      blender/scenes/human_computer/export_web.py` → `web/public/scenes/human_computer/`（soldier.glb、platform.glb、meta.json）；
      騎兵與鼓樓另由 `blender --background --factory-startup --python blender/scenes/human_computer/extras.py` → cavalry.glb、clock.glb。
-     城樓與人物在 `tower.py`（build.py 匯入）。
+     城樓在 `tower.py`（build.py 匯入）；城樓上的人物、傳令兵與旗手在 `figures.py`，讀 `assets/models/hc_figures/*.npz`
+     （不進 git）。人物快取由 `figures_gen.py` 產生（人物或服飾改了才需重跑，約 10 分鐘）：
+     `BLENDER_USER_RESOURCES=assets/models/mpfb2/blender_user blender --background --python
+     blender/scenes/human_computer/figures_gen.py -- [--only emperor,guard0] [--preview DIR]`（不可加 --factory-startup：
+     要載入 MPFB2 擴充；MPFB2 v2.0.18 解壓安裝在 `assets/models/mpfb2/`，資產 CC0）。
+     人物為 MPFB2 寫實人體＋game_engine 骨架擺姿勢（解析式兩骨 IK），服飾：下裳與寬袖以 Blender 布料模擬垂墜（袖子截面為
+     上緣固定在手臂的水滴形；大圓袖筒模擬會塌、滑落，已否決），上衣與甲衣為人體外推的殼，甲片貼在甲衣殼上；
+     傳令兵（每人 ~1k 三角形）為整個人體依部位外推後減面（薄殼分開減面會碎、體素重建會丟薄殼，皆已否決）。
    - 測試（`web/`）：`npm test`（電路：8 位元加法器全部 131072 組輸入、轉態、示範門、確定性）；
      `node scripts/test_hc_interact.mjs`（需 dev server：面板下令、準星點兵、行走碰撞、主控台無錯誤）；
      `node scripts/test_hc_shots.mjs`（不需 dev server：鏡頭表各鏡的速度曲線符合宣告的 ease）；
@@ -263,6 +270,10 @@
       找不到現成的寫實秦始皇（十二旒冕）與秦代文官，需以 MPFB2 人體＋古裝網格＋自建冠冕組合。使用者決定（2026-12-28）：只用免登入素材。
       → 人物：0 A.D. 漢代步兵與馬、MPFB2／MakeHuman CC0 人體＋自建冠冕；建築：ambientCG／Poly Haven 層理土、石板貼圖，
       斗拱、鴟尾、石階等構件在 Blender 依考古比例自建；地景：Poly Haven 碎石、乾草、灌木與 DEM。
+    - w-hc-polish-court（2026-12-29，未合併）：城樓人物換成 MPFB2 寫實人體＋秦漢服飾（流程見第 6 項），站位、服色不變。
+      platform.glb 46.0 → 60.7 MB、368k → 592k 三角形（主要人物 12 人 ~236k、傳令兵與旗手 270 人 ~262k）。
+      五組固定機位前後對照在 `renders/hc_figures_compare/`。bench 與主線交替一次（GPU 有干擾，主線本身也有幀 > 33 ms）：
+      各幀不慢於主線 0.6 ms 以上。
     - 2026-12-28 晚：Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效，Downloads 正常）；使用者在系統設定重設後恢復。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
