@@ -3,7 +3,9 @@
 //   2. 牆腳髒污：離下方台面（meta.levels）0.4~1.3 m（× max(grime, 1)）內壓暗偏褐（雨水濺泥、積塵），上緣不規則
 //   3. 雨痕：牆面在上方台緣下幾公尺內的垂直暗紋
 //   4. 朝上面的積塵（台面、瓦面、欄杆頂）：混入黃土色
-//   5. 夯層（只有夯土）：每 0.11 m 一層、每 2.6 m 一版，各自略深略淺；一層不到兩個像素時淡出，遠處不出摩爾紋
+//   5. 夯層與版築（只有夯土）：每 0.11 m 一道夯層細線（逐層微小明暗，不錯縫：舊版逐層錯縫看起來像砌磚）；
+//      版築格網 WX_GRID 上每版（0.9 m 高、3 m 長、上下錯半版）頂部一道漸層陰影、整層為主的深淺、淡淡的豎縫，與
+//      tower.py rammed_wall 的版塊幾何在同一格上。線條小於像素時換成其週期平均（不出摩爾紋），分層深淺遠處保留
 // 2、3 以世界座標的水平分量 (x, z) 取樣，不依賴法線：圓柱上也不會混疊
 // 不需要的材質（人物、旗、青銅）不在 WEATHER 表內，維持原樣。本檔不匯入 three，給 scripts/test_hc_figures.mjs 直接讀表。
 
@@ -11,6 +13,8 @@
 // streak 雨痕、dust 積塵；lifts 夯層
 export const WEATHER = {
   RammedEarth: { macro: 0.45, grime: 1.6, streak: 1.0, dust: 0.3, lifts: true },
+  Stone: { macro: 0.24, grime: 0.8, streak: 0.4, dust: 0.5 },
+  Plaster: { macro: 0.16, grime: 1.0, streak: 0.5, dust: 0.2 },
   GreyBrick: { macro: 0.22, grime: 1.0, streak: 0.6, dust: 0.5 },
   Paving: { macro: 0.24, grime: 0.0, streak: 0.0, dust: 0.6 },
   Wood: { macro: 0.18, grime: 0.6, streak: 0.3, dust: 0.5 },
@@ -24,7 +28,12 @@ export const WEATHER = {
   ClockColumn: { macro: 0.14, grime: 0.6, streak: 0.3, dust: 0.5 },
   ClockLacquer: { macro: 0.10, grime: 0.0, streak: 0.0, dust: 0.3 },
   ClockHide: { macro: 0.10, grime: 0.0, streak: 0.0, dust: 0.0 },
+  ClockPlaster: { macro: 0.16, grime: 1.0, streak: 0.5, dust: 0.2 },
 };
+
+// 版築格網（tower.py LIFT0、LIFT、PANEL_L；test_hc_figures 第 7 節核對兩邊一致）：版界在世界 y = lift0 + k·lift，
+// 豎縫在 s / panel + (k 的奇偶) / 2 為整數處，s = 世界 (x, z) 在牆面水平切向 (−n.z, n.x) 上的投影
+export const WX_GRID = { lift0: 0.65, lift: 0.9, panel: 3.0 };
 
 const MAX_LEVELS = 6;
 const DUST = [0.36, 0.28, 0.19];   // 黃土塵（線性 RGB，約為方陣地面亮處的顏色）
@@ -65,9 +74,24 @@ const APPLY = /* glsl */ `
     float ly = P.y / 0.11;
     float fw = fwidth(ly);
     float a = (1.0 - smoothstep(0.3, 0.7, fw)) * vert;
-    float lift = hash13(vec3(floor(ly), floor(s / 2.6 + 0.5 * floor(ly)), 7.0)) - 0.5;
-    float seam = 1.0 - smoothstep(0.0, 0.12 + fw, min(fract(ly), 1.0 - fract(ly)));
-    c *= 1.0 + a * (0.16 * lift - 0.10 * seam);
+    // 夯層與版縫都是週期線條：像素足跡大於線寬時改畫它的平均值（整體明暗不變、不出摩爾紋），不是淡出成一片平色
+    float layer = hash13(vec3(floor(ly), 0.0, 7.0)) - 0.5;
+    float seam = 1.0 - smoothstep(0.0, 0.15 + fw, min(fract(ly), 1.0 - fract(ly)));
+    c *= 1.0 + a * 0.09 * layer - vert * 0.10 * mix(0.2, seam, a);   // 0.2 ≈ seam 的週期平均（a 已含 vert）
+    // 版築：版序 li、沿牆版號 floor(sp)
+    float L = (P.y - ${WX_GRID.lift0.toFixed(4)}) / ${WX_GRID.lift.toFixed(4)};
+    float li = floor(L);
+    float sp = s / ${WX_GRID.panel.toFixed(4)} + 0.5 * mod(li, 2.0);
+    float fl = fwidth(L), fs = fwidth(sp);   // 垂直與水平方向分開淡出：斜看牆面時 fs 大，不可連帶抹掉水平的版底陰影
+    // 版底陰影帶：每版頂部 0.2 版（約 18 cm）由亮漸暗，是上一版底緣鼓出投下的影子；帶寬約 1 像素以上（fl < 0.2）才畫出。
+    // 鼓出量沿牆不一（fbm，數公尺尺度），陰影時深時淺：整齊等寬的暗線會像橫釘的木板
+    float bed = mix(0.1, smoothstep(0.8, 1.0, fract(L)), 1.0 - smoothstep(0.2, 0.5, fl));   // 0.1 = 週期平均
+    float bulge = 0.35 + 1.1 * fbm(vec3(s * 0.22, li * 1.73, 9.0), 2);
+    float joint = (1.0 - smoothstep(0.0, 0.012 + fs, min(fract(sp), 1.0 - fract(sp)))) * (1.0 - smoothstep(0.1, 0.3, fs));
+    // 每版深淺：整層一致的成分（同一天夯的土，遠看是水平分層）為主、單版成分為輔，避免像錯縫砌塊
+    float tone = 0.65 * (hash13(vec3(li, 0.0, 5.0)) - 0.5) + 0.35 * (hash13(vec3(li, floor(sp), 3.0)) - 0.5);
+    // 夾板接縫在夯土上只是淡淡的豎痕；版與版之間的水平陰影與分層深淺才是版築遠看的主要紋理
+    c *= (1.0 + 0.34 * tone * vert) * (1.0 - vert * (0.06 * joint + 0.28 * bulge * bed));
   }
 #endif
   // 2. 牆腳髒污：離下方台面 hb 公尺；上緣 0.4~1.3 m 不規則

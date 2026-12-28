@@ -8,8 +8,10 @@
 //   6. 人物照片材質（hc-tex-figs）：figtex.js 每層的顏色、法線、粗糙度貼圖都在；城樓人物材質、士兵與騎兵的每個部位都有對應。
 //      另核對（review r4）：FigLacquer 只有青銅甲釘是金屬（文官的笏不是）；figPlatformPatch 找不到 shader 錨點時丟錯；
 //      人物材質（PLATFORM_FIG）與建築材質（WEATHER）不重疊。
-//   7. 建築材質（hc-tex-arch）：weathering.js WEATHER 表的每個材質在 platform.glb／clock.glb 內都有顏色與法線貼圖、不退化的 UV；meta.json 有台面高度 levels。
+//   7. 建築材質（hc-tex-arch）：weathering.js WEATHER 表的每個材質在 platform.glb／clock.glb 內都有顏色與法線貼圖、不退化的 UV；meta.json 有台面高度 levels；
+//      版築格網（weathering.js WX_GRID）與 tower.py 的版塊幾何一致。
 //      UV 以公尺為單位：UV 面積 / 實際面積 < 0.25 的三角形算退化（texel 拉長 4 倍以上，含面積 0）；屋瓦沿坡向上 +v（review r4 第 4 項）。
+//   8. 鼓樓朱漆柱（extras.py cyl_obj）側面的頂點法線水平（端面與側面不共用頂點平滑）。
 // 用法：node scripts/test_hc_figures.mjs [glb 資料夾]（預設 public/scenes/human_computer）
 //       BLENDER=/path/to/Blender 可覆寫 Blender 路徑；找不到 Blender 時第 5 節記為 FAIL
 import fs from 'node:fs';
@@ -433,6 +435,15 @@ console.log('=== 7. 建築材質：貼圖、UV 與風化表 ===');
       if (roof) check(roof.n >= 20 && roof.wrong === 0, `${file} ${m.name}：${roof.n} 個屋坡大三角形中瓦片沿坡向上不是 +v（上下顛倒或對摺）${roof.wrong} 個（需 0）`);
     });
   }
+  // 版築格網：weathering.js 畫版色與版縫的 WX_GRID 須與 tower.py 建版塊幾何的 LIFT0、LIFT、PANEL_L 相同（錯開時版色與版塊不對齊）
+  {
+    const { WX_GRID } = await import('../src/scenes/human_computer/weathering.js');
+    const src = fs.readFileSync(path.join(HERE, '../../blender/scenes/human_computer/tower.py'), 'utf8');
+    const m = src.match(/^LIFT0, LIFT, PANEL_L = ([\d.]+), ([\d.]+), ([\d.]+)$/m);
+    const py = m ? m.slice(1).map(Number) : null;
+    check(py && WX_GRID && py[0] === WX_GRID.lift0 && py[1] === WX_GRID.lift && py[2] === WX_GRID.panel,
+      `版築格網 tower.py ${JSON.stringify(py)} 與 weathering.js WX_GRID ${JSON.stringify(WX_GRID)} 一致`);
+  }
   const missing = WEATHER ? Object.keys(WEATHER).filter((k) => !found.has(k)) : [];
   check(WEATHER !== null && missing.length === 0, `WEATHER 表的材質都在 glb 內（找不到：${JSON.stringify(missing)}）`);
   // 人物材質（figtex.js PLATFORM_FIG）與建築材質（WEATHER）兩者都改 color／roughness 的 chunk，名稱不可重疊
@@ -440,6 +451,37 @@ console.log('=== 7. 建築材質：貼圖、UV 與風化表 ===');
   const { PLATFORM_FIG } = await import('../src/scenes/human_computer/figtex.js');
   const both = WEATHER ? Object.keys(PLATFORM_FIG).filter((k) => WEATHER[k]) : ['?'];
   check(both.length === 0, `PLATFORM_FIG 與 WEATHER 沒有共同的材質名（重疊：${both.join('、') || '無'}）`);
+}
+
+console.log('=== 8. 鼓樓朱漆柱的頂點法線：側面水平（不與端面共用頂點平滑）===');
+{
+  // ClockColumn（extras.py cyl_obj 的柱身與同材質的闌額）：側面三角形（面法線 |n.y| < 0.2）的頂點法線也須水平。
+  // 舊版柱身與端面共用頂點又平滑著色，側面頂點法線上下傾斜約 45°（|n.y| 0.6~0.8），柱面光照像鼓起來。
+  // 柱子收分 0.24 → 0.21 m／4.15 m，真正的側面法線 |n.y| ≈ 0.007；門檻 0.1
+  const file = path.join(DIR, 'clock.glb');
+  const b = fs.readFileSync(file);
+  const j = JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString());
+  const mi = j.materials.findIndex((m) => m.name === 'ClockColumn');
+  const names = j.meshes.filter((m) => m.primitives.some((p) => p.material === mi)).map((m) => m.name);
+  const clockMeshes = readGlb(file);
+  let side = 0, tilted = 0, worst = 0;
+  for (const name of names) {
+    const m = clockMeshes[name];
+    for (let t = 0; t < m.I.length; t += 3) {
+      const [a, c, d] = [m.I[t], m.I[t + 1], m.I[t + 2]];
+      const n = cross(sub(vtx(m, c), vtx(m, a)), sub(vtx(m, d), vtx(m, a)));
+      const len = Math.hypot(...n);
+      if (len < 1e-9 || Math.abs(n[1] / len) >= 0.2) continue;
+      side++;
+      for (const i of [a, c, d]) {
+        const ny = Math.abs(m.N[3 * i + 1]);
+        worst = Math.max(worst, ny);
+        if (ny > 0.1) { tilted++; break; }
+      }
+    }
+  }
+  check(mi >= 0 && side > 100 && tilted === 0,
+    `clock.glb ClockColumn（網格 ${names.join('、') || '無'}）：${side} 個側面三角形中頂點法線 |n.y| > 0.1 的 ${tilted} 個（需 0；最大 |n.y| ${worst.toFixed(2)}）`);
 }
 
 console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');

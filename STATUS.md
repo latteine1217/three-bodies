@@ -263,6 +263,13 @@
       找不到現成的寫實秦始皇（十二旒冕）與秦代文官，需以 MPFB2 人體＋古裝網格＋自建冠冕組合。使用者決定（2026-12-28）：只用免登入素材。
       → 人物：0 A.D. 漢代步兵與馬、MPFB2／MakeHuman CC0 人體＋自建冠冕；建築：ambientCG／Poly Haven 層理土、石板貼圖，
       斗拱、鴟尾、石階等構件在 Blender 依考古比例自建；地景：Poly Haven 碎石、乾草、灌木與 DEM。
+    - w-hc-polish-arch（分支 agent/hc-polish-arch，未合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
+      版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
+      土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
+      一斗三升＋人字栱；殿內床榻、几案、屏風、燈、熏爐、兵器架與帷幔，門扇半開；建築與禮器青銅用暗綠褐鏽色（AGED_BRONZE），人物佩件不變。鼓樓同一套構件（tower.Acc），
+      朱漆柱側面法線修正（test_hc_figures 第 8 節，舊 glb FAIL）。貼圖：ambientCG Ground100（夯土）、Poly Haven
+      stone_pavers、clay_plaster（CC0）。platform.glb 46.0→55.2 MB（368k→500k 三角形，含人物），clock.glb 22.2→25.3 MB
+      （15.5k→40.1k）。bench 量測時 GPU 有其他負載（主線兩次相差達 1.5 倍），正式效能待 GPU 空閒時量。
     - 2026-12-28 晚：Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效，Downloads 正常）；使用者在系統設定重設後恢復。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
