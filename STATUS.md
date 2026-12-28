@@ -220,7 +220,13 @@
       public/common/textures，已同步到主 repo。舊的 concrete_layers、oak_wood_planks、grey_roof_tiles_02、dark_wood、
       clay_roof_tiles_02、excavated_soil_wall 已無引用，仍留在主 repo（未追蹤，刪除待確認）。
     - 人物貼圖 w-hc-tex-figs：object-space triplanar、DataArrayTexture 6 層（麻、緞、皮革、漆、皮膚代用、馬毛）。
-      驗收退回：旗面在 5 m 外變雜訊（疑 DataArrayTexture 無 mipmap），修正中。
+      已合併（c882f6a）。旗面雜訊的原因是放下的旗被壓到 1/10 寬、剛體假設的凹凸被放大，士兵旗面改回素面（mipmap 正常）。
+    - 旗色依原著已合併（b894032）：內存多色旗、顯示陣列綠色進度條／紅色警報／各色標誌；快取、插件、浮點、騎兵黑白。
+    - 效能疑點：同時段交替量，合併人物材質與旗色前後，幀 600 約 29 → 35 ms、1850 約 27 → 32 ms（機器整體偏慢，3300 兩者都約
+      39 ms）。待審查 rv-review-hc-r4（agy，等使用者登入 t11h）找出成本來源，之後派 worker 優化。
+    - test_hc_interact「沿格線走道前進 3 s」偶發失敗（依幀率），重跑即過；應改成依模擬時間判定。
+    - 錄 v6 中（renders/web_hc_frames_v6），完成後刪 v5 mp4 與 v6 PNG。
+    - 使用者：這批做完後準備下一個場景。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v4 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
