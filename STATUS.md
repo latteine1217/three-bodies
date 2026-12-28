@@ -260,7 +260,10 @@
     - 素材調查完成（~/.local/state/agent-team/runs/assets-figures/、assets-arch-env/ 的 result.md，抽查 Sketchfab API 授權屬實）：
       免登入可用：0 A.D. 漢代步兵與馬（CC-BY-SA 3.0）、MPFB2／MakeHuman（CC0）、Poly Haven／ambientCG 貼圖與散布物、DEM。
       最好的寫實素材（兵馬俑掃描、斗拱、鴟尾、石階、鼎、寫實馬、先秦直裾）在 Sketchfab，下載需使用者登入。
-      找不到現成的寫實秦始皇（十二旒冕）與秦代文官，需以 MPFB2 人體＋古裝網格＋自建冠冕組合。待使用者決定 Sketchfab 是否手動下載。
+      找不到現成的寫實秦始皇（十二旒冕）與秦代文官，需以 MPFB2 人體＋古裝網格＋自建冠冕組合。使用者決定（2026-12-28）：只用免登入素材。
+      → 人物：0 A.D. 漢代步兵與馬、MPFB2／MakeHuman CC0 人體＋自建冠冕；建築：ambientCG／Poly Haven 層理土、石板貼圖，
+      斗拱、鴟尾、石階等構件在 Blender 依考古比例自建；地景：Poly Haven 碎石、乾草、灌木與 DEM。
+    - 2026-12-28 晚：Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效，Downloads 正常）；使用者在系統設定重設後恢復。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角
     43°→22° 重映射）；同一張照片產生穹頂、霾色 cube（mip 7 加方位平滑，避免小雲在遠方地面拉出直紋）與 PMREM 環境光。
