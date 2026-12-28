@@ -708,6 +708,29 @@ class Surf:
         n = best[1] if best[1].dot(direction) < 0 else -best[1]
         return best[0], n
 
+    def plus(self, tree):
+        """多加一個 BVH（例如人體本身：衣面沒蓋到的地方改貼皮膚）的新 Surf。"""
+        s = Surf()
+        s.trees = self.trees + [tree]
+        return s
+
+    def outer_radius(self, axis_pt, z, d, gap=0.04, reach=0.6):
+        """自軸心 (axis_pt, z) 沿水平方向 d 往外，連續各層衣面中最外一層的半徑：相鄰兩層相隔超過 gap 就停
+        （軀幹前垂著的前臂、袖子不算進腰帶，review hc-polish-r3 第 2 項）。都沒碰到回傳 None。"""
+        o = Vector((axis_pt[0], axis_pt[1], z))
+        r, t = None, 0.0
+        while t < reach:
+            best = None
+            for tr in self.trees:
+                p, _, _, dist = tr.ray_cast(o + d * t, d, reach - t)
+                if p is not None and (best is None or dist < best):
+                    best = dist
+            if best is None or (r is not None and t + best - r > gap):
+                break
+            r = t + best
+            t = r + 1e-4
+        return r
+
     def onto(self, p, axis_pt, out=0.005, reach=0.6):
         """把 p 沿「自軸心 axis_pt 往外」的水平方向投到最外層衣面，外推 out。"""
         d = Vector((p[0] - axis_pt[0], p[1] - axis_pt[1], 0.0))
@@ -743,16 +766,14 @@ def ribbon(acc, mat, surf, path, width, axis_pt, color, out=0.005, n_across=3):
 
 
 def band(acc, mat, surf, axis_pt, z0, z1, color, out=0.006, n=48, rows=3, bulge=0.0):
-    """繞軀幹一圈的帶（腰帶、大帶）：每個方位投到 z0~z1 之間最外層衣面的最大半徑，外推 out。"""
+    """繞軀幹一圈的帶（腰帶、大帶）：每個方位取 z0~z1 之間貼著軀幹的最外層衣面半徑（Surf.outer_radius），外推 out。"""
     rad = []
     for i in range(n):
         a = 2 * math.pi * i / n
         d = Vector((math.cos(a), math.sin(a), 0))
         r = 0.0
         for z in np.linspace(z0, z1, 4):
-            h = surf.hit(Vector((axis_pt[0], axis_pt[1], z)) + d * 0.6, -d)
-            if h is not None:
-                r = max(r, (Vector((h[0].x - axis_pt[0], h[0].y - axis_pt[1], 0))).length)
+            r = max(r, surf.outer_radius(axis_pt, z, d) or 0.0)
         rad.append(r + out)
     pts = []
     for k in range(rows + 1):
@@ -952,6 +973,9 @@ def collar(acc, mat, surf, body, color, width=0.05, depth=0.2, out=0.006, cross=
     N = body.pt("neck_01")
     zc = N.z
     c = (N.x, N.y)
+    # 頸後起點高過上衣領口時射線碰不到衣面：加上人體表面，改貼在頸部皮膚外（否則停在原始座標、懸空在頸後 5 cm，
+    # review hc-polish-r3 第 2 項）
+    surf = surf.plus(body.bvh)
     path = [(0.0, N.y - 0.09, zc + 0.01), (-0.06, N.y - 0.06, zc + 0.01), (-0.075, N.y + 0.0, zc - 0.005),
             (-0.055, N.y + 0.07, zc - 0.04)]
     path += [(-0.055 + (cross + 0.055) * t, N.y + 0.1, zc - 0.04 - depth * t) for t in np.linspace(0.12, 1.0, 9)]
@@ -1065,23 +1089,27 @@ def emperor():
         sweep_path = [(s * 0.072, cy, top - 0.03), (s * (f.half_w + 0.004), f.eye.y - 0.04, f.eye.z - 0.04),
                       (s * 0.055, f.eye.y - 0.02, f.lip_bot - 0.025), tuple(chin)]
         tower.sweep(acc, CLOTH, sweep_path, [0.0028] * 4, [0.0028] * 4, n=5, color=VERMILION)  # 纓
-    # 長劍：佩於左腰（-X），劍首向前上，鞘斜向後下。寬袖垂在左腰前，劍柄、劍首不可穿過袖面（原本青銅劍首在胸前
-    # 戳出袖子正面，review hc-polish 第 5 項；漆鞘往後穿出袖子背面是袖子搭在鞘上，不算）。在原位置附近找與兩袖都不相交的
-    trees = [BVHTree.FromBMesh(s) for s in sleeves]
-    cands = [(gx, gy, tilt) for gx in (-0.24, -0.28, -0.32, -0.36, -0.2) for gy in (0.1, 0.04, -0.02, -0.08, -0.14)
-             for tilt in (0.0, 0.15, 0.3, 0.45)]
-    cands.sort(key=lambda c: abs(c[0] + 0.24) + abs(c[1] - 0.1) + 0.3 * c[2])
-    for gx, gy, tilt in cands:
-        guard = Vector((gx, gy, zw - 0.04))
-        tip = Vector((gx - 0.08, gy - 0.82, 0.05 + tilt))
+    # 長劍：佩於左腰（-X），劍首向前上，鞘斜向後下。護手貼在左腰衣面外（自軀幹軸心往外投到衣面）：
+    # 劍柄、劍首不可穿過寬袖面（原本青銅劍首在胸前戳出袖子正面，review hc-polish 第 5 項；漆鞘往後穿出袖子背面是袖子
+    # 搭在鞘上，不算），也不可為了避開袖子而離開腰際（外推到 x = −0.36 時整把劍懸空，review hc-polish-r3 第 1 項）。
+    # 依序試腰側往後、往下、劍尖抬高的位置，取第一個劍柄與兩袖、衣身都不相交的（劍首不可插進胸前的衣身）
+    trees = [BVHTree.FromBMesh(s) for s in sleeves] + surf.trees
+    # out：護手中心離衣面 5~8 cm（護手半寬 4.5 cm，最近一面離衣面 ≤ 3.5 cm）；tx：鞘尖往內 8 cm 或正後方（劍柄不朝胸前偏）
+    cands = [(gy, dz, tilt, out, tx) for gy in (0.1, 0.04, -0.02, -0.08, -0.14) for dz in (0.0, -0.06, -0.12)
+             for tilt in (0.0, 0.15, 0.3) for out in (0.05, 0.065, 0.08) for tx in (-0.08, 0.0)]
+    cands.sort(key=lambda c: abs(c[0] - 0.1) + abs(c[1]) + 0.3 * c[2] + (c[3] - 0.05) + 0.5 * abs(c[4] + 0.08))
+    for gy, dz, tilt, out, tx in cands:
+        guard, _ = surf.onto((-0.2, gy, zw - 0.04 + dz), c, out=out)
+        tip = guard + Vector((tx, -0.82, 0.0))
+        tip.z = 0.05 + tilt
         tmp = tower.Acc()
         sword(tmp, guard, tip, scabbard=False)
         hit = sum(len(BVHTree.FromBMesh(tmp._bm(m)[0]).overlap(t)) for m in tmp.parts for t in trees)
         if hit == 0:
             break
     else:
-        raise RuntimeError("皇帝佩劍：所有候選位置的劍柄都與寬袖相交")
-    print(f"=== emperor sword: guard ({gx}, {gy}), tilt {tilt} ===")
+        raise RuntimeError("皇帝佩劍：腰側所有候選位置的劍柄都與寬袖或衣身相交")
+    print(f"=== emperor sword: guard ({guard.x:.3f}, {guard.y:.3f}, {guard.z:.3f}), tilt {tilt}, out {out}, tip x {tx} ===")
     sword(acc, guard, tip)
     return acc
 
@@ -1173,7 +1201,9 @@ def armor(acc, b, zw, tunic, plates_on=True, lo=False):
     """秦俑式甲士的身體：交領長襦（窄袖）與下擺（模擬，及膝）、札甲（甲片、朱色綴繩襯底）與披膊、皮帶與帶鉤、
     行縢與方口履、盆領。lo = 傳令兵的低面數版（無甲片，甲衣以頂點色畫出列）。回傳衣面。"""
     knee = b.pt("calf_l").z
-    up = upper(b, zw, "narrow", offset=0.022, min_d=0.014, smooth=25, neck=-0.01)
+    # 窄袖口開 rim：否則袖口沿前臂回縮，手腕與袖口之間空 2.3~2.5 cm（review hc-polish-r3 第 3 項）。傳令兵（lo）在中遠景、
+    # 整個人體減面，不開
+    up = upper(b, zw, "narrow", offset=0.022, min_d=0.014, smooth=25, neck=-0.01, rim=not lo)
     body_collider(b)
     n, rows = (28, 6) if lo else (64, 16)
     sk = skirt(b, zw, zw - knee + 0.03, flare=0.32, n=n, rows=rows, frames=80, bending=1.5, seed=3.0)

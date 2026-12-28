@@ -282,6 +282,9 @@
       皇帝開了上衣腋下反面變多）；皇帝佩劍避開寬袖、文官袖不再出尖刺；旗手旗桿落地；人物網格無孤立頂點
       （build 時檢查，有就丟錯）；版築遠景淡出逐版明暗與鼓出、切向不再偏 1e-5（test_hc_render earthfar 幀間穩定度、
       test_hc_figures 第 7 節以 glb 版塊頂點核對豎縫）。platform.glb 70.2 MB、729k 三角形；clock.glb 三角形數不變。
+      複審（review-hc-polish-r3，4 項）Round 4 修正：皇帝佩劍貼回左腰（護手投到衣面外 5~8 cm，劍柄避開寬袖與衣身）；
+      band() 只取貼著軀幹的連續衣層、collar() 碰不到衣面時貼頸部皮膚（華蓋侍從腰帶前凸、侍從與文官領緣懸空）；
+      armor() 窄袖開 rim（衛士、信號官手腕）；灰漿條前後多伸 1 cm（中途平台前緣貫通孔）。檢查在 test_hc_figures 第 9、10 節。
     - 打磨派工（2026-12-28 晚）：w-hc-polish-arch（t120：夯土層理、台基散水、真踏步、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線）、
       w-hc-polish-court（t121：城樓近景人物換 MPFB2／CC0 寫實人體＋秦漢服飾，新檔 figures.py）。士兵與騎兵（0 A.D.）、
       地景散布與 DEM 遠景等 w-hc-web-artifacts（army.js）合併後再派。

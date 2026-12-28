@@ -578,6 +578,8 @@ console.log('=== 9. 城樓人物與鼓樓的離線幾何（review hc-polish 第 
     }
   }
 
+  // 門檻：修正後腰帶比值最大 1.37、小布件最遠 4.1 cm；舊版 1.87／2.19、5.8~5.9 cm
+  const BELT_RATIO = 1.6, FLOAT_MAX = 0.05;
   // 人物站位（figures.py build_figures；城樓局部座標 x、y、繞 z 轉角）。glb 網格座標 = (x, z, −y)，台頂 y = 28
   const TOP = 28, ex = 0, ey = 22.6;
   const FIGS = {
@@ -594,6 +596,63 @@ console.log('=== 9. 城樓人物與鼓樓的離線幾何（review hc-polish 第 
     return [dx * Math.cos(a) - dy * Math.sin(a), dx * Math.sin(a) + dy * Math.cos(a), p[1] - TOP];
   };
   const near = (name, p, r) => { const q = local(name, p); return Math.hypot(q[0], q[1]) < r; };
+  // 點到三角形距離（Ericson, Real-Time Collision Detection 5.1.5）；退化三角形退回到三頂點的最近距離
+  const ptTri = (p, a, b, c) => {
+    const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
+    const at = (o, u, f) => Math.hypot(...sub(p, o.map((x, i) => x + f * u[i])));
+    let r;
+    if (d1 <= 0 && d2 <= 0) return Math.hypot(...ap);
+    const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return Math.hypot(...bp);
+    const vc = d1 * d4 - d3 * d2;
+    const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp), vb = d5 * d2 - d1 * d6, va = d3 * d6 - d5 * d4;
+    if (d6 >= 0 && d5 <= d6) r = Math.hypot(...cp);
+    else if (vc <= 0 && d1 >= 0 && d3 <= 0) r = at(a, ab, d1 / (d1 - d3));
+    else if (vb <= 0 && d2 >= 0 && d6 <= 0) r = at(a, ac, d2 / (d2 - d6));
+    else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) r = at(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    else { const den = 1 / (va + vb + vc); r = Math.hypot(...sub(p, a.map((x, i) => x + ab[i] * vb * den + ac[i] * vc * den))); }
+    return Number.isFinite(r) ? r : Math.min(...[a, b, c].map((q) => Math.hypot(...sub(p, q))));
+  };
+  // 三角形集合的格子索引：回傳 f(p, rmax) = p 到集合的最近距離（超過 rmax 回傳 rmax）
+  const triIndex = (T, cell = 0.05) => {
+    const G = new Map(), key = (i, j, k) => `${i},${j},${k}`;
+    T.forEach((t, n) => {
+      const lo = [0, 1, 2].map((c) => Math.floor(Math.min(t[0][c], t[1][c], t[2][c]) / cell));
+      const hi = [0, 1, 2].map((c) => Math.floor(Math.max(t[0][c], t[1][c], t[2][c]) / cell));
+      for (let i = lo[0]; i <= hi[0]; i++) for (let j = lo[1]; j <= hi[1]; j++) for (let k = lo[2]; k <= hi[2]; k++) {
+        const kk = key(i, j, k);
+        if (!G.has(kk)) G.set(kk, []);
+        G.get(kk).push(n);
+      }
+    });
+    return (p, rmax) => {
+      let best = rmax;
+      const r = Math.ceil(rmax / cell), c0 = p.map((x) => Math.floor(x / cell));
+      for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) for (let k = -r; k <= r; k++)
+        for (const n of G.get(key(c0[0] + i, c0[1] + j, c0[2] + k)) ?? []) best = Math.min(best, ptTri(p, ...T[n]));
+      return best;
+    };
+  };
+  // 人物的各材質連通塊（局部座標，水平 0.55 m 內：相鄰人物至少隔 1 m）；encl = 外框包住人物軸心（上衣、下裳、腰帶）
+  const figComps = (name) => {
+    const out = [];
+    for (const mat of ['FigSkin', 'Figures', 'FigSilk', 'FigLacquer', 'Bronze']) {
+      const m = Pm[`Platform${mat}`], comp = components(m), G = new Map();
+      for (let t = 0; t < comp.length; t++) {
+        const q = [0, 1, 2].map((k) => local(name, vtx(m, m.I[3 * t + k])));
+        if (!q.every((p) => Math.hypot(p[0], p[1]) < 0.55 && p[2] > -0.05 && p[2] < 2.4)) continue;
+        if (!G.has(comp[t])) G.set(comp[t], []);
+        G.get(comp[t]).push(q);
+      }
+      for (const T of G.values()) {
+        const ps = T.flat(), lo = [0, 1, 2].map((c) => Math.min(...ps.map((p) => p[c]))), hi = [0, 1, 2].map((c) => Math.max(...ps.map((p) => p[c])));
+        out.push({ mat, T, lo, hi, encl: lo[0] < 0 && hi[0] > 0 && lo[1] < 0 && hi[1] > 0 });
+      }
+    }
+    return out;
+  };
+  const COMPS = Object.fromEntries(Object.keys(FIGS).map((n) => [n, figComps(n)]));
+  const isCloth = (c) => c.mat === 'Figures' || c.mat === 'FigSilk';
 
   // 4. 每個主要人物在腳底到 1.6 m 間每 4 mm 的水平切片都有三角形（舊版馮·諾伊曼褲管回縮，鞋與褲之間 8 mm 全空）
   {
@@ -655,12 +714,20 @@ console.log('=== 9. 城樓人物與鼓樓的離線幾何（review hc-polish 第 
   {
     const segTri = (p, q, t) => { const d = sub(q, p), s = rayTri(p, d, ...t); return s > 0 && s < 1; };
     const pick = (mn, name, r, zlo, zhi) => tris(Pm[mn]).filter((t) => t.every((p) => near(name, p, r) && p[1] - TOP > zlo && p[1] - TOP < zhi));
-    const hilt = pick('PlatformBronze', 'emperor', 0.6, 0.7, 1.6), silk = pick('PlatformFigSilk', 'emperor', 0.8, 0.5, 1.7);
-    let hits = 0;
-    for (const A of hilt) for (const B of silk) {
-      for (const [X, Y] of [[A, B], [B, A]]) for (let e = 0; e < 3; e++) if (segTri(X[e], X[(e + 1) % 3], Y)) hits++;
-    }
-    check(hilt.length > 10 && silk.length > 1000 && hits === 0, `皇帝劍柄（${hilt.length} 個青銅三角形）與寬袖（${silk.length} 個）相交 ${hits} 處（需 0）`);
+    // 寬袖 = 不包住軸心的 FigSilk 連通塊；衣身 = 包住軸心的（上衣、下裳）：劍首也不可插進胸前的衣身
+    const hilt = pick('PlatformBronze', 'emperor', 0.6, 0.7, 1.6);
+    const toGlb = (q) => [q[0] + FIGS.emperor[0], q[2] + TOP, -(q[1] + FIGS.emperor[1])];   // 皇帝不轉：局部 → glb
+    const silkC = COMPS.emperor.filter((c) => c.mat === 'FigSilk');
+    const sleeves = silkC.filter((c) => !c.encl).flatMap((c) => c.T.map((t) => t.map(toGlb)));
+    const robeT = silkC.filter((c) => c.encl).flatMap((c) => c.T.map((t) => t.map(toGlb)));
+    const count = (S) => {
+      let n = 0;
+      for (const A of hilt) for (const B of S) for (const [X, Y] of [[A, B], [B, A]]) for (let e = 0; e < 3; e++) if (segTri(X[e], X[(e + 1) % 3], Y)) n++;
+      return n;
+    };
+    const hits = count(sleeves), robeHits = count(robeT);
+    check(hilt.length > 10 && sleeves.length > 1000 && hits === 0 && robeHits === 0,
+      `皇帝劍柄（${hilt.length} 個青銅三角形）與寬袖（${sleeves.length} 個）相交 ${hits} 處、與衣身（${robeT.length} 個）相交 ${robeHits} 處（都需 0）`);
     const asym = [];
     for (const name of ['official0', 'official1', 'official2', 'emperor']) {
       let mx = -1, mn = 1;
@@ -674,6 +741,60 @@ console.log('=== 9. 城樓人物與鼓樓的離線幾何（review hc-polish 第 
       asym.push([name, mx + mn]);
     }
     check(asym.every(([, d]) => Math.abs(d) < 0.04), `雙手居中的人物袖子左右最外緣差：${asym.map(([n, d]) => `${n} ${(100 * d).toFixed(1)} cm`).join('、')}（需 < 4 cm）`);
+  }
+
+  // r3-1. 皇帝佩劍貼在腰際：護手（腰高附近的青銅塊）到衣身（包住軸心的上衣、下裳、大帶；寬袖不算）最近 ≤ 4 cm。
+  //       上一輪為避開寬袖把護手外推到 x = −0.36，整把劍懸空，護手離衣身 14.7 cm
+  {
+    const C = COMPS.emperor, robe = triIndex(C.filter((c) => isCloth(c) && c.encl).flatMap((c) => c.T));
+    const guard = C.filter((c) => c.mat === 'Bronze' && c.hi[2] < 1.4).sort((a, b) => Math.abs(a.lo[2] - 0.95) - Math.abs(b.lo[2] - 0.95))[0];
+    let d = 0.3;
+    for (const p of guard?.T.flat() ?? []) d = Math.min(d, robe(p, 0.3));
+    check(guard && d <= 0.04, `皇帝佩劍護手（z ${guard?.lo[2].toFixed(2)} m）到衣身最近 ${(100 * d).toFixed(1)} cm（需 ≤ 4 cm）`);
+  }
+
+  // r3-2a. 腰帶貼著軀幹：包住軸心、高 < 0.1 m、在 0.75~1.25 m 的布帶，最大半徑 / 中位半徑 ≤ BELT_RATIO。
+  //        上一輪華蓋侍從的腰帶把垂在腹前的前臂一起圍進去，前凸 14 cm（比值 1.87）
+  // r3-2b. 頸部到腰的小布件（領緣、腰帶、綬、蔽膝；< 800 三角形、0.5~1.62 m）每個頂點離人物其他網格 ≤ FLOAT_MAX。
+  //        上一輪華蓋侍從與三名文官的領緣頸後一段碰不到上衣、停在原始座標，懸空 5.8 cm
+  {
+    const ratios = [], floats = [];
+    for (const [name, C] of Object.entries(COMPS)) {
+      for (const c of C.filter((c) => isCloth(c) && c.encl && c.hi[2] - c.lo[2] < 0.1 && c.lo[2] > 0.75 && c.hi[2] < 1.25)) {
+        const r = c.T.flat().map((p) => Math.hypot(p[0], p[1])).sort((a, b) => a - b);
+        ratios.push([name, r.at(-1) / r[r.length >> 1]]);
+      }
+      for (const c0 of C.filter((c) => isCloth(c) && c.T.length < 800 && c.lo[2] > 0.5 && c.hi[2] < 1.62)) {
+        const nn = triIndex(C.filter((c) => c !== c0).flatMap((c) => c.T));
+        let w = 0;
+        for (const p of c0.T.flat()) w = Math.max(w, nn(p, 0.12));
+        floats.push([name, `${c0.lo[2].toFixed(2)}~${c0.hi[2].toFixed(2)} m`, w]);
+      }
+    }
+    const badR = ratios.filter(([, r]) => r > BELT_RATIO), badF = floats.filter(([, , w]) => w > FLOAT_MAX);
+    check(ratios.length >= 10 && badR.length === 0,
+      `${ratios.length} 條腰帶最大／中位半徑 ≤ ${BELT_RATIO}（最大 ${Math.max(...ratios.map(([, r]) => r)).toFixed(2)}${badR.length ? '；超過：' + badR.map(([n, r]) => `${n} ${r.toFixed(2)}`).join('、') : ''}）`);
+    check(floats.length >= 20 && badF.length === 0,
+      `${floats.length} 個頸到腰的小布件離其他網格最遠 ${(100 * Math.max(...floats.map(([, , w]) => w))).toFixed(1)} cm（需 ≤ ${100 * FLOAT_MAX} cm${badF.length ? '；超過：' + badF.map(([n, z, w]) => `${n} ${z} ${(100 * w).toFixed(1)} cm`).join('、') : ''}）`);
+  }
+
+  // r3-3. 窄袖人物的手腕接著袖口：兩手（FigSkin 第二、三大的連通塊）到衣面（下裳、腰帶等腰以下包住軸心的除外：
+  //       垂在身側的手本來就挨著下裳）最近 ≤ 2 cm。水平切片抓不到：手腕與軀幹同高。上一輪衛士與信號官袖口回縮，斷 2.3~2.5 cm；
+  //       修正後 1.1~1.5 cm 是袖口離手腕的徑向餘隙（窄袖推離人體 min_d 1.4 cm），不是袖口回縮
+  {
+    const res = [];
+    for (const name of ['guard0', 'guard1', 'guard2', 'guard3', 'signal_officer', 'canopy_bearer', 'newton', 'von_neumann']) {
+      const C = COMPS[name], skins = C.filter((c) => c.mat === 'FigSkin').sort((a, b) => b.T.length - a.T.length);
+      const nn = triIndex(C.filter((c) => isCloth(c) && !(c.encl && c.hi[2] < 1.15)).flatMap((c) => c.T));
+      for (const h of skins.slice(1, 3)) {
+        let d = 0.1;
+        for (const p of h.T.flat()) d = Math.min(d, nn(p, 0.1));
+        res.push([name, h.hi[2], d]);
+      }
+    }
+    const bad = res.filter(([, , d]) => d > 0.02);
+    check(res.length === 16 && bad.length === 0,
+      `8 名窄袖人物 16 隻手到袖口最近 ≤ 2 cm（最大 ${(100 * Math.max(...res.map(([, , d]) => d))).toFixed(2)} cm${bad.length ? '；超過：' + bad.map(([n, z, d]) => `${n}（手高 ${z.toFixed(2)} m）${(100 * d).toFixed(2)} cm`).join('、') : ''}）`);
   }
 
   // 7. 旗桿底著地：PlatformWood 中高 > 5 m、粗 < 15 cm 的直立連通塊（16 名旗手的大旗），桿底到下方台面 ≤ 1 cm
@@ -696,6 +817,69 @@ console.log('=== 9. 城樓人物與鼓樓的離線幾何（review hc-polish 第 
     }
     check(n >= 16 && bad.length === 0, `${n} 支大旗旗桿的桿底著地（不著地：${bad.slice(0, 4).join('；') || '無'}${bad.length > 4 ? ` 等 ${bad.length} 支` : ''}）`);
   }
+}
+
+console.log('=== 10. 南面大階梯的踏面沒有貫通孔（review hc-polish-r3 第 4 項）===');
+{
+  // 沿階梯每 2 mm 一條東西向的線（城樓局部 y −54.32 ~ −4.5，x ±4.95：兩端與垂帶之間的 6 mm 是設計的縫，不在內；
+  // 第一階鼻緣下與階前月台的石縫底下是地形（不在 platform.glb），落差 ≤ 0.25 m，不在內），
+  // 取線上朝上的面（建築材質）組成頂面輪廓：沒有面、或比整條線的中位高度低 0.3 m 以上（超過一階 0.245 m）的一段即為孔
+  //（貼地射線會掉下去；鼻緣下 4 mm 帶落到下一階的踏面不算）。
+  // 舊版中途平台前緣 4 mm 帶上有 3 道石縫直通地面
+  const P = readGlb(path.join(DIR, 'platform.glb'));
+  const T = [];
+  for (const [name, m] of Object.entries(P)) {
+    if (/Fig|Bronze|Banner/.test(name)) continue;
+    for (let t = 0; t < m.I.length; t += 3) {
+      const q = [0, 1, 2].map((k) => vtx(m, m.I[t + k]));
+      const n = cross(sub(q[1], q[0]), sub(q[2], q[0])), len = Math.hypot(...n);
+      if (len < 1e-12 || n[1] / len < 0.7) continue;
+      if (Math.max(...q.map((p) => p[0])) < -4.95 || Math.min(...q.map((p) => p[0])) > 4.95) continue;
+      if (Math.max(...q.map((p) => p[2])) < 4.5 || Math.min(...q.map((p) => p[2])) > 54.32) continue;
+      T.push(q);
+    }
+  }
+  const BIN = 0.01, bins = new Map();
+  T.forEach((q, i) => {
+    const zs = q.map((p) => p[2]);
+    for (let b = Math.floor(Math.min(...zs) / BIN); b <= Math.floor(Math.max(...zs) / BIN); b++) {
+      if (!bins.has(b)) bins.set(b, []);
+      bins.get(b).push(i);
+    }
+  });
+  const holes = [];
+  let lines = 0;
+  for (let zc = 4.5 + 0.001; zc < 54.32; zc += 0.002) {
+    lines++;
+    const segs = [];   // [x0, x1, h]
+    for (const i of bins.get(Math.floor(zc / BIN)) ?? []) {
+      const q = T[i], pts = [];
+      for (let e = 0; e < 3; e++) {
+        const a = q[e], b = q[(e + 1) % 3];
+        if ((a[2] - zc) * (b[2] - zc) > 0 || a[2] === b[2]) continue;
+        const t = (zc - a[2]) / (b[2] - a[2]);
+        pts.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+      }
+      if (pts.length < 2) continue;
+      const xs = pts.map((p) => p[0]);
+      segs.push([Math.min(...xs), Math.max(...xs), Math.max(...pts.map((p) => p[1]))]);
+    }
+    const cuts = [...new Set([-4.95, 4.95, ...segs.flatMap((g) => [g[0], g[1]]).filter((x) => x > -4.95 && x < 4.95)])].sort((a, b) => a - b);
+    const prof = [];
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const xm = (cuts[k] + cuts[k + 1]) / 2;
+      let h = -Infinity;
+      for (const g of segs) if (g[0] <= xm && xm <= g[1]) h = Math.max(h, g[2]);
+      prof.push([cuts[k], cuts[k + 1], h]);
+    }
+    const hs = prof.filter((p) => p[2] > -Infinity).flatMap((p) => Array(Math.max(1, Math.round((p[1] - p[0]) * 100))).fill(p[2])).sort((a, b) => a - b);
+    const med = hs.length ? hs[hs.length >> 1] : -Infinity;
+    for (const [x0, x1, h] of prof) {
+      if (x1 - x0 > 5e-4 && h < med - 0.3) holes.push(`局部 y ${(-zc).toFixed(3)}、x ${x0.toFixed(3)}~${x1.toFixed(3)}（${h === -Infinity ? '下方無面' : `低 ${(med - h).toFixed(2)} m`}）`);
+    }
+  }
+  check(T.length > 1000 && holes.length === 0,
+    `${lines} 條線（${T.length} 個朝上的面）：貫通孔 ${holes.length} 段${holes.length ? '：' + [...new Set(holes.map((h) => h.split('、')[0]))].join(' ') + '；例 ' + holes.slice(0, 2).join('；') : ''}`);
 }
 
 console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');

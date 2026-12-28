@@ -590,8 +590,10 @@ def step(acc, y, z_base, z_top, rng, depth=TREAD):
         zt = z_top - rng.uniform(0.0, 0.008)
         block(acc, "Stone", a0 + g, a1 - g, y, y + depth, z_base, zt - SLAB, skip=("b", "t", "N"), uv=uv)
         block(acc, "Stone", a0 + g, a1 - g, y - NOSE, y + depth, zt - SLAB, zt, uv=uv)
+    # 後端多伸 1 cm（灰漿條自己內縮 4 mm）：中段每階的後緣有高一階的鼻緣蓋著，但一段的末階後面接台面或平台，
+    # 不伸過去會留 4 mm 的貫通孔（review hc-polish-r3 第 4 項）
     for _, x in runs[:-1]:
-        seam_bed(acc, x, g, y - NOSE, y + depth, z_top - SLAB, z_top - 0.008)
+        seam_bed(acc, x, g, y - NOSE, y + depth + 0.014, z_top - SLAB, z_top - 0.008)
 
 
 def seam_bed(acc, x, g, y0, y1, z0, z_low):
@@ -623,8 +625,10 @@ def stair_flight(acc, y_start, z_base, height, rng, landing_at=None):
             for a0, a1 in runs:
                 block(acc, "Stone", a0 + 0.006, a1 - 0.006, y, y + LANDING, z_base, z, skip=("b",),
                       uv=uv_shift(rng.uniform(0, 4), rng.uniform(0, 4)))
+            # 前緣往前多伸 1 cm 到末階的踏面石底下（灰漿條自己前後內縮 4 mm，不伸出去平台前緣會留 4 mm 的貫通孔，
+            # review hc-polish-r3 第 4 項）；頂面比末階最低的踏面（z − 8 mm）再低 4 mm，不冒出踏面
             for _, x in runs[:-1]:
-                seam_bed(acc, x, 0.006, y, y + LANDING, z - SLAB, z)
+                seam_bed(acc, x, 0.006, y - 0.014, y + LANDING, z - SLAB, z - 0.008)
             rail_pts.append(((y, z), (y + LANDING, z)))
             y += LANDING
     for s in (-1, 1):  # 垂帶：頂面高出踏步 0.3 m，順著階梯斜上
