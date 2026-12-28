@@ -1,8 +1,11 @@
 """人列計算機的觀陣台：秦代高台城樓，以及台上的秦始皇與隨從。
 
 依原著第十八章與秦代高台建築自行設計（不參考任何改編作品的美術）：
-  - 三層收分夯土台：夯層貼圖、木壁柱、包磚台基，各層台緣木欄杆；南面中央大階梯（三段，第一段有中途平台）
-  - 台頂主殿：朱漆圓柱立於石柱礎、黑漆樑枋、簡化斗栱、重檐廡殿頂（青灰板瓦＋筒瓦列、正脊、垂脊、瓦當、椽）
+  - 三層收分夯土台：版築（每版 0.9 m 高、上下錯縫）、包磚台基（石土襯、壓面石）、牆腳石砌散水，各層台緣木欄杆；
+    南面中央大石階（三段，第一段有中途平台；踏面石板前緣外挑、每階分數塊石、石垂帶）
+  - 台頂主殿：朱漆圓柱立於石柱礎、黑漆樑枋、柱頭斗栱（一跳華栱、令栱）與補間人字栱、白灰牆與朱漆護壁、銅釘殿門；
+    重檐廡殿頂（筒瓦列與瓦當、數層脊瓦的正脊與垂脊、鴟尾；簷下望板、圓檐椽與方飛椽）；
+    殿內御座（席台、几案、屏風）、青銅燈與博山爐、兵器架、北面帷幔
   - 北面突出的觀台：秦始皇站在最前緣面向方陣；持戟衛士、文官、華蓋侍從、信號官，以及牛頓與馮·諾伊曼
   - 台頂四角青銅大鼎、渾儀與圭表；中層一排旗手、北面兩層台站滿傳令兵（士兵網格）；黑色大旗（秦尚黑）
 所有幾何依材質累積到各自的 bmesh（Acc），最後每種材質一個物件（名稱以 Platform 開頭，export_web 匯出）：
@@ -11,6 +14,7 @@
 """
 
 import math
+import random
 
 import bmesh
 import bpy
@@ -75,6 +79,11 @@ LACQUER = (0.035, 0.03, 0.028)  # 漆甲
 CORD = (0.42, 0.07, 0.05)
 BRONZE = (0.56, 0.37, 0.18)
 VERDIGRIS = (0.20, 0.40, 0.34)
+# 建築與禮器的青銅（鼎、渾儀、燈、熏爐、兵器、門釘）：出土秦器的暗綠褐鏽色，不見金屬本色。
+# 頂點色為線性值：(0.085, 0.062, 0.035) ≈ sRGB (0.32, 0.28, 0.21) 暗褐，(0.045, 0.085, 0.06) ≈ sRGB (0.24, 0.32, 0.27) 暗綠。
+# 人物佩件仍用 BRONZE／VERDIGRIS（另一 worker 的範圍）。
+AGED_BRONZE = (0.085, 0.062, 0.035)
+AGED_VERDIGRIS = (0.045, 0.085, 0.06)
 WHITE = (1.0, 1.0, 1.0)
 
 
@@ -111,7 +120,8 @@ def vcol_material(name, rough, metallic=0.0):
     return mat
 
 
-# 建築材質（CC0 掃描：ambientCG Ground104；Poly Haven rough_wood、brick_wall_08、pavement_01、clay_roof_tiles_02）。
+# 建築材質（CC0：ambientCG Ground100；Poly Haven rough_wood、brick_wall_08、pavement_01、clay_roof_tiles_02、
+# stone_pavers、clay_plaster）。
 # 這裡只給材料本身；大尺度色差、牆腳髒污、雨痕、台面積塵在網頁端依世界座標疊加（weathering.js），
 # 遠看才不會因 mipmap 平均成一片均勻色。
 WOOD_ROT = math.pi / 2  # rough_wood 的木紋沿貼圖 v；轉 90° 後沿 u，與 Acc 的 grain 規則（構件長向為 u）一致
@@ -126,9 +136,13 @@ def lacquer(name, tint, rough):
 
 def make_materials():
     return {
-        # 夯土：黃土掃描（水平層理、礫石與孔洞；ground104_diff 已去飽和 40%，原圖偏橄欖黃）；
-        # 原用灰色混凝土模板紋 × 橘色，遠看像淺色木板
-        "Earth": tex_material("RammedEarth", "ground104", 1.3, tint=(0.85, 0.80, 0.80)),
+        # 夯土：水平層理的侵蝕土（ambientCG Ground100，每張 2 m 約 30 道層理 ≈ 夯層厚）；版築的分版在幾何
+        # （rammed_wall），每版各取一段貼圖。原為 ground104 每 1.3 m 重複一次、加上每 4 m 一根木壁柱，遠看像直條木板
+        "Earth": tex_material("RammedEarth", "ground100", 2.0, tint=(0.95, 0.86, 0.74), normal_strength=0.8),
+        # 石材（Poly Haven stone_pavers 長方石塊）：階梯、垂帶、散水、柱礎、台基壓面石
+        "Stone": tex_material("Stone", "stone_pavers", 2.4, tint=(0.95, 0.92, 0.88)),
+        # 白灰牆（clay_plaster 的 lime 變體：亮度與色相改成石灰牆的米白，保留原圖的抹痕與裂紋）
+        "Plaster": tex_material("Plaster", "clay_plaster", 2.0, tint=(0.92, 0.88, 0.82), diff="lime"),
         # 秦磚：青灰。淺色灰縫在遠處 mipmap 平均後整面泛白，tint 壓暗
         "Brick": tex_material("GreyBrick", "brick_wall_08", 1.9, tint=(0.62, 0.62, 0.65)),
         # 秦代方磚約 0.4 m：pavement_01 一張 8 塊
@@ -211,13 +225,14 @@ class Acc:
                 co = lp.vert.co
                 lp[uvl].uv = (co[a], co[b])
 
-    def build(self, mats, parent):
+    def build(self, mats, parent, prefix="Platform"):
+        """每種材質一個物件 {prefix}{材質鍵}（mats：材質鍵 → bpy 材質；鼓樓以自己的材質與前綴共用這些建模函式）。"""
         objs = []
         for name, (bm, _, _) in self.parts.items():
-            me = bpy.data.meshes.new(f"Platform{name}")
+            me = bpy.data.meshes.new(f"{prefix}{name}")
             bm.to_mesh(me)
             bm.free()
-            o = bpy.data.objects.new(f"Platform{name}", me)
+            o = bpy.data.objects.new(f"{prefix}{name}", me)
             o.data.materials.append(mats[name])
             bpy.context.scene.collection.objects.link(o)
             o.parent = parent
@@ -357,6 +372,64 @@ def place(x, y, z=0.0, rot=0.0):
     return Matrix.Translation((x, y, z)) @ Matrix.Rotation(rot, 4, "Z")
 
 
+def solid(acc, mat, pts, faces, **kw):
+    """凸多面體：依質心把每個面的繞序調成朝外（斗、栱、石塊等手寫頂點的形體不必逐面推繞序）。
+    面法線以 Newell 法求（多邊形可為任意凸 n 邊形）。"""
+    P = [Vector(p) for p in pts]
+    c = sum(P, Vector()) / len(P)
+    out = []
+    for f in faces:
+        n = Vector()
+        for i in range(len(f)):
+            a, b = P[f[i]], P[f[(i + 1) % len(f)]]
+            n += Vector(((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y)))
+        fc = sum((P[i] for i in f), Vector()) / len(f)
+        out.append(tuple(f) if n.dot(fc - c) >= 0 else tuple(reversed(f)))
+    acc.add(mat, pts, out, **kw)
+
+
+HEX_ALL = [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+
+
+def block(acc, mat, x0, x1, y0, y1, z0, z1, skip=(), **kw):
+    """軸向方塊；skip 為省略的面：'b' 底、't' 頂、'S' 南（−y）、'N'、'W'、'E'（看不到的面不建，省三角形）。"""
+    pts = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    keys = ["b", "t", "S", "E", "N", "W"]
+    solid(acc, mat, pts, [f for f, k in zip(HEX_ALL, keys) if k not in skip], **kw)
+
+
+def uv_shift(du, dv):
+    """依面法線主軸投影的公尺 UV（同 Acc 預設）再平移 (du, dv)：每塊石、每版夯土各取一段貼圖，打散重複。"""
+    def f(co, n):
+        ax = max(range(3), key=lambda i: abs(n[i]))
+        a, b = [i for i in range(3) if i != ax]
+        return (co[a] + du, co[b] + dv)
+    return f
+
+
+def split_run(a0, a1, rng, lo, hi, first=1.0):
+    """把 [a0, a1] 分成長 lo~hi 的段（第一段乘 first，用來錯縫）；最後不足 lo/2 的零頭併入前一段。"""
+    cuts, a = [a0], a0
+    k = 0
+    while True:
+        a += rng.uniform(lo, hi) * (first if k == 0 else 1.0)
+        k += 1
+        if a >= a1 - lo / 2:
+            break
+        cuts.append(a)
+    cuts.append(a1)
+    return list(zip(cuts[:-1], cuts[1:]))
+
+
+def prism(acc, mat, prof, o, ax_s, ax_z, ax_w, w0, w1, **kw):
+    """凸多邊形斷面 prof = [(s, z)] 沿 ax_w 自 w0 擠出到 w1（o 為原點；ax_s、ax_z 為斷面的兩軸）。"""
+    o, ax_s, ax_z, ax_w = Vector(o), Vector(ax_s), Vector(ax_z), Vector(ax_w)
+    n = len(prof)
+    pts = [o + ax_s * s + ax_z * z + ax_w * w for w in (w0, w1) for s, z in prof]
+    faces = [tuple(range(n)), tuple(range(n, 2 * n))] + [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+    solid(acc, mat, pts, faces, **kw)
+
+
 # ---------------------------------------------------------------- 夯土台、台階、欄杆
 def railing(acc, p0, p1, h=1.1, post=2.2, baluster=0.32):
     """木欄杆（尋杖、盆唇、地栿三道橫木＋直欞）：p0→p1 為欄杆底線，可傾斜（階梯）。"""
@@ -398,55 +471,129 @@ def rail_edges(acc, x0, x1, y0, y1, z, gaps, inset=0.3):
             railing(acc, (*p, z), (*q, z))
 
 
-def pilasters(acc, x0, x1, y0, y1, z0, z1, skip, every=4.0):
-    """夯土牆面的木壁柱：沿收分斜面、半埋入牆。skip(邊, 座標) 為真時略過（台階、觀台處）。"""
-    zw = z1 - BAND
-    out = BATTER * (zw - z0 - PLINTH[1])  # 台基頂高度處牆面相對牆頂的外凸
-    for key, n, (a0, a1) in (("S", (0, -1), (x0, x1)), ("N", (0, 1), (x0, x1)),
-                             ("W", (-1, 0), (y0, y1)), ("E", (1, 0), (y0, y1))):
-        k = max(1, round((a1 - a0) / every))
-        for i in range(1, k):
-            a = a0 + (a1 - a0) * i / k
-            if skip(key, a):
-                continue
-            if n[1]:
-                yt = y1 if n[1] > 0 else y0
-                top = Vector((a, yt + n[1] * 0.06, zw))
-                bot = Vector((a, yt + n[1] * (out + 0.06), z0 + PLINTH[1]))
-            else:
-                xt = x1 if n[0] > 0 else x0
-                top = Vector((xt + n[0] * 0.06, a, zw))
-                bot = Vector((xt + n[0] * (out + 0.06), a, z0 + PLINTH[1]))
-            beam(acc, "Wood", bot, top, 0.32, 0.22, up=(n[0], n[1], 0), grain=True)
+# 版築的全域格網（與網頁端 weathering.js WX_GRID 相同：版的明暗與版縫畫在同一格上，test_hc_figures 第 7 節核對）：
+# 版界在 z = LIFT0 + k·LIFT（各層牆頂 z1 − BAND = 9.65、18.65、27.65 都在格上），豎縫在沿牆座標
+# s = (s / PANEL_L + 版序 k 的奇偶 × 0.5) 為整數處，s 為網頁世界座標 (x, z) 在牆面水平切向 (−n.z, n.x) 上的投影
+LIFT0, LIFT, PANEL_L = 0.65, 0.9, 3.0
 
 
-def tier(acc, x, y0, y1, z0, z1):
-    """一層夯土台：收分夯土牆＋包磚台基＋台緣磚砌壓沿（其頂面即鋪地的台面）。
-    夯土牆只到壓沿下緣，台面只有一層，不會有上下兩個近乎共面的面在遠處閃爍。"""
+def rammed_wall(acc, x, y0, y1, zw, z_from, rng, origin_y):
+    """收分夯土牆面的版築：每版 LIFT 高、PANEL_L 長，上下版錯半版；各版前凸 1.5~2.5 cm、版的下緣略鼓出，
+    版與版之間留下水平的陰影線與錯開的豎縫（取代舊的木壁柱：遠看不再像一片片直條木板）。版界與豎縫在全域格網上
+    （見 LIFT0），網頁端依同一格網給每版不同的明暗。版是貼在收分台體（rect_frustum）外的薄殼：看不到的背面不建；
+    每版各取一段貼圖（uv_shift）。origin_y：城樓根物件的 y（換算網頁世界座標）。"""
+    def out(z):
+        return BATTER * (zw - z)
+
+    if abs((zw - LIFT0) / LIFT - round((zw - LIFT0) / LIFT)) > 1e-6:
+        raise ValueError(f"牆頂 {zw} 不在版築格網 LIFT0 + k·LIFT 上：網頁端的版色會與幾何錯開")
+    bounds = [zw]
+    while bounds[-1] - LIFT > z_from + 0.05:
+        bounds.append(bounds[-1] - LIFT)
+    bounds.append(z_from)
+    bounds.reverse()
+
+    up = Vector((0, 0, 1))
+    faces = (((0, -1), (0.0, y0), x), ((0, 1), (0.0, y1), x),
+             ((-1, 0), (-x, (y0 + y1) / 2), (y1 - y0) / 2), ((1, 0), (x, (y0 + y1) / 2), (y1 - y0) / 2))
+    for (nx, ny), (cx, cy), half in faces:
+        n = Vector((nx, ny, 0))
+        t = up.cross(n)  # 從牆外看向右
+        C = Vector((cx, cy, 0))
+        s0 = ny * cx - nx * (cy + origin_y)  # 牆面中心的沿牆座標 s；沿 t 前進 a 時 s = s0 − a
+
+        def P(a, z, off, C=C, t=t, n=n):
+            return C + t * a + n * off + up * z
+
+        for za, zb in zip(bounds[:-1], bounds[1:]):
+            gi = math.floor(((za + zb) / 2 - LIFT0) / LIFT)  # 全域版序
+            hm = half + out((za + zb) / 2)
+            # 豎縫：s / PANEL_L + (gi 奇偶) / 2 為整數 → a = s0 − PANEL_L·(m − (gi 奇偶) / 2)
+            off = 0.5 * (gi % 2)
+            m0, m1 = math.ceil((s0 - hm) / PANEL_L + off), math.floor((s0 + hm) / PANEL_L + off)
+            cuts = sorted(s0 - PANEL_L * (m - off) for m in range(m0, m1 + 1))
+            cuts = [c for c in cuts if -hm + 0.3 < c < hm - 0.3]
+            edges = [-hm] + cuts + [hm]
+            runs = list(zip(edges[:-1], edges[1:]))
+            for i, (a0, a1) in enumerate(runs):
+                d = rng.uniform(0.015, 0.025)  # 各版前凸量：差太多時豎縫的錯台比水平版線醒目，像砌石
+                ob, ot = out(za) + d + 0.012, out(zb) + d  # 版的下緣略鼓出：上一版的底在下一版頂之外，形成水平陰影線
+                back = 0.03 + rng.uniform(0.0, 0.01)  # 各版不同：相鄰版的背面頂點不重合（不焊成一塊，法線檢查才有意義）
+                back_b, back_t = out(za) - back, out(zb) - back
+                end0 = i == 0
+                end1 = i == len(runs) - 1
+                ab0 = -(half + ob) if end0 else a0  # 牆角的版延伸到收分斜邊（各 z 不同）
+                at0 = -(half + ot) if end0 else a0
+                ab1 = half + ob if end1 else a1
+                at1 = half + ot if end1 else a1
+                pts = [P(ab0, za, back_b), P(ab1, za, back_b), P(at1, zb, back_t), P(at0, zb, back_t),
+                       P(ab0, za, ob), P(ab1, za, ob), P(at1, zb, ot), P(at0, zb, ot)]
+                solid(acc, "Earth", pts, [(4, 5, 6, 7), (0, 1, 5, 4), (3, 2, 6, 7), (0, 4, 7, 3), (1, 2, 6, 5)],
+                      uv=uv_shift(rng.uniform(0, 4), rng.uniform(0, 4)))
+
+
+def stone_ring(acc, x0, x1, y0, y1, w, za, z_in, z_out, mat="Stone"):
+    """矩形外圍一圈石帶（散水、台基壓面石）：內緣為矩形 [x0, x1] × [y0, y1]、外擴 w；頂面內緣高 z_in、外緣 z_out
+    （散水向外洩水），底 za。四邊各一塊梯形石，角上斜接。"""
+    inner = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    outer = [(x0 - w, y0 - w), (x1 + w, y0 - w), (x1 + w, y1 + w), (x0 - w, y1 + w)]
+    for i in range(4):
+        j = (i + 1) % 4
+        ring = [inner[i], inner[j], outer[j], outer[i]]
+        zt = [z_in, z_in, z_out, z_out]
+        pts = [(a, b, za) for a, b in ring] + [(a, b, z) for (a, b), z in zip(ring, zt)]
+        solid(acc, mat, pts, HEX_ALL[1:])
+
+
+def tier(acc, x, y0, y1, z0, z1, rng, origin_y, apron=1.4):
+    """一層夯土台：收分夯土牆（版築）＋包磚台基（底下石土襯、頂上壓面石）＋台緣磚砌壓沿（其頂面即鋪地的台面）
+    ＋牆腳外一圈石砌散水（apron 寬，接地面或下層台面）。夯土牆只到壓沿下緣，台面只有一層。"""
     zw = z1 - BAND
     out = BATTER * (zw - z0)
     rect_frustum(acc, "Earth", None, -x, x, y0, y1, z0, zw, out)
-    # 台基包磚：牆腳一圈，底部外凸 PLINTH[0]
     po, ph = PLINTH
+    rammed_wall(acc, x, y0, y1, zw, z0 + ph - 0.2, rng, origin_y)
+    # 台基包磚：牆腳一圈，底部外凸 PLINTH[0]
     top_out = BATTER * (zw - z0 - ph) + 0.05
     rect_frustum(acc, "Brick", "Brick", -x - top_out, x + top_out, y0 - top_out, y1 + top_out, z0, z0 + ph,
                  po + out - top_out)
+    # 壓面石：蓋住台基頂與夯土牆腳的交接（外挑 6 cm），夯土版自其下長出
+    ci = BATTER * (zw - z0 - ph) - 0.04
+    stone_ring(acc, -x - ci, x + ci, y0 - ci, y1 + ci, top_out + 0.06 - ci, z0 + ph - 0.03, z0 + ph + 0.11,
+               z0 + ph + 0.1)
+    # 土襯石：台基底一圈外凸 5 cm、高 0.22 m
+    bo = po + out
+    stone_ring(acc, -x - bo + 0.02, x + bo - 0.02, y0 - bo + 0.02, y1 + bo - 0.02, 0.07, z0 - 0.02, z0 + 0.22,
+               z0 + 0.22)
+    # 散水：土襯外向外洩水的石板帶與外緣牙子石
+    a0 = bo + 0.05
+    stone_ring(acc, -x - a0, x + a0, y0 - a0, y1 + a0, apron, z0 - 0.08, z0 + 0.07, z0 + 0.03)
+    stone_ring(acc, -x - a0 - apron, x + a0 + apron, y0 - a0 - apron, y1 + a0 + apron, 0.16, z0 - 0.1, z0 + 0.09,
+               z0 + 0.09)
     # 台緣壓沿：外凸 5 cm 的磚帶，頂面鋪石即台面
     rect_frustum(acc, "Brick", "Paving", -x - 0.05, x + 0.05, y0 - 0.05, y1 + 0.05, zw, z1, 0.0)
 
 
-def step(acc, y, z0, z1, depth=TREAD):
-    """一階：踏面鋪石、踢面與側面用磚，遠看也分得出一階一階。"""
+NOSE = 0.03  # 踏面石板前緣外挑
+SLAB = 0.08  # 踏面石板厚
+
+
+def step(acc, y, z_base, z_top, rng, depth=TREAD):
+    """一階：沿寬度分 3~5 塊石（接縫 1.2 cm），每塊是踢面石（自下方台面升起）上壓一塊前緣外挑 3 cm 的踏面石板，
+    前緣的陰影讓遠看也分得出一階一階。各塊各取一段貼圖、高度差 ±4 mm（踏面高度上限仍為 RISE）。"""
     hw = STAIR_W / 2
-    ring = [(-hw, y), (hw, y), (hw, y + depth), (-hw, y + depth)]
-    pts = [(a, b, z0) for a, b in ring] + [(a, b, z1) for a, b in ring]
-    acc.add("Brick", pts, QUAD_FACES[2:])
-    acc.add("Paving", pts[4:], [(0, 1, 2, 3)])
+    g = 0.006
+    for a0, a1 in split_run(-hw, hw, rng, 1.6, 3.2, first=rng.uniform(0.4, 1.0)):
+        uv = uv_shift(rng.uniform(0, 4), rng.uniform(0, 4))
+        zt = z_top - rng.uniform(0.0, 0.008)
+        block(acc, "Stone", a0 + g, a1 - g, y, y + depth, z_base, zt - SLAB, skip=("b", "t", "N"), uv=uv)
+        block(acc, "Stone", a0 + g, a1 - g, y - NOSE, y + depth, zt - SLAB, zt, uv=uv)
 
 
-def stair_flight(acc, y_start, z_base, height, landing_at=None):
+def stair_flight(acc, y_start, z_base, height, rng, landing_at=None):
     """南面中央階梯一段：自 y_start 向北升 height。landing_at = 中途平台高度（相對 z_base）。
-    每階一個方塊（只到自己的踏面寬，側面不重疊、沒有 z-fighting），兩側磚砌垂帶與木欄杆。回傳終點 y。"""
+    每階只到自己的踏面寬（沒有 z-fighting）；兩側石砌垂帶：帶身＋頂上順坡的垂帶石（兩側各外挑 4 cm）、
+    前端立面的象眼石，垂帶上木欄杆。回傳終點 y。"""
     parts = [height] if landing_at is None else [landing_at, height - landing_at]
     y, z = y_start, z_base
     hw = STAIR_W / 2
@@ -456,36 +603,47 @@ def stair_flight(acc, y_start, z_base, height, landing_at=None):
         rise = h / n
         y_a, z_a = y, z
         for i in range(n):
-            step(acc, y, z_base, z + rise)
+            step(acc, y, z_base, z + rise, rng)
             y += TREAD
             z += rise
         rail_pts.append(((y_a, z_a), (y, z)))
-        if k < len(parts) - 1:  # 中途平台
-            step(acc, y, z_base, z, LANDING)
+        if k < len(parts) - 1:  # 中途平台：大塊石板
+            for a0, a1 in split_run(-hw, hw, rng, 2.0, 3.4):
+                block(acc, "Stone", a0 + 0.006, a1 - 0.006, y, y + LANDING, z_base, z, skip=("b",),
+                      uv=uv_shift(rng.uniform(0, 4), rng.uniform(0, 4)))
             rail_pts.append(((y, z), (y + LANDING, z)))
             y += LANDING
     for s in (-1, 1):  # 垂帶：頂面高出踏步 0.3 m，順著階梯斜上
         xc = s * (hw + CHEEK / 2)
         for (ya, za), (yb, zb) in rail_pts:
-            hexa(acc, "Brick",
-                 [(xc - CHEEK / 2, ya, z_base), (xc + CHEEK / 2, ya, z_base),
-                  (xc + CHEEK / 2, yb, z_base), (xc - CHEEK / 2, yb, z_base)],
-                 [(xc - CHEEK / 2, ya, za + 0.3), (xc + CHEEK / 2, ya, za + 0.3),
-                  (xc + CHEEK / 2, yb, zb + 0.3), (xc - CHEEK / 2, yb, zb + 0.3)])
-            railing(acc, (xc, ya, za + 0.3), (xc, yb, zb + 0.3))
+            x0, x1 = xc - CHEEK / 2, xc + CHEEK / 2
+            hexa(acc, "Stone", [(x0, ya, z_base), (x1, ya, z_base), (x1, yb, z_base), (x0, yb, z_base)],
+                 [(x0, ya, za + 0.16), (x1, ya, za + 0.16), (x1, yb, zb + 0.16), (x0, yb, zb + 0.16)])
+            cap = [(x0 - 0.04, ya - 0.04, za + 0.16), (x1 + 0.04, ya - 0.04, za + 0.16),
+                   (x1 + 0.04, yb, zb + 0.16), (x0 - 0.04, yb, zb + 0.16)]
+            hexa(acc, "Stone", cap, [(a, b, c + 0.16) for a, b, c in cap])
+            railing(acc, (xc, ya, za + 0.32), (xc, yb, zb + 0.32))
     return y
 
 
-def build_terraces(acc):
+def build_terraces(acc, origin_y):
+    rng = random.Random(20261228)
     for k, (x, y0, y1, z1) in enumerate(TIERS):
-        tier(acc, x, y0, y1, TIERS[k - 1][3] if k else 0.0, z1)
+        tier(acc, x, y0, y1, TIERS[k - 1][3] if k else 0.0, z1, rng, origin_y, apron=1.4 if k == 0 else 0.6)
     bx, by0, by1 = BALCONY
-    tier(acc, bx, by0, by1, 0.0, TOP)  # 觀台：自地面起的獨立墩台，穿過下兩層台的北緣
+    tier(acc, bx, by0, by1, 0.0, TOP, rng, origin_y)  # 觀台：自地面起的獨立墩台，穿過下兩層台的北緣
 
     # 南面中央大階梯：三段，第一段有中途平台；各段終點在上一層頂面南緣
-    stair_flight(acc, F1_START, 0.0, TIERS[0][3], landing_at=TIERS[0][3] / 2)
+    stair_flight(acc, F1_START, 0.0, TIERS[0][3], rng, landing_at=TIERS[0][3] / 2)
     for (_, _, _, za), (_, yb, _, zb) in zip(TIERS[:-1], TIERS[1:]):
-        stair_flight(acc, yb - _flight_run(zb - za), za, zb - za)
+        stair_flight(acc, yb - _flight_run(zb - za), za, zb - za, rng)
+    # 第一段階梯的土襯（鋪磚，埋在第一階下）：城樓平面範圍以 Earth／Brick／Paving 網格核對（build.py PLATFORM），
+    # 階梯改用石材後由它標出南端 F1_START
+    block(acc, "Paving", -STAIR_W / 2, STAIR_W / 2, F1_START, F1_START + TREAD, -0.05, 0.01)
+    # 階前月台：第一階前 3 m 的石板地
+    for a0, a1 in split_run(-STAIR_W / 2 - CHEEK, STAIR_W / 2 + CHEEK, rng, 1.8, 3.0):
+        block(acc, "Stone", a0 + 0.006, a1 - 0.006, F1_START - 3.0, F1_START - NOSE, -0.08, 0.05, skip=("b",),
+              uv=uv_shift(rng.uniform(0, 4), rng.uniform(0, 4)))
 
     # 台緣欄杆：南面讓出階梯，北面讓出觀台（各層高度上觀台的半寬含收分）
     sgap = (-STAIR_W / 2 - CHEEK, STAIR_W / 2 + CHEEK)
@@ -494,20 +652,6 @@ def build_terraces(acc):
         rail_edges(acc, -x, x, y0, y1, z1, {"S": [sgap], "N": [(-half, half)]})
     rail_edges(acc, -bx, bx, by0, by1, TOP, {"S": [(-bx, bx)]})
 
-    # 木壁柱：略過階梯與觀台
-    prev_z = 0.0
-    for x, y0, y1, z1 in TIERS:
-        def skip(key, a, z1=z1):
-            if key == "S":
-                return abs(a) < STAIR_W / 2 + CHEEK + 0.6
-            if key == "N" and z1 < TOP:
-                return abs(a) < bx + BATTER * TOP + 0.6
-            return key == "N" and abs(a) < bx + 0.6
-        pilasters(acc, -x, x, y0, y1, prev_z, z1, skip)
-        prev_z = z1
-    pilasters(acc, -bx, bx, by0, by1, 0.0, TOP,
-              lambda key, a: key == "S" or (key in "WE" and a < TIERS[0][2] + 0.6))
-
 
 # ---------------------------------------------------------------- 主殿（重檐廡殿頂）
 def roof_z(z0, z1, t):
@@ -515,17 +659,109 @@ def roof_z(z0, z1, t):
     return z0 + (z1 - z0) * t * (0.6 + 0.4 * t)
 
 
-def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085):
+BOARD = 0.12  # 望板（屋面下的木板）在瓦面下的深度
+
+
+def frame_at(o, z_dir, x_dir):
+    """局部座標系：原點 o、局部 Z 沿 z_dir、局部 X 沿 x_dir（與 z_dir 正交化）。"""
+    z = Vector(z_dir).normalized()
+    x = (Vector(x_dir) - z * Vector(x_dir).dot(z)).normalized()
+    y = z.cross(x)
+    M = Matrix((x, y, z)).transposed().to_4x4()
+    M.translation = Vector(o)
+    return M
+
+
+def wadang(acc, p, tang, lateral, r):
+    """瓦當：筒瓦簷口端的圓形瓦頭（外緣凸起的邊輪、中心乳丁），面朝屋面下坡方向 −tang。"""
+    prof = [(r * 1.08, 0.0), (r * 1.08, 0.035), (r * 0.86, 0.035), (r * 0.82, 0.022), (r * 0.3, 0.022),
+            (r * 0.22, 0.04), (0.0, 0.045)]
+    with acc.at(frame_at(p - tang * 0.01, -tang, lateral)):
+        lathe(acc, "Roof", prof, n=8, smooth=False)
+
+
+def up_uv(co, n):
+    """脊與鴟尾的 UV：v = z（沿面向上遞增，瓦紋不倒置；test_hc_figures 第 7 節檢查屋瓦材質的坡面），u 沿面的水平方向；
+    近水平的面（|n.z| > 0.965，v = z 會退化）改用平面投影。"""
+    if abs(n.z) > 0.965:
+        return (co.x, co.y)
+    h = Vector((-n.y, n.x, 0)).normalized()
+    return (co.dot(h), co.z)
+
+
+def ridge_stack(acc, p0, p1, w, h, courses=3):
+    """脊：數層逐層內收的脊瓦（線道瓦、當溝、正通脊），頂上一道筒瓦。p0→p1 為脊底中線。"""
+    p0, p1 = Vector(p0), Vector(p1)
+    z = 0.0
+    for k in range(courses):
+        ww = w * (1.0 - 0.12 * k)
+        hh = h / courses
+        beam(acc, "Roof", p0 + Vector((0, 0, z + hh / 2)), p1 + Vector((0, 0, z + hh / 2)), ww, hh, uv=up_uv)
+        z += hh
+    cyl(acc, "Roof", p0 + Vector((0, 0, z)), p1 + Vector((0, 0, z)), w * 0.3, w * 0.3, n=8, uv=up_uv)
+
+
+def chiwei(acc, base, inward, h, mat="Roof", up=Vector((0, 0, 1))):
+    """鴟尾（正脊兩端；漢代起有、唐代定型的魚尾形脊飾）：底寬、向上收窄並向脊內彎的尾身，
+    外側（背）一道鰭脊、內側一排鰭片。base 為尾底中心；inward 為朝脊中央的水平方向。"""
+    inward = Vector(inward).normalized()
+    side = up.cross(inward)
+    base = Vector(base)
+    K = 9
+    rings = []
+    for k in range(K + 1):
+        t = k / K
+        c = base + up * (h * t) + inward * (0.34 * h * t * t - 0.05 * h * t)
+        wu = 0.5 * h * (1 - 0.75 * t) ** 0.9 + 0.04 * h  # 沿脊方向的寬
+        th = 0.16 * h * (1 - 0.55 * t) + 0.02  # 厚
+        back = -inward * (wu * 0.5 + 0.06 * h * math.sin(math.pi * t))  # 背部外鼓
+        rings.append([c + back - side * th, c + back + side * th, c + inward * wu * 0.5 + side * th * 0.8,
+                      c + inward * wu * 0.5 - side * th * 0.8])
+    # 一個封閉的殼：各節側面依該節（凸）的中心定繞序，兩端蓋依鄰節中心（分節的凸塊會在節間留下重合的內部面）
+    pts = [p for r in rings for p in r]
+    faces = []
+    for k in range(K):
+        c = sum(rings[k] + rings[k + 1], Vector()) / 8
+        for i in range(4):
+            faces.append(((4 * k + i, 4 * k + (i + 1) % 4, 4 * k + 4 + (i + 1) % 4, 4 * k + 4 + i), c))
+    faces.append(((0, 1, 2, 3), sum(rings[0] + rings[1], Vector()) / 8))
+    faces.append(((4 * K, 4 * K + 1, 4 * K + 2, 4 * K + 3), sum(rings[K - 1] + rings[K], Vector()) / 8))
+    out = []
+    for f, c in faces:
+        P = [pts[i] for i in f]
+        n = (P[2] - P[0]).cross(P[3] - P[1])
+        out.append(f if n.dot(sum(P, Vector()) / 4 - c) >= 0 else tuple(reversed(f)))
+    acc.add(mat, pts, out, uv=up_uv)
+    for k in range(2, K - 1):  # 內側鰭片：向上斜的小三角板
+        a = rings[k]
+        c = (a[2] + a[3]) / 2
+        tip = c + inward * 0.12 * h + up * 0.1 * h
+        pts = [c - up * 0.04 * h - side * 0.03, c - up * 0.04 * h + side * 0.03, tip + side * 0.02,
+               tip - side * 0.02, c + up * 0.06 * h]
+        solid(acc, mat, pts, [(0, 1, 2, 3), (0, 3, 4), (1, 4, 2), (0, 4, 1), (3, 2, 4)], uv=up_uv)
+
+
+def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085, chiwei_h=0.0):
     """廡殿屋面：簷口矩形 outer = (ex0, ey0) 在 z0，往上收到 inner = (ex1, ey1) 在 z1；ey1 = 0 時收成正脊。
-    外加筒瓦列（半圓斷面沿屋面爬升，簷口端封面即瓦當）、垂脊、簷口連檐與椽頭。"""
+    外加筒瓦列（半圓斷面沿屋面爬升，簷口端加圓形瓦當）、垂脊與正脊（數層脊瓦；chiwei_h > 0 時兩端鴟尾）、
+    簷口大連檐；屋面下：望板（木板，從簷下與殿內仰看是木構而不是瓦面的背面）、圓形檐椽順坡到上緣，
+    簷口一段方形飛椽。"""
     (ex0, ey0), (ex1, ey1) = outer, inner
 
-    def ring(t):
-        ex, ey, z = ex0 + (ex1 - ex0) * t, ey0 + (ey1 - ey0) * t, roof_z(z0, z1, t)
+    def ring(t, dz=0.0):
+        ex, ey, z = ex0 + (ex1 - ex0) * t, ey0 + (ey1 - ey0) * t, roof_z(z0, z1, t) + dz
         return [(ex, cy + ey, z), (-ex, cy + ey, z), (-ex, cy - ey, z), (ex, cy - ey, z)]
 
-    pts = [p for k in range(K + 1) for p in ring(k / K)]
     faces = []
+    for k in range(K):
+        a, b = 4 * k, 4 * (k + 1)
+        for i in range(4):
+            j = (i + 1) % 4
+            if ey1 == 0 and k == K - 1 and i in (1, 3):  # 收到正脊：兩側坡面成三角形
+                faces.append((a + i, a + j, b + i))
+            else:
+                faces.append((a + i, a + j, b + j, b + i))
+    pts = [p for k in range(K + 1) for p in ring(k / K)]
 
     def roof_uv(co, n):
         # 瓦壟沿坡：前後坡 u 沿簷口（x）、兩山坡 u 沿 y；依面法線主軸投影的話兩山坡的瓦壟會與簷口平行。
@@ -535,37 +771,58 @@ def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085):
             return (co.y, -co.x) if n.x > 0 else (-co.y, co.x)
         return (-co.x, -co.y) if n.y > 0 else (co.x, co.y)
 
-    for k in range(K):
-        a, b = 4 * k, 4 * (k + 1)
-        for i in range(4):
-            j = (i + 1) % 4
-            if ey1 == 0 and k == K - 1 and i in (1, 3):  # 收到正脊：兩側坡面成三角形
-                faces.append((a + i, a + j, b + i))
-            else:
-                faces.append((a + i, a + j, b + j, b + i))
     acc.add("Roof", pts, faces, uv=roof_uv)
+    # 望板：瓦面下 BOARD 的同形曲面，繞序反過來朝下
+    under = [p for k in range(K + 1) for p in ring(k / K, -BOARD)]
+    acc.add("Wood", under, [tuple(reversed(f)) for f in faces])
+    # 望板外緣封口（簷口側立面），由大連檐蓋住外側
+    e, eu = ring(0.0), ring(0.0, -BOARD)
+    for i in range(4):
+        j = (i + 1) % 4
+        acc.add("Wood", [e[i], e[j], eu[j], eu[i]], [(3, 2, 1, 0)])
 
-    # 簷口連檐：沿外緣向下 0.3 m 的立板；下方一圈椽頭（黑漆）
-    e = ring(0.0)
+    # 簷口大連檐：沿外緣的立板
     for i in range(4):
         p, q = Vector(e[i]), Vector(e[(i + 1) % 4])
-        beam(acc, "Black", p - Vector((0, 0, 0.18)), q - Vector((0, 0, 0.18)), 0.12, 0.3)
-    for side in (1, -1):  # 前後坡的椽：從簷口往內 2.4 m，避開轉角
-        for x in frange(-ex0 + 2.0, ex0 - 2.0, 0.42):
-            p = Vector((x, cy + side * (ey0 - 0.05), z0 - 0.32))
-            q = Vector((x, cy + side * (ey0 - 2.4), roof_z(z0, z1, 2.35 / (ey0 - ey1)) - 0.3))
-            cyl(acc, "Black", p, q, 0.07, 0.07, n=6)
-        for y in frange(-ey0 + 2.0, ey0 - 2.0, 0.42):
-            p = Vector((side * (ex0 - 0.05), cy + y, z0 - 0.32))
-            q = Vector((side * (ex0 - 2.4), cy + y, roof_z(z0, z1, 2.35 / (ex0 - ex1)) - 0.3))
-            cyl(acc, "Black", p, q, 0.07, 0.07, n=6)
+        beam(acc, "Black", p - Vector((0, 0, 0.16)), q - Vector((0, 0, 0.16)), 0.12, 0.26)
 
-    # 筒瓦列：前後坡沿 x、兩山坡沿 y 每 row 一列
+    def rafters(side, axis):
+        """一坡的椽：axis = 0 時為前後坡（沿 x 排列、順 y 爬升），1 為兩山坡。"""
+        e_a, e_b = (ex0, ey0) if axis == 0 else (ey0, ex0)  # 沿簷口半長、簷口到中線
+        i_a, i_b = (ex1, ey1) if axis == 0 else (ey1, ex1)
+        for a in frange(-e_a + 0.3, e_a - 0.3, 0.45):
+            t_end = 1.0 if abs(a) <= i_a else (e_a - abs(a)) / (e_a - i_a)
+            if t_end < 0.12:
+                continue
+
+            def at(t, drop, a=a):
+                b = e_b + (i_b - e_b) * t
+                z = roof_z(z0, z1, t) - BOARD - drop
+                return Vector((a, cy + side * b, z)) if axis == 0 else Vector((side * b, cy + a, z))
+
+            span = e_b - i_b
+            t_fly = min(t_end, 1.3 / span)
+            # 飛椽：簷口方椽，自連檐內 4 cm 起
+            beam(acc, "Wood", at(0.04 / span, 0.055), at(t_fly, 0.055), 0.1, 0.1, grain=True)
+            # 檐椽：圓椽，自簷口內 0.5 m 起順坡到上緣（兩段折線貼合下凹的屋面）
+            ts = [0.5 / span] + [t_end * k / 3 for k in range(1, 4)]
+            ts = sorted(t for t in ts if t >= 0.5 / span - 1e-9)
+            for t0, t1 in zip(ts[:-1], ts[1:]):
+                cyl(acc, "Wood", at(t0, 0.075), at(t1, 0.075), 0.068, 0.068, n=6, smooth=False, grain=True)
+
+    for side in (1, -1):
+        rafters(side, 0)
+        rafters(side, 1)
+
+    # 筒瓦列：前後坡沿 x、兩山坡沿 y 每 row 一列；簷口端圓形瓦當
     def tile_row(path, lateral):
         sec = [math.pi * i / 4 for i in range(5)]
         ring_pts = []
+        tang0 = None
         for k, p in enumerate(path):
             tang = (path[min(k + 1, len(path) - 1)] - path[max(k - 1, 0)]).normalized()
+            if k == 0:
+                tang0 = tang
             nrm = lateral.cross(tang).normalized()
             if nrm.z < 0:
                 nrm = -nrm
@@ -574,8 +831,8 @@ def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085):
         m = len(sec)
         faces = [(k * m + i, k * m + i + 1, (k + 1) * m + i + 1, (k + 1) * m + i)
                  for k in range(len(path) - 1) for i in range(m - 1)]
-        faces.append(tuple(range(m)))  # 瓦當
         acc.add("Roof", ring_pts, faces)
+        wadang(acc, path[0], tang0, lateral, tile_r)
 
     def ts_until(t_end):
         n = max(2, math.ceil(t_end * K))
@@ -595,15 +852,18 @@ def hip_roof(acc, cy, outer, inner, z0, z1, K=6, row=0.38, tile_r=0.085):
             path = [Vector((side * (ex0 + (ex1 - ex0) * t), cy + y, roof_z(z0, z1, t))) for t in ts_until(t_end)]
             tile_row(path, Vector((0, -side, 0)))
 
-    # 垂脊：四個轉角沿斜脊到上緣；正脊
+    # 垂脊：四個轉角沿斜脊到上緣（兩層脊瓦），簷角收頭一塊勾頭；正脊：三層脊瓦＋鴟尾
     top = ring(1.0)
     for i in range(4):
         corner, end = Vector(e[i]), Vector(top[i])
-        beam(acc, "Roof", corner + Vector((0, 0, 0.12)), end + Vector((0, 0, 0.12)), 0.34, 0.34)
+        d = (end - corner).normalized()
+        ridge_stack(acc, corner + Vector((0, 0, 0.05)), end + Vector((0, 0, 0.05)), 0.34, 0.3, courses=2)
+        wadang(acc, corner + Vector((0, 0, 0.2)), d, Vector((-d.y, d.x, 0)).normalized(), 0.16)
     if ey1 == 0:
-        beam(acc, "Roof", Vector((-ex1 - 0.3, cy, z1 + 0.25)), Vector((ex1 + 0.3, cy, z1 + 0.25)), 0.5, 0.75)
-        for s in (1, -1):  # 脊端略高起的收頭
-            box(acc, "Roof", (s * (ex1 + 0.35), cy, z1 + 0.55), (0.5, 0.55, 0.9))
+        ridge_stack(acc, Vector((-ex1 - 0.2, cy, z1)), Vector((ex1 + 0.2, cy, z1)), 0.55, 0.7)
+        if chiwei_h > 0:
+            for s in (1, -1):
+                chiwei(acc, (s * (ex1 + 0.05), cy, z1 + 0.62), (-s, 0, 0), chiwei_h)
 
 
 def frange(a, b, step):
@@ -611,16 +871,170 @@ def frange(a, b, step):
     return [a + i * step for i in range(n + 1)]
 
 
-def bracket(acc, x, y, z, nx, ny):
-    """簡化斗栱：櫨斗、沿牆的泥道栱與三散斗、向外挑出的華栱與交互斗。(nx, ny) 為朝外方向。"""
-    along = (abs(ny), abs(nx))  # 沿牆方向
-    box(acc, "Black", (x, y, z + 0.15), (0.62, 0.62, 0.3))
-    arm = (1.7 * along[0] + 0.24 * along[1], 1.7 * along[1] + 0.24 * along[0], 0.26)
-    box(acc, "Black", (x, y, z + 0.43), arm)
-    for s in (-0.7, 0.0, 0.7):
-        box(acc, "Red", (x + s * along[0], y + s * along[1], z + 0.66), (0.32, 0.32, 0.2))
-    beam(acc, "Black", (x - nx * 0.3, y - ny * 0.3, z + 0.43), (x + nx * 1.25, y + ny * 1.25, z + 0.43), 0.24, 0.26)
-    box(acc, "Red", (x + nx * 1.1, y + ny * 1.1, z + 0.66), (0.32, 0.32, 0.2))
+def dou(acc, mat, c, w, h, along=(1, 0)):
+    """斗：上部斗耳＋斗平（方塊，60% 高）、下部斗欹（向下收到 72% 寬的斜面）。c = 斗底中心。"""
+    x, y, z = c
+    ax = Vector((along[0], along[1], 0)).normalized()
+    ay = Vector((-ax.y, ax.x, 0))
+
+    def sq(hw, zz):
+        return [tuple(Vector((x, y, zz)) + ax * sx * hw + ay * sy * hw) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+    # 一個封閉的實體（兩個 hexa 疊起來會有一對重合的內部面，法線檢查的射線奇偶會失效）
+    pts = sq(w * 0.36, z) + sq(w / 2, z + 0.4 * h) + sq(w / 2, z + h)
+    faces = [(0, 1, 2, 3), (8, 9, 10, 11)] + [(r + i, r + (i + 1) % 4, r + 4 + (i + 1) % 4, r + 4 + i)
+                                               for r in (0, 4) for i in range(4)]
+    solid(acc, mat, pts, faces)
+
+
+def gong(acc, mat, c, along, L, h, th):
+    """栱：沿 along 長 L、高 h、厚 th 的木枋，兩端下緣卷殺（四瓣弧線收到 55% 高）。c = 栱底中心。"""
+    ax = Vector((along[0], along[1], 0)).normalized()
+    side = Vector((-ax.y, ax.x, 0))
+    k = 0.22 * L  # 卷殺長
+    prof = [(-L / 2 + k, 0.0), (L / 2 - k, 0.0)]
+    for j in range(1, 4):
+        th_ = j / 4 * math.pi / 2
+        prof.append((L / 2 - k + k * math.sin(th_), 0.55 * h * (1 - math.cos(th_))))
+    prof += [(L / 2, 0.55 * h), (L / 2, h), (-L / 2, h), (-L / 2, 0.55 * h)]
+    for j in range(3, 0, -1):
+        th_ = j / 4 * math.pi / 2
+        prof.append((-L / 2 + k - k * math.sin(th_), 0.55 * h * (1 - math.cos(th_))))
+    prism(acc, mat, prof, c, ax, (0, 0, 1), side, -th / 2, th / 2, grain=True)
+
+
+def bracket(acc, x, y, z, nx, ny, s=1.0, out=0.75):
+    """柱頭斗栱（依漢代陶樓明器與《營造法式》的一跳華栱、令栱）：櫨斗承泥道栱（一斗三升）與向外挑出的華栱，
+    華栱端交互斗承令栱（三散斗）與替木，其上即撩檐枋（build_hall 另建）。(nx, ny) 為朝外方向；s 為整組縮放、
+    out 為華栱挑出長（≈ 撩檐枋到柱中心的距離）。斗用黑漆、栱用朱漆。高約 0.72 s。"""
+    n = Vector((nx, ny, 0))
+    t = Vector((abs(ny), abs(nx), 0))  # 沿牆
+    p = Vector((x, y, z))
+    zl = 0.24 * s  # 櫨斗高
+    dou(acc, "Black", p, 0.6 * s, zl, along=t)
+    zg = z + zl - 0.08 * s  # 栱底：坐進斗口
+    hg, tg = 0.22 * s, 0.2 * s
+    gong(acc, "Red", p + Vector((0, 0, zg - z)), t, 1.5 * s, hg, tg)  # 泥道栱
+    gong(acc, "Red", p + n * (out * 0.45 - 0.15 * s) + Vector((0, 0, zg - z)), n, out * 0.9 + 0.6 * s, hg, tg)  # 華栱
+    zs = zg + hg - 0.05 * s
+    for a in (-0.58, 0.0, 0.58):
+        dou(acc, "Black", p + t * a * s + Vector((0, 0, zs - z)), 0.3 * s, 0.15 * s, along=t)
+    q = p + n * out
+    dou(acc, "Black", q + Vector((0, 0, zs - z)), 0.32 * s, 0.15 * s, along=t)  # 交互斗
+    zl2 = zs + 0.15 * s - 0.05 * s
+    gong(acc, "Red", q + Vector((0, 0, zl2 - z)), t, 1.3 * s, hg * 0.9, tg)  # 令栱
+    zs2 = zl2 + hg * 0.9 - 0.05 * s
+    for a in (-0.5, 0.0, 0.5):
+        dou(acc, "Black", q + t * a * s + Vector((0, 0, zs2 - z)), 0.28 * s, 0.13 * s, along=t)
+    zt = zs2 + 0.13 * s
+    beam(acc, "Black", q - t * 0.85 * s + Vector((0, 0, zt - z + 0.06 * s)),
+         q + t * 0.85 * s + Vector((0, 0, zt - z + 0.06 * s)), 0.2 * s, 0.12 * s)  # 替木
+    return zt + 0.12 * s  # 撩檐枋底
+
+
+def renzi(acc, p0, p1, z0, z1):
+    """補間的人字栱（漢代石闕、明器與北朝石窟常見）：額枋上兩根斜撐成 ∧，頂上一斗承柱頭枋。
+    p0、p1 為兩柱（只取 x、y），z0 為額枋頂、z1 為斗頂（= 柱頭枋底）。"""
+    p0, p1 = Vector(p0), Vector(p1)
+    m = (p0 + p1) / 2
+    d = (p1 - p0).normalized()
+    zd = z1 - 0.18
+    for s in (-1, 1):
+        a = Vector((m.x, m.y, z0 + 0.05)) + d * s * 0.8
+        b = Vector((m.x, m.y, zd + 0.02)) + d * s * 0.1
+        beam(acc, "Red", a, b, 0.16, 0.14, up=(d.y, -d.x, 0))
+    dou(acc, "Black", (m.x, m.y, zd), 0.34, 0.18, along=(d.x, d.y))
+
+
+def door(acc, x0, x1, y, z, h, wall):
+    """殿門：朱漆門框（門柱、門楣、木門檻），兩扇黑漆木門向內開 70°，各 5 × 5 銅門釘與一枚銜環鋪首。"""
+    t = wall / 2
+    for x in (x0, x1):
+        block(acc, "Red", x - 0.12, x + 0.12, y - t - 0.04, y + t + 0.04, z, z + h)
+    block(acc, "Red", x0 - 0.3, x1 + 0.3, y - t - 0.05, y + t + 0.05, z + h, z + h + 0.35)
+    block(acc, "Wood", x0 + 0.12, x1 - 0.12, y - t, y + t, z, z + 0.18)
+    w = (x1 - x0) / 2 - 0.14
+    for s in (-1, 1):  # s = −1：西扇，鉸在 x0
+        hinge = Vector((x0 + 0.13 if s < 0 else x1 - 0.13, y + t - 0.05, z + 0.18))
+        ang = s * math.radians(70)  # 向北（殿內）開
+        R = Matrix.Rotation(-ang, 4, "Z")
+        with acc.at(Matrix.Translation(hinge) @ R):
+            xs = (0.0, w) if s < 0 else (-w, 0.0)
+            block(acc, "Black", xs[0], xs[1], 0.0, 0.08, 0.0, h - 0.2, grain=True)
+            for i in range(5):
+                for j in range(5):
+                    u = xs[0] + w * (i + 0.5) / 5
+                    aged_bronze(acc, block, u - 0.035, u + 0.035, -0.03, 0.0, 0.5 + j * (h - 1.0) / 4 - 0.035,
+                               0.5 + j * (h - 1.0) / 4 + 0.035)
+            u = xs[1] - 0.25 if s < 0 else xs[0] + 0.25
+            with acc.at(Matrix.Translation((u, -0.05, h * 0.48)) @ Matrix.Rotation(math.pi / 2, 4, "X")):
+                aged_bronze(acc, torus, 0.12, 0.018, n=16, m=6)
+
+
+def screen(acc, x, y, z, w=5.4, h=2.6):
+    """屏風：三扇黑漆框、朱漆心板，下有雙足座（置於御座之後）。"""
+    for i, (a0, a1) in enumerate(((-w / 2, -w / 6), (-w / 6, w / 6), (w / 6, w / 2))):
+        ang = (-0.25, 0.0, 0.25)[i]
+        cx = x + (a0 + a1) / 2
+        with acc.at(Matrix.Translation((cx, y + abs(ang) * 0.4, z)) @ Matrix.Rotation(ang, 4, "Z")):
+            hw = (a1 - a0) / 2 - 0.02
+            for s in (-1, 1):
+                block(acc, "Black", s * hw - 0.06, s * hw + 0.06, -0.05, 0.05, 0.18, h, grain=True)
+                block(acc, "Black", s * hw * 0.7 - 0.08, s * hw * 0.7 + 0.08, -0.25, 0.25, 0.0, 0.18)
+            for zz in (0.3, h - 0.08):
+                block(acc, "Black", -hw, hw, -0.05, 0.05, zz - 0.06, zz + 0.06)
+            block(acc, "Red", -hw + 0.06, hw - 0.06, -0.02, 0.02, 0.36, h - 0.14)
+            for zz in (0.62, h - 0.42):  # 心板上下的黑漆橫帶
+                block(acc, "Black", -hw + 0.06, hw - 0.06, -0.03, 0.03, zz - 0.05, zz + 0.05)
+
+
+def lamp(acc, x, y, z, h=1.5):
+    """青銅豆形燈：圓座、細柄、承盤與燈盞。"""
+    with acc.at(Matrix.Translation((x, y, z))):
+        aged_bronze(acc, lathe, [(0.3, 0.0), (0.32, 0.04), (0.22, 0.1), (0.06, 0.16), (0.045, 0.3), (0.04, h - 0.25),
+                                (0.06, h - 0.2), (0.28, h - 0.12), (0.3, h - 0.06), (0.26, h - 0.05)], n=16)
+        aged_bronze(acc, lathe, [(0.1, h - 0.05), (0.14, h + 0.02), (0.12, h + 0.06), (0.0, h + 0.03)], n=12)
+
+
+def table(acc, x, y, z, w=1.9, d=0.75, h=0.42):
+    """几案：黑漆案面（朱漆內緣）、四足。"""
+    block(acc, "Black", x - w / 2, x + w / 2, y - d / 2, y + d / 2, z + h - 0.06, z + h, grain=True)
+    block(acc, "Red", x - w / 2 + 0.06, x + w / 2 - 0.06, y - d / 2 + 0.06, y + d / 2 - 0.06, z + h, z + h + 0.008)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            block(acc, "Black", x + sx * (w / 2 - 0.12) - 0.04, x + sx * (w / 2 - 0.12) + 0.04,
+                  y + sy * (d / 2 - 0.1) - 0.04, y + sy * (d / 2 - 0.1) + 0.04, z, z + h - 0.06)
+
+
+def censer(acc, x, y, z):
+    """博山爐：高足承盤、圓腹、山形蓋。"""
+    with acc.at(Matrix.Translation((x, y, z))):
+        aged_bronze(acc, lathe, [(0.3, 0.0), (0.32, 0.03), (0.2, 0.06), (0.05, 0.1), (0.04, 0.42), (0.08, 0.46),
+                                (0.2, 0.55), (0.22, 0.68), (0.19, 0.72)], n=16)
+        prof = [(0.2, 0.72), (0.17, 0.8), (0.19, 0.84), (0.12, 0.9), (0.13, 0.95), (0.06, 1.02), (0.0, 1.08)]
+        aged_bronze(acc, lathe, prof, n=16)
+
+
+def weapon_rack(acc, x, y0, y1, z, face):
+    """蘭錡（兵器架）：兩柱三橫木，斜倚數支戟。face = ±1：朝殿內的方向（x）。"""
+    for y in (y0, y1):
+        block(acc, "Black", x - 0.05, x + 0.05, y - 0.05, y + 0.05, z, z + 2.0, grain=True)
+    for zz in (0.5, 1.7):
+        beam(acc, "Black", (x, y0, z + zz), (x, y1, z + zz), 0.08, 0.08)
+    n = max(2, int((y1 - y0) / 0.45))
+    for k in range(n):
+        y = y0 + (y1 - y0) * (k + 0.5) / n
+        p0 = Vector((x + face * 0.25, y, z + 0.02))
+        p1 = Vector((x - face * 0.05, y, z + 2.7))
+        cyl(acc, "Wood", p0, p1, 0.022, 0.02, n=6, grain=True)
+        d = (p1 - p0).normalized()
+        aged_bronze(acc, cyl, p1, p1 + d * 0.35, 0.025, 0.004, n=6)  # 矛刃
+        aged_bronze(acc, block, p1.x - 0.01, p1.x + 0.01, y - 0.2, y + 0.02, p1.z - 0.25, p1.z - 0.18)  # 戈援
+
+
+def curtain(acc, x, y, z0, z1, w, s):
+    """帷幔：殿北敞開面每間兩側束起的垂幔（深紅），s = ±1 為束向的一側。"""
+    cloth(acc, "Banner", (x, y, z1), (s * w, 0, 0), (0, 0, -(z1 - z0)), 4, 8, 0.06, waves=3.0, color=(0.22, 0.03, 0.025))
 
 
 def build_hall(acc):
@@ -629,81 +1043,145 @@ def build_hall(acc):
     # 殿基：包磚、鋪地；南面正中兩級踏步接第三段階梯
     y_south = HALL_Y[0] - 0.6
     rect_frustum(acc, "Brick", "Paving", -20.5, 20.5, y_south, 8.2, z0, zb, 0.0)
+    stone_ring(acc, -20.5 - 0.04, 20.5 + 0.04, y_south - 0.04, 8.2 + 0.04, 0.1, zb - 0.12, zb + 0.02, zb + 0.02)
     for i in (1, 2):  # 每級 0.2 m，可走上殿基
-        box(acc, "Paving", (0, y_south - 0.2 * (3 - i), z0 + 0.1 * i), (6.0, 0.4 * (3 - i), 0.2 * i))
+        box(acc, "Stone", (0, y_south - 0.2 * (3 - i), z0 + 0.1 * i), (6.0, 0.4 * (3 - i), 0.2 * i))
     y_mid = HALL_Y[1]
     cols = [(x, y) for x in HALL_X for y in HALL_Y if y != y_mid or abs(x) == HALL_X[-1]]
     inner = [(x, y_mid) for x in HALL_X if abs(x) < HALL_X[-1]]
     z_top = zb + COL_H
     z_up = z_top + 3.0  # 內柱撐到上檐
     for x, y in cols + inner:
-        lathe(acc, "Paving", [(0.58, zb), (0.58, zb + 0.12), (0.5, zb + 0.28), (0.4, zb + 0.34)], n=12, c=(x, y))
-        cyl(acc, "Red", (x, y, zb + 0.3), (x, y, z_top if (x, y) in cols else z_up), COL_R, COL_R * 0.92,
+        lathe(acc, "Stone", [(0.6, zb), (0.6, zb + 0.1), (0.52, zb + 0.26), (0.4, zb + 0.32)], n=12, c=(x, y))
+        lathe(acc, "Black", [(0.4, zb + 0.3), (0.42, zb + 0.36), (0.36, zb + 0.42)], n=14, c=(x, y))  # 櫍
+        cyl(acc, "Red", (x, y, zb + 0.4), (x, y, z_top if (x, y) in cols else z_up), COL_R, COL_R * 0.92,
             n=14, grain=True)
-    # 額枋（黑漆）與斗栱
+    # 額枋（黑漆）
     xa, xb = HALL_X[0], HALL_X[-1]
     ya, yb = HALL_Y[0], HALL_Y[-1]
     for y in (ya, yb):
         beam(acc, "Black", (xa - 0.3, y, z_top - 0.35), (xb + 0.3, y, z_top - 0.35), 0.42, 0.62)
     for x in (xa, xb):
         beam(acc, "Black", (x, ya - 0.3, z_top - 0.35), (x, yb + 0.3, z_top - 0.35), 0.42, 0.62)
+    # 殿內：每排柱上的梁（南北向）與內柱間的檁（東西向），殿內仰看是木構架
+    for x in HALL_X[1:-1]:
+        beam(acc, "Black", (x, ya, z_top - 0.3), (x, yb, z_top - 0.3), 0.36, 0.55)
+    for y in (ya + 1.2, y_mid, yb - 1.2):
+        beam(acc, "Wood", (xa, y, z_top + 1.2 if y != y_mid else z_up - 0.3),
+             (xb, y, z_top + 1.2 if y != y_mid else z_up - 0.3), 0.3, 0.34)
+    # 柱頭斗栱與補間人字栱
+    lao, bs = 0.75, 0.85  # 撩檐枋到柱中心、斗栱縮放（撩檐枋頂正好承下檐的檐椽）
+    zp = z_top
     for x, y in cols:
         nx = (1 if x == xb else -1) if abs(x) == xb else 0
         ny = (1 if y == yb else -1) if y in (ya, yb) else 0
         if nx and ny:  # 轉角：兩個方向都挑出
-            bracket(acc, x, y, z_top, nx, 0)
-            bracket(acc, x, y, z_top, 0, ny)
+            bracket(acc, x, y, z_top, nx, 0, s=bs, out=lao)
+            zp = bracket(acc, x, y, z_top, 0, ny, s=bs, out=lao)
         else:
-            bracket(acc, x, y, z_top, nx, ny)
+            zp = bracket(acc, x, y, z_top, nx, ny, s=bs, out=lao)
+    # 柱頭枋：泥道栱散斗頂上沿牆一道，補間人字栱承托
+    z_fang = z_top + (0.24 - 0.08 + 0.22 - 0.05 + 0.15) * bs
+    for y in (ya, yb):
+        beam(acc, "Black", (xa - 0.3, y, z_fang + 0.06), (xb + 0.3, y, z_fang + 0.06), 0.2, 0.12)
+        for x0, x1 in zip(HALL_X[:-1], HALL_X[1:]):
+            renzi(acc, (x0, y, 0), (x1, y, 0), z_top - 0.04, z_fang)
+    for x in (xa, xb):
+        beam(acc, "Black", (x, ya - 0.3, z_fang + 0.06), (x, yb + 0.3, z_fang + 0.06), 0.2, 0.12)
+        for y0, y1 in ((ya, y_mid), (y_mid, yb)):
+            renzi(acc, (x, y0, 0), (x, y1, 0), z_top - 0.04, z_fang)
     # 撩檐枋：華栱端點連成一圈，承下檐
-    zp = z_top + 0.86
     for y, s in ((ya, -1), (yb, 1)):
-        beam(acc, "Black", (xa - 1.45, y + s * 1.15, zp), (xb + 1.45, y + s * 1.15, zp), 0.24, 0.3)
+        beam(acc, "Black", (xa - lao - 0.1, y + s * lao, zp + 0.09), (xb + lao + 0.1, y + s * lao, zp + 0.09), 0.22, 0.18)
     for x, s in ((xa, -1), (xb, 1)):
-        beam(acc, "Black", (x + s * 1.15, ya - 1.45, zp), (x + s * 1.15, yb + 1.45, zp), 0.24, 0.3)
-    # 牆：南、東、西三面夯土牆（南牆正中開門），北面朝觀台敞開
+        beam(acc, "Black", (x + s * lao, ya - lao - 0.1, zp + 0.09), (x + s * lao, yb + lao + 0.1, zp + 0.09), 0.22, 0.18)
+    # 牆：南、東、西三面白灰牆（南牆正中開門），北面朝觀台敞開；內外牆腳一道朱漆護壁
     wz = (zb + z_top - 0.66) / 2
     wh = z_top - 0.66 - zb
-    for x0, x1 in ((xa, -2.0), (2.0, xb)):
-        box(acc, "Earth", ((x0 + x1) / 2, ya, wz), (x1 - x0, 0.6, wh))
-    for x in (xa, xb):
-        box(acc, "Earth", (x, (ya + yb) / 2, wz), (0.6, yb - ya, wh))
+    walls = [((x0 + x1) / 2, ya, x1 - x0, 0.6) for x0, x1 in ((xa, -2.0), (2.0, xb))]
+    walls += [(x, (ya + yb) / 2, 0.6, yb - ya) for x in (xa, xb)]
+    for cx, cy, sx, sy in walls:
+        box(acc, "Plaster", (cx, cy, wz), (sx, sy, wh))
+        box(acc, "Red", (cx, cy, zb + 0.45), (sx + 0.04 if sy > sx else sx, sy + 0.04 if sx > sy else sy, 0.9))
+        box(acc, "Black", (cx, cy, z_top - 0.72), (sx + 0.03 if sy > sx else sx, sy + 0.03 if sx > sy else sy, 0.12))
+    door(acc, -2.0, 2.0, ya, zb, 3.9, 0.6)
+    box(acc, "Plaster", (0, ya, (zb + 4.25 + z_top - 0.66) / 2), (4.0, 0.6, z_top - 0.66 - zb - 4.25))  # 門上的牆
     # 下檐（腰檐）：自簷柱外 2.8 m 收到上層屋身
     cl_x, cl_y = 13.0, 2.6
-    hip_roof(acc, y_mid, (xb + 2.8, (yb - ya) / 2 + 2.8), (cl_x, cl_y), z_top + 0.55, z_top + 2.9)
-    # 上層屋身：黑漆枋木與夯土牆，上承上檐
+    hip_roof(acc, y_mid, (xb + 2.8, (yb - ya) / 2 + 2.8), (cl_x, cl_y), z_top + 0.65, z_top + 2.9)
+    # 上層屋身：白灰牆與黑漆枋木（大半在下檐之下，只露出斗栱一帶），上承上檐
     z_cl0, z_cl1 = z_top + 2.6, z_up + 0.2
     for y in (y_mid - cl_y, y_mid + cl_y):
-        box(acc, "Earth", (0, y, (z_cl0 + z_cl1) / 2), (2 * cl_x, 0.4, z_cl1 - z_cl0))
+        box(acc, "Plaster", (0, y, (z_cl0 + z_cl1) / 2), (2 * cl_x, 0.4, z_cl1 - z_cl0))
         beam(acc, "Black", (-cl_x - 0.2, y, z_cl1 - 0.25), (cl_x + 0.2, y, z_cl1 - 0.25), 0.5, 0.5)
     for x in (-cl_x, cl_x):
-        box(acc, "Earth", (x, y_mid, (z_cl0 + z_cl1) / 2), (0.4, 2 * cl_y, z_cl1 - z_cl0))
+        box(acc, "Plaster", (x, y_mid, (z_cl0 + z_cl1) / 2), (0.4, 2 * cl_y, z_cl1 - z_cl0))
         beam(acc, "Black", (x, y_mid - cl_y - 0.2, z_cl1 - 0.25), (x, y_mid + cl_y + 0.2, z_cl1 - 0.25), 0.5, 0.5)
+    # 上檐斗栱：每 2.6 m 一朵
+    lao2 = 0.6
+    zp2 = z_cl1
     for x in frange(-cl_x, cl_x, 2.6):
-        for y in (y_mid - cl_y, y_mid + cl_y):
-            box(acc, "Black", (x, y, z_cl1 + 0.15), (0.5, 0.6, 0.3))
-    # 上檐：廡殿頂，正脊沿東西
+        for y, s in ((y_mid - cl_y, -1), (y_mid + cl_y, 1)):
+            zp2 = bracket(acc, x, y, z_cl1, 0, s, out=lao2)
+    for y in frange(y_mid - cl_y + 1.3, y_mid + cl_y - 1.3, 2.6):
+        for x, s in ((-cl_x, -1), (cl_x, 1)):
+            bracket(acc, x, y, z_cl1, s, 0, out=lao2)
+    for y, s in ((y_mid - cl_y, -1), (y_mid + cl_y, 1)):
+        beam(acc, "Black", (-cl_x - lao2, y + s * lao2, zp2 + 0.07), (cl_x + lao2, y + s * lao2, zp2 + 0.07), 0.18, 0.14)
+    for x, s in ((-cl_x, -1), (cl_x, 1)):
+        beam(acc, "Black", (x + s * lao2, y_mid - cl_y - lao2, zp2 + 0.07), (x + s * lao2, y_mid + cl_y + lao2,
+                                                                            zp2 + 0.07), 0.18, 0.14)
+    # 上檐：廡殿頂，正脊沿東西，兩端鴟尾
     ey = cl_y + 2.5
-    hip_roof(acc, y_mid, (cl_x + 2.5, ey), (cl_x + 2.5 - ey, 0.0), z_cl1 + 0.35, z_cl1 + 0.35 + 0.62 * ey)
+    hip_roof(acc, y_mid, (cl_x + 2.5, ey), (cl_x + 2.5 - ey, 0.0), z_cl1 + 0.35, z_cl1 + 0.35 + 0.62 * ey,
+             chiwei_h=1.7)
+    hall_furnishings(acc, zb, y_mid, yb, xb)
+
+
+def hall_furnishings(acc, zb, y_mid, yb, xb):
+    """殿內陳設：北半部正中的御座（席台、几案）面南（帝王南面），座後三扇屏風隔開北面觀台，兩側青銅燈與博山爐；
+    東西山牆內側兵器架；北面敞開的各間兩側束起深紅帷幔。人物不在殿內，御座空著。"""
+    # 御座：黑漆木台（高 0.3 m）上鋪席，席上几案
+    block(acc, "Black", -2.3, 2.3, 2.3, 4.9, zb, zb + 0.3, grain=True)
+    block(acc, "Red", -2.36, 2.36, 2.24, 4.96, zb + 0.24, zb + 0.32)  # 朱漆台緣
+    block(acc, "Figures", -1.5, 1.5, 3.0, 4.7, zb + 0.32, zb + 0.35, color=(0.42, 0.34, 0.2))  # 莞席
+    block(acc, "Figures", -0.45, 0.45, 3.7, 4.3, zb + 0.35, zb + 0.43, color=(0.12, 0.03, 0.03))  # 坐墊
+    table(acc, 0.0, 2.85, zb + 0.32)
+    screen(acc, 0.0, 5.2, zb)
+    for s in (-1, 1):
+        lamp(acc, s * 2.9, 2.5, zb)
+        censer(acc, s * 4.3, 3.4, zb)
+        lamp(acc, s * 9.0, 0.0, zb, h=1.3)
+        weapon_rack(acc, s * (xb - 0.55), -1.6, 4.4, zb, -s)
+    # 帷幔：北面各間（柱間 5 m）兩側
+    for x0, x1 in zip(HALL_X[:-1], HALL_X[1:]):
+        for x, s in ((x0 + COL_R + 0.02, 1), (x1 - COL_R - 0.02, -1)):
+            curtain(acc, x, yb - 0.25, zb + 0.4, zb + COL_H - 0.75, 0.55, s)
 
 
 # ---------------------------------------------------------------- 青銅器與天文儀器
-def patina(p):
+def patina(p, base=BRONZE, green=VERDIGRIS):
     """青銅的銅綠：低處與凹處較多（以平滑的位置函數近似，靜態即可）。"""
     x, y, z = p
     n = 0.5 + 0.5 * math.sin(3.1 * x + 1.7) * math.sin(2.7 * y - 0.6) * math.cos(4.3 * z + 0.9)
     w = max(0.0, min(1.0, 1.3 * n - 0.25 + 0.35 * max(0.0, 1.0 - z)))
-    return tuple(a + (b - a) * w for a, b in zip(BRONZE, VERDIGRIS))
+    return tuple(a + (b - a) * w for a, b in zip(base, green))
 
 
-def bronze_add(acc, fn, *args, **kw):
-    """以 fn 建立青銅形體，再依頂點位置塗上銅綠（同一物件內顏色不同）。"""
+def bronze_add(acc, fn, *args, aged=False, **kw):
+    """以 fn 建立青銅形體，再依頂點位置塗上銅綠（同一物件內顏色不同）。aged：建築與禮器的暗綠褐鏽色（AGED_BRONZE）。"""
     bm, _, col = acc._bm("Bronze")
     n0 = len(bm.verts)
     fn(acc, "Bronze", *args, **kw)
     bm.verts.ensure_lookup_table()
+    pal = (AGED_BRONZE, AGED_VERDIGRIS) if aged else (BRONZE, VERDIGRIS)
     for v in bm.verts[n0:]:
-        v[col] = (*patina(acc.M.inverted() @ v.co), 1.0)
+        v[col] = (*patina(acc.M.inverted() @ v.co, *pal), 1.0)
+
+
+def aged_bronze(acc, fn, *args, **kw):
+    """建築與禮器的青銅（暗綠褐鏽色）。"""
+    bronze_add(acc, fn, *args, aged=True, **kw)
 
 
 def ding(acc, x, y, z, s=1.0):
@@ -712,17 +1190,17 @@ def ding(acc, x, y, z, s=1.0):
         for k in range(3):
             a = 2 * math.pi * k / 3 + math.pi / 2
             c = (0.62 * math.cos(a), 0.62 * math.sin(a))
-            bronze_add(acc, lathe, [(0.2, 0.0), (0.15, 0.12), (0.12, 0.55), (0.17, 0.95)], n=10, c=c)
-        bronze_add(acc, lathe, [(0.35, 0.72), (0.85, 0.85), (1.08, 1.2), (1.05, 1.62), (0.98, 1.72),
+            aged_bronze(acc, lathe, [(0.2, 0.0), (0.15, 0.12), (0.12, 0.55), (0.17, 0.95)], n=10, c=c)
+        aged_bronze(acc, lathe, [(0.35, 0.72), (0.85, 0.85), (1.08, 1.2), (1.05, 1.62), (0.98, 1.72),
                                 (1.06, 1.78), (1.04, 1.84)], n=28)
-        bronze_add(acc, lathe, [(1.0, 1.84), (0.85, 2.02), (0.45, 2.16), (0.0, 2.2)], n=28)
+        aged_bronze(acc, lathe, [(1.0, 1.84), (0.85, 2.02), (0.45, 2.16), (0.0, 2.2)], n=28)
         for sx in (1, -1):  # 立耳：口沿兩側的 ㄇ 形把手
             for dy in (-0.3, 0.3):
-                bronze_add(acc, box, (sx * 1.0, dy, 2.05), (0.12, 0.1, 0.5))
-            bronze_add(acc, box, (sx * 1.0, 0.0, 2.3), (0.12, 0.7, 0.1))
+                aged_bronze(acc, box, (sx * 1.0, dy, 2.05), (0.12, 0.1, 0.5))
+            aged_bronze(acc, box, (sx * 1.0, 0.0, 2.3), (0.12, 0.7, 0.1))
         for k in range(3):  # 蓋上三環鈕
             a = 2 * math.pi * k / 3
-            bronze_add(acc, box, (0.55 * math.cos(a), 0.55 * math.sin(a), 2.12), (0.14, 0.14, 0.14))
+            aged_bronze(acc, box, (0.55 * math.cos(a), 0.55 * math.sin(a), 2.12), (0.14, 0.14, 0.14))
 
 
 def armillary(acc, x, y, z):
@@ -731,30 +1209,30 @@ def armillary(acc, x, y, z):
     with acc.at(Matrix.Translation((x, y, z))):
         for a in (0, math.pi / 2):
             d = Vector((math.cos(a), math.sin(a), 0)) * 1.3
-            bronze_add(acc, beam, -d + Vector((0, 0, 0.1)), d + Vector((0, 0, 0.1)), 0.18, 0.2)
+            aged_bronze(acc, beam, -d + Vector((0, 0, 0.1)), d + Vector((0, 0, 0.1)), 0.18, 0.2)
         for a in (math.pi / 4, 3 * math.pi / 4, 5 * math.pi / 4, 7 * math.pi / 4):
             p = Vector((math.cos(a), math.sin(a), 0)) * 1.0
-            bronze_add(acc, cyl, p + Vector((0, 0, 0.2)), p + Vector((0, 0, 1.25)), 0.07, 0.06, n=8)
+            aged_bronze(acc, cyl, p + Vector((0, 0, 0.2)), p + Vector((0, 0, 1.25)), 0.07, 0.06, n=8)
         c = Matrix.Translation((0, 0, 1.3))
         with acc.at(c):
-            bronze_add(acc, torus, 1.05, 0.05)  # 地平環
+            aged_bronze(acc, torus, 1.05, 0.05)  # 地平環
         with acc.at(c @ Matrix.Rotation(math.pi / 2, 4, "Y")):
-            bronze_add(acc, torus, 1.0, 0.045)  # 子午環（南北向的鉛直面）
+            aged_bronze(acc, torus, 1.0, 0.045)  # 子午環（南北向的鉛直面）
         with acc.at(c @ Matrix.Rotation(math.pi / 2 - lat, 4, "X")):
-            bronze_add(acc, torus, 0.92, 0.04)  # 赤道環
+            aged_bronze(acc, torus, 0.92, 0.04)  # 赤道環
         with acc.at(c @ Matrix.Rotation(-lat, 4, "X")):
-            bronze_add(acc, torus, 0.8, 0.035)  # 四遊環
-            bronze_add(acc, cyl, (0, -0.8, 0), (0, 0.8, 0), 0.03, 0.03, n=6)  # 窺管
-        bronze_add(acc, cyl, (0, 0, 0.2), (0, 0, 1.3), 0.06, 0.05, n=8)
+            aged_bronze(acc, torus, 0.8, 0.035)  # 四遊環
+            aged_bronze(acc, cyl, (0, -0.8, 0), (0, 0.8, 0), 0.03, 0.03, n=6)  # 窺管
+        aged_bronze(acc, cyl, (0, 0, 0.2), (0, 0, 1.3), 0.06, 0.05, n=8)
 
 
 def gnomon(acc, x, y, z, length=6.0):
     """圭表：南端立表（八尺），向北平放石圭，圭面嵌銅刻度。"""
     box(acc, "Paving", (x, y + length / 2, z + 0.25), (0.6, length, 0.5))
     for k in range(1, int(length / 0.5)):
-        bronze_add(acc, box, (x, y + 0.5 * k, z + 0.505), (0.5, 0.03, 0.01))
-    bronze_add(acc, box, (x, y - 0.15, z + 0.5 + 0.95), (0.16, 0.16, 1.9))
-    bronze_add(acc, box, (x, y - 0.15, z + 0.25), (0.5, 0.5, 0.5))
+        aged_bronze(acc, box, (x, y + 0.5 * k, z + 0.505), (0.5, 0.03, 0.01))
+    aged_bronze(acc, box, (x, y - 0.15, z + 0.5 + 0.95), (0.16, 0.16, 1.9))
+    aged_bronze(acc, box, (x, y - 0.15, z + 0.25), (0.5, 0.5, 0.5))
 
 
 # ---------------------------------------------------------------- 人物（寫實比例約 1.75 m，參考秦俑服制）
@@ -1184,7 +1662,7 @@ def build_platform(origin_y, soldier, palette, tunics):
     root.location = (0.0, origin_y, 0.0)
     mats = make_materials()
     acc = Acc()
-    build_terraces(acc)
+    build_terraces(acc, origin_y)
     build_hall(acc)
     t3x, t3s, t3n, _ = TIERS[-1]
     for x in (t3x - 2.5, -t3x + 2.5):  # 台頂四角青銅大鼎

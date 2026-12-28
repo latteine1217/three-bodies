@@ -274,6 +274,21 @@
       platform.glb 46.0 → 60.7 MB、368k → 592k 三角形（主要人物 12 人 ~236k、傳令兵與旗手 270 人 ~262k）。
       五組固定機位前後對照在 `renders/hc_figures_compare/`。bench 與主線交替一次（GPU 有干擾，主線本身也有幀 > 33 ms）：
       各幀不慢於主線 0.6 ms 以上。
+    - 打磨派工（2026-12-28 晚）：w-hc-polish-arch（t120：夯土層理、台基散水、真踏步、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線）、
+      w-hc-polish-court（t121：城樓近景人物換 MPFB2／CC0 寫實人體＋秦漢服飾，新檔 figures.py）。士兵與騎兵（0 A.D.）、
+      地景散布與 DEM 遠景等 w-hc-web-artifacts（army.js）合併後再派。
+      2026-12-29：w-hc-web-artifacts 審查 changes-requested（High：低機位 torsoVolColor 除以 1e-6 使畫面過曝；Medium：flagPairVol 0.02 跳變），已送回修。
+      w-hc-polish-arch 完成（版築、石踏步、台基散水、斗拱椽子鴟尾、殿內陳設、鼓樓柱法線；platform +131k、clock +25k 三角形），
+      送回修青銅器顏色與中遠景版築可讀性。w-hc-polish-court 完成（MPFB2 寫實人體＋布料模擬袍服；人物 284k→494k 三角形，
+      npz 在 assets/models/hc_figures）。兩者都會重建 platform.glb：先合併建築，再把主線併進人物分支由人物 worker 重建，
+      之後派一位 reviewer 審合併後的整體，並在 GPU 空閒時量效能。
+    - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
+      版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
+      土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
+      一斗三升＋人字栱；殿內床榻、几案、屏風、燈、熏爐、兵器架與帷幔，門扇半開；建築與禮器青銅用暗綠褐鏽色（AGED_BRONZE），人物佩件不變。鼓樓同一套構件（tower.Acc），
+      朱漆柱側面法線修正（test_hc_figures 第 8 節，舊 glb FAIL）。貼圖：ambientCG Ground100（夯土）、Poly Haven
+      stone_pavers、clay_plaster（CC0）。platform.glb 46.0→55.2 MB（368k→500k 三角形，含人物），clock.glb 22.2→25.3 MB
+      （15.5k→40.1k）。bench 量測時 GPU 有其他負載（主線兩次相差達 1.5 倍），正式效能待 GPU 空閒時量。
     - 2026-12-28 晚：Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效，Downloads 正常）；使用者在系統設定重設後恢復。
   - 磁碟小：每出新版就刪舊版 PNG 與舊 mp4（目前只留 v6 mp4）。
   - 天空：Poly Haven CC0 `sunflowers_puresky`（8k HDR 不進 git，`sky_hdri.py` 轉成 8192×2048 的 sky_photo.jpg，太陽仰角

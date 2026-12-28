@@ -316,9 +316,29 @@ def flat_material(name, color, rough, metallic=0.0, normal=None):
     return mat
 
 
-def roof(name, hx0, hy0, hx1, hy1, z0, h, lift, mat, parent, ring=10):
+def roof_point(hx0, hy0, hx1, hy1, z0, h, lift, u, side, t):
+    """roof() 坡面上的點：u = 0（簷口）→ 1（上緣）；side 0~3 依序為南、東、北、西邊，t = 0 → 1 沿邊逆時針。"""
+    hx = hx0 + (hx1 - hx0) * (1 - (1 - u) ** 1.4)
+    hy = hy0 + (hy1 - hy0) * (1 - (1 - u) ** 1.4)
+    c = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+    a, bb = c[side], c[(side + 1) % 4]
+    corner = (1 - min(t, 1 - t) * 2) ** 3  # 角上 1、邊中央 0
+    return Vector((a[0] + (bb[0] - a[0]) * t, a[1] + (bb[1] - a[1]) * t, z0 + h * u ** 1.6 + lift * corner * (1 - u) ** 2))
+
+
+def roof_uv(co, nrm):
+    """屋面 UV：v = z − |x|（或 |y|），沿坡向上兩項同號遞增（原本 |x| + z 在坡度 45° 處 dv 過零，屋面中段對摺、
+    上下半坡瓦片反向，review r4 Finding 4），比弧長長 1~1.41 倍；u 的正負依坡向，從坡外看 +u 向右（瓦片不鏡射）。"""
+    if abs(nrm.x) > abs(nrm.y):
+        return (co.y if nrm.x > 0 else -co.y, co.z - abs(co.x))
+    return (-co.x if nrm.y > 0 else co.x, co.z - abs(co.y))
+
+
+def roof(name, hx0, hy0, hx1, hy1, z0, h, lift, mat, parent, ring=10, under=None):
     """歇山／廡殿式屋面：由簷口矩形（半寬 hx0, hy0）向上收到屋脊（hx1, hy1），坡面下凹（越近屋脊越陡），
-    四角翼角起翹 lift（秦代屋角平緩，只略微上揚）。底面封口。UV：沿簷口方向為 u、沿坡為 v（公尺），瓦壟才會垂直於簷口。"""
+    四角翼角起翹 lift（秦代屋角平緩，只略微上揚）。UV：沿簷口方向為 u、沿坡為 v（公尺），瓦壟才會垂直於簷口。
+    under = 木材質時底面不封口，另建 {name}Under：瓦面下 tower.BOARD 的同形望板（朝下）與簷口封邊，
+    簷下仰看是木構（原本是一整片平的瓦面底）；否則底面以平面封口。"""
     bm = bmesh.new()
     K, M = 8, ring
 
@@ -347,23 +367,21 @@ def roof(name, hx0, hy0, hx1, hy1, z0, h, lift, mat, parent, ring=10):
     for k in range(K):
         for m in range(n):
             bm.faces.new((rings[k][m], rings[k][(m + 1) % n], rings[k + 1][(m + 1) % n], rings[k + 1][m]))
-    bm.faces.new(list(reversed(rings[0])))
+    if under is None:
+        bm.faces.new(list(reversed(rings[0])))
     bm.faces.new(rings[K])
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if under is None:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    else:
+        # 開口的殼：recalc 不可靠。外緣逆時針、由簷口往上的四邊形（ring k → k+1）面朝外上方，頂面逆時針朝上，原樣即正確
+        bm.normal_update()
     uv = bm.loops.layers.uv.verify()
-    # v = z − |x|（或 |y|）：沿坡向上兩項同號遞增（原本 |x| + z 在坡度 45° 處 dv 過零，屋面中段對摺、上下半坡瓦片反向，
-    # review r4 Finding 4），比弧長長 1~1.41 倍；u 的正負依坡向，從坡外看 +u 向右（瓦片不鏡射）。
     # 頂面與底面（4M 邊的多邊形）跨過 x = 0、y = 0，|x|、|y| 在那裡折返，扇形三角化後有 UV 面積為 0 的三角形：改用平面投影
     for f in bm.faces:
-        nrm = f.normal
         for lp in f.loops:
-            co = lp.vert.co
-            if len(f.loops) > 4:
-                lp[uv].uv = (co.x, co.y)
-            elif abs(nrm.x) > abs(nrm.y):
-                lp[uv].uv = (co.y if nrm.x > 0 else -co.y, co.z - abs(co.x))
-            else:
-                lp[uv].uv = (-co.x if nrm.y > 0 else co.x, co.z - abs(co.y))
+            lp[uv].uv = (lp.vert.co.x, lp.vert.co.y) if len(f.loops) > 4 else roof_uv(lp.vert.co, f.normal)
+    if under is not None:
+        _roof_under(f"{name}Under", [[v.co.copy() for v in r] for r in rings], under, parent)
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()
@@ -373,6 +391,33 @@ def roof(name, hx0, hy0, hx1, hy1, z0, h, lift, mat, parent, ring=10):
     o.parent = parent
     for p in o.data.polygons:
         p.use_smooth = True
+    return o
+
+
+def _roof_under(name, rings, mat, parent):
+    """望板：屋面各環下移 tower.BOARD、繞序反過來朝下；簷口一圈封邊。UV 同屋面（v = z − |x|，陡處也不退化）。"""
+    bm = bmesh.new()
+    d = Vector((0, 0, tower.BOARD))
+    lo = [[bm.verts.new(p - d) for p in r] for r in rings]
+    n = len(rings[0])
+    for k in range(len(rings) - 1):
+        for m in range(n):
+            bm.faces.new((lo[k + 1][m], lo[k + 1][(m + 1) % n], lo[k][(m + 1) % n], lo[k][m]))
+    top = [bm.verts.new(p) for p in rings[0]]
+    for m in range(n):  # 簷口封邊：朝外
+        bm.faces.new((top[m], lo[0][m], lo[0][(m + 1) % n], top[(m + 1) % n]))
+    bm.normal_update()
+    uv = bm.loops.layers.uv.new("UVMap")  # 與木構件同名：merge_static 依材質合併時 UV 層才會對上（不同名會只匯出另一層）
+    for f in bm.faces:
+        for lp in f.loops:
+            lp[uv].uv = roof_uv(lp.vert.co, f.normal)
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(o)
+    o.data.materials.append(mat)
+    o.parent = parent
     return o
 
 
@@ -399,6 +444,13 @@ def cyl_obj(name, p0, p1, r0, r1, mat, parent, n=24, caps=True):
         else:
             for lp, q in zip(f.loops, local):
                 lp[uvl].uv = (q.x, q.y)
+    # 側面平滑、端面平面著色，交界的邊設為銳邊：原本整個網格平滑著色，側面與端面共用頂點，
+    # 側面頂點法線被拉成上下傾斜約 45°（|n.y| 0.6~0.8），柱面光照像鼓起來（test_hc_figures 第 8 節）
+    for f in bm.faces:
+        f.smooth = len(f.verts) == 4
+    for e in bm.edges:
+        if any(len(f.verts) != 4 for f in e.link_faces):
+            e.smooth = False
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()
@@ -406,8 +458,6 @@ def cyl_obj(name, p0, p1, r0, r1, mat, parent, n=24, caps=True):
     bpy.context.scene.collection.objects.link(o)
     o.data.materials.append(mat)
     o.parent = parent
-    for p in o.data.polygons:
-        p.use_smooth = True
     return o
 
 
@@ -516,7 +566,10 @@ def build_clock():
         "brass": flat_material("ClockBrass", (0.62, 0.45, 0.20), 0.35, metallic=1.0),
         "black": flat_material("ClockBlack", (0.02, 0.02, 0.022), 0.6),
         "ridge": tower.tex_material("ClockRidge", "clay_roof_tiles_02_grey", tower.ROOF_TILE, tint=(0.3, 0.3, 0.31)),
+        "plaster": tower.tex_material("ClockPlaster", "clay_plaster", 2.0, tint=(0.92, 0.88, 0.82), diff="lime"),
     }
+    # 斗栱、椽、脊與鴟尾、上層門窗以 tower 的建模函式累積（材質鍵對到鼓樓自己的材質），最後與其他靜態網格一起依材質合併
+    acc = tower.Acc()
     # 台基：石砌（上窄下寬），四面各一道階梯
     battered("ClockBase", (BASE, BASE, BASE_H), 0.0, 0.96, mats["stone"], root)
     box("ClockFloor", (BASE * 0.96 - 0.6, BASE * 0.96 - 0.6, 0.12), (0, 0, BASE_H + 0.06), mats["wood"], root)
@@ -541,35 +594,114 @@ def build_clock():
         box(f"ClockPlinth{k:02d}", (0.75, 0.75, 0.25), (x, y, floor + 0.125), mats["stone"], root, bevel=0.04)
         cyl_obj(f"ClockColumn{k:02d}", (x, y, floor + 0.25), (x, y, floor + COL_H), 0.24, 0.21, mats["column"], root,
                 n=16)
-        # 斗拱：柱頭上三層逐層外挑的木塊
-        for m, (s, hh) in enumerate(((0.55, 0.22), (0.9, 0.18), (1.3, 0.16))):
-            z = floor + COL_H + 0.11 + sum(v[1] for v in ((0.55, 0.22), (0.9, 0.18), (1.3, 0.16))[:m])
-            box(f"ClockBracket{k:02d}{m}", (s, s, hh), (x, y, z + hh / 2 - 0.11), mats["wood"], root)
+    # 柱頭斗栱（tower.bracket：櫨斗、泥道栱一斗三升、華栱、令栱、替木），轉角柱兩向各一跳
+    z_col = floor + COL_H
+    zp = z_col
+    for x, y in cols:
+        nx = (1 if x > 0 else -1) if abs(x) == h else 0
+        ny = (1 if y > 0 else -1) if abs(y) == h else 0
+        for dx, dy in ((nx, 0), (0, ny)) if nx and ny else ((nx, ny),):
+            zp = tower.bracket(acc, x, y, z_col, dx, dy, s=0.9, out=0.55)
+    for s in (1, -1):  # 撩檐枋：華栱端連成一圈
+        tower.beam(acc, "Black", (-h - 0.65, s * (h + 0.55), zp + 0.06), (h + 0.65, s * (h + 0.55), zp + 0.06), 0.18, 0.12)
+        tower.beam(acc, "Black", (s * (h + 0.55), -h - 0.65, zp + 0.06), (s * (h + 0.55), h + 0.65, zp + 0.06), 0.18, 0.12)
     top = floor + COL_H + 0.56
     for s in (1, -1):  # 闌額（四面）
         box(f"ClockBeamX{s}", (2 * h + 0.6, 0.35, 0.5), (0, s * h, floor + COL_H - 0.2), mats["column"], root)
         box(f"ClockBeamY{s}", (0.35, 2 * h + 0.6, 0.5), (s * h, 0, floor + COL_H - 0.2), mats["column"], root)
-    # 腰檐（四周一圈出簷 2 m 的單坡屋面）與上層屋身
-    roof("ClockEaveRoof", h + 2.3, h + 2.3, h - 0.4, h - 0.4, top, 1.6, 0.15, mats["roof"], root)
+    # 腰檐（四周一圈出簷 2.3 m 的屋面，簷下望板與椽）與上層屋身
+    eave = (h + 2.3, h + 2.3, h - 0.4, h - 0.4, top, 1.6, 0.15)
+    roof("ClockEaveRoof", *eave, mats["roof"], root, under=mats["wood"])
+    clock_rafters(acc, eave, h)
     up = 2.8  # 上層屋身邊長的一半
-    box("ClockUpper", (2 * up, 2 * up, 2.6), (0, 0, top + 1.0 + 1.3), mats["wood"], root)
-    for s in (1, -1):  # 上層窗格（暗色欞條）
-        for t in range(-3, 4):
-            box(f"ClockLatticeX{s}{t}", (0.08, 0.06, 1.6), (t * 0.7, s * (up + 0.03), top + 2.4), mats["black"], root)
-            box(f"ClockLatticeY{s}{t}", (0.06, 0.08, 1.6), (s * (up + 0.03), t * 0.7, top + 2.4), mats["black"], root)
+    upper_storey(acc, up, top + 1.0, top + 4.0)
     ztop = top + 1.0 + 2.6
-    roof("ClockRoof", up + 2.2, up + 2.2, up * 0.55, 0.15, ztop, 3.3, 0.2, mats["roof"], root)
-    box("ClockRidge", (up * 1.2 + 0.4, 0.3, 0.45), (0, 0, ztop + 3.3 + 0.1), mats["ridge"], root)
-    for s in (1, -1):  # 鴟吻（屋脊兩端翹起）
-        box(f"ClockRidgeEnd{s}", (0.3, 0.32, 0.9), (s * (up * 0.6 + 0.2), 0, ztop + 3.3 + 0.4), mats["ridge"], root)
+    # 上層斗栱：牆頂（ztop + 0.4）上每面三朵，承上檐
+    zq = ztop + 0.4
+    for a in (-up, 0.0, up):
+        for s in (1, -1):
+            zp2 = tower.bracket(acc, a, s * up, zq, 0, s, s=0.6, out=0.45)
+            tower.bracket(acc, s * up, a, zq, s, 0, s=0.6, out=0.45)
+    for s in (1, -1):
+        tower.beam(acc, "Black", (-up - 0.55, s * (up + 0.45), zp2 + 0.05), (up + 0.55, s * (up + 0.45), zp2 + 0.05), 0.15, 0.1)
+        tower.beam(acc, "Black", (s * (up + 0.45), -up - 0.55, zp2 + 0.05), (s * (up + 0.45), up + 0.55, zp2 + 0.05), 0.15, 0.1)
+    top_roof = (up + 2.2, up + 2.2, up * 0.55, 0.15, ztop, 3.3, 0.2)
+    roof("ClockRoof", *top_roof, mats["roof"], root, under=mats["wood"])
+    clock_rafters(acc, top_roof, up)
+    # 正脊（三層脊瓦＋筒瓦）與兩端鴟尾；原為一根方條與兩塊直立的方塊
+    zr = ztop + 3.3
+    tower.ridge_stack(acc, (-up * 0.55 - 0.25, 0, zr - 0.05), (up * 0.55 + 0.25, 0, zr - 0.05), 0.34, 0.42)
+    for s in (1, -1):
+        tower.chiwei(acc, (s * (up * 0.55 + 0.1), 0, zr + 0.36), (-s, 0, 0), 0.95)
     # 鼓、鼓手、亭內四面掛的黑旗
     drum(root, floor, mats)
     drummers(root, floor, vcol_material("ClockDrummerSkin", CLOCK_ROUGH))
     for s in (1, -1):
         box(f"ClockBannerN{s}", (1.4, 0.04, 2.4), (s * SPAN / 2, h, floor + COL_H - 1.8), mats["black"], root)
         box(f"ClockBannerS{s}", (1.4, 0.04, 2.4), (s * SPAN / 2, -h, floor + COL_H - 1.8), mats["black"], root)
-    print(f"=== clock tower: height {ztop + 3.3 + 0.85:.1f} m ===")
+    acc.build({"Red": mats["column"], "Black": mats["black"], "Wood": mats["wood"], "Roof": mats["ridge"],
+               "Plaster": mats["plaster"]}, root, prefix="ClockAcc")
+    print(f"=== clock tower: height {ztop + 3.3 + 1.3:.1f} m ===")
     return root
+
+
+def clock_rafters(acc, spec, wall, spacing=0.42):
+    """roof()（spec = 其前 7 個參數）簷下的圓椽：每邊每 spacing 一根，自簷口順著望板（瓦面下 tower.BOARD）
+    爬到牆或柱線（半寬 wall）為止；靠近翼角的椽止於該處坡面的邊界。三段折線貼合下凹的坡面。"""
+    hx0, hy0, hx1, hy1, z0, h, lift = spec
+
+    def u_at(e0, e1, target):  # 坡面半寬由 e0 收到 e1：半寬 = target 時的 u
+        f = (e0 - target) / (e0 - e1)
+        return 1 - (1 - f) ** (1 / 1.4) if 0 < f < 1 else (0.0 if f <= 0 else 1.0)
+
+    for side in range(4):
+        # 南北邊（side 0、2）沿 x 排列、向內收的是 hy；東西邊相反
+        e0, e1, l0, l1 = (hy0, hy1, hx0, hx1) if side % 2 == 0 else (hx0, hx1, hy0, hy1)
+        u_wall = u_at(e0, e1, wall)
+        for a in tower.frange(-l0 + 0.45, l0 - 0.45, spacing):
+            u_end = min(u_wall, u_at(l0, l1, abs(a) + 0.12))
+            if u_end < 0.08:
+                continue
+
+            def at(u, a=a, side=side):
+                lat = l0 + (l1 - l0) * (1 - (1 - u) ** 1.4)
+                t = (a / lat + 1) / 2 if side in (0, 1) else (1 - a / lat) / 2
+                p = roof_point(hx0, hy0, hx1, hy1, z0, h, lift, u, side, t)
+                return p - Vector((0, 0, tower.BOARD + 0.055))
+
+            us = [0.02 + (u_end - 0.02) * k / 3 for k in range(4)]
+            for u0, u1 in zip(us[:-1], us[1:]):
+                tower.cyl(acc, "Wood", at(u0), at(u1), 0.05, 0.05, n=6, smooth=False, grain=True)
+
+
+def upper_storey(acc, up, z0, z1):
+    """鼓樓上層屋身：白灰牆、四角與每面中央朱漆壁柱、牆頂黑漆闌額，每面兩樘直欞窗（朱漆窗框、黑漆欞條）。
+    牆頂高出上檐簷口 0.4 m，讓上層斗栱坐在牆上。原為一個木箱貼七根黑條。"""
+    tower.block(acc, "Plaster", -up, up, -up, up, z0, z1, skip=("b",))
+    for s in (1, -1):
+        for a in (-up, 0.0, up):
+            for x, y in ((a, s * up), (s * up, a)):
+                tower.block(acc, "Red", x - 0.14, x + 0.14, y - 0.14, y + 0.14, z0, z1 - 0.3, grain=True)
+        tower.block(acc, "Black", -up - 0.05, up + 0.05, s * up - 0.17, s * up + 0.17, z1 - 0.32, z1)
+        tower.block(acc, "Black", s * up - 0.17, s * up + 0.17, -up - 0.05, up + 0.05, z1 - 0.32, z1)
+    zw0, zw1 = z0 + 1.0, z1 - 0.75
+    for s in (1, -1):
+        for c in (-up / 2, up / 2):
+            w = 0.85
+            for horiz in (True, False):  # 前後牆（沿 x）、兩山牆（沿 y）
+                def blk(mat, u0, u1, d0, d1, za, zb):
+                    if horiz:
+                        tower.block(acc, mat, u0, u1, s * up + d0, s * up + d1, za, zb)
+                    else:
+                        tower.block(acc, mat, s * up + d0, s * up + d1, u0, u1, za, zb)
+                blk("Red", c - w - 0.1, c + w + 0.1, -0.06, 0.06, zw0 - 0.1, zw0)
+                blk("Red", c - w - 0.1, c + w + 0.1, -0.06, 0.06, zw1, zw1 + 0.1)
+                for u in (c - w - 0.05, c + w + 0.05):
+                    blk("Red", u - 0.05, u + 0.05, -0.06, 0.06, zw0, zw1)
+                blk("Black", c - w, c + w, -0.015, 0.015, zw0, zw1)  # 窗洞內的暗面
+                for k in range(11):
+                    u = c - w + 2 * w * (k + 0.5) / 11
+                    blk("Black", u - 0.025, u + 0.025, -0.04, 0.04, zw0, zw1)
 
 
 def merge_static(root):
