@@ -356,6 +356,7 @@
   night 改為各太陽照度先封頂再乘暮光權重（-18° 起算），夜間曝光 dark 移到 timeline.js 並做 ±4 幀平均（單幀最大跳變 2.0 → 0.2 EV）。
   整段錄影 renders/web_chaotic_era_v2.mp4（取代「待辦：運鏡與整段錄影」），每鏡預覽 renders/ce_preview/camera/，關鍵幀 renders/ce_preview/final/。
   已合併主線；舊 blend 改名 renders/pov_frames_pre_camera.blend。
+  運鏡因使用者趕時間先合併，事後派 rv-review-ce-camera 審查（diff db33e3e..39de15e）。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
