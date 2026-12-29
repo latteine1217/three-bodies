@@ -356,7 +356,7 @@
   night 改為各太陽照度先封頂再乘暮光權重（-18° 起算），夜間曝光 dark 移到 timeline.js 並做 ±4 幀平均（單幀最大跳變 2.0 → 0.2 EV）。
   整段錄影 renders/web_chaotic_era_v2.mp4（取代「待辦：運鏡與整段錄影」），每鏡預覽 renders/ce_preview/camera/，關鍵幀 renders/ce_preview/final/。
   已合併主線；舊 blend 改名 renders/pov_frames_pre_camera.blend。
-  運鏡因使用者趕時間先合併，事後派 rv-review-ce-camera 審查（diff db33e3e..39de15e）。
+  運鏡因使用者趕時間先合併，事後審查（diff db33e3e..39de15e）approve，無可行動問題。
   使用者看過 v2：「好非常多，我很滿意」。下一步：網頁加入太空視角／地面視角切換（共用時間軸，orbits.bin 由 frames_dense 匯出），派 w-ce-space。
   自轉數字（供解說）：Ω = 11.78 rad/模擬單位 = 1.72 × 恆紀元公轉角速度 6.85；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
