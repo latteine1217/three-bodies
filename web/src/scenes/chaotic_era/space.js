@@ -270,7 +270,17 @@ export async function createSpace({ dir, tl, renderer, canvas, W, H }) {
   const setFull = (on) => { trail.uFull.value = on ? 1 : 0; };
   return {
     update, setFollow, setFull, orbits, bodies, camera, controls, composer, state,
-    setActive(on) { controls.enabled = on; },
+    setActive(on) {
+      controls.enabled = on;
+      if (on) return;
+      // 離開時丟棄拖曳的殘餘動量，否則會凍結到下次切回太空才繼續滑。OrbitControls 沒有公開的清除方法：
+      // 關掉阻尼 update 一次會把動量一次用完並歸零，再把鏡頭放回原位（不跳到慣性終點）
+      const at = camera.position.clone();
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = true;
+      camera.position.copy(at);
+    },
     resize(nw, nh) { w = nw; h = nh; composer.setSize(w, h); layout(); },
     hud: (frame, base) => { tl.state(frame, hudState); return { ...base, era: eraSpace(hudState, tl.meta.stable_end, meta.r_sun) }; },
     // 播放列上的太空視角按鈕與快捷鍵（F 跟隨行星、T 整段軌跡）
