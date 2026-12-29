@@ -7,7 +7,7 @@ import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { Timeline, newState, hudText } from './timeline.js';
 import { Sky } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
-import { temp, dust, contact, groundMaterial, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
+import { temp, dust, contact, groundMaterial, terrainMaps, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain, chunkInstances } from '../../engine/chunks.js';
@@ -80,11 +80,12 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   say('載入場景…');
   const gltf = new GLTFLoader();
-  const [sceneGlb, rockGlb, rockBuf] = await Promise.all([
+  const [sceneGlb, rockGlb, rockBuf, mapBuf] = await Promise.all([
     gltf.loadAsync(DIR + 'scene.glb'), gltf.loadAsync(DIR + 'rocks.glb'), fetch(DIR + 'rocks.bin').then((r) => r.arrayBuffer()),
+    fetch(DIR + 'terrain_maps.bin').then((r) => r.arrayBuffer()),
   ]);
   const mats = {
-    ground: groundMaterial(csm, aniso),
+    ground: groundMaterial(csm, aniso, terrainMaps(mapBuf, Math.min(8, aniso)), tl.meta.terrain_maps),
     pyramid: stoneMaterial(csm, aniso, 'sandstone_blocks_05', 3.0, [1.0, 0.85, 0.7]),
     tower: stoneMaterial(csm, aniso, 'sandstone_blocks_05', 2.0, [0.72, 0.7, 0.72]),
     bob: stoneMaterial(csm, aniso, 'rock_face', 2.38, [0.7, 0.66, 0.66], 1.5, false),
@@ -99,6 +100,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   for (const g of chunkTerrain(terrain.geometry)) {
     const c = new THREE.Mesh(g, mats.ground);
     c.name = 'GroundChunk';
+    // 由近到遠畫：區塊的物件位置都是原點，three.js 無從依距離排序；丘陵後面的像素才能在著色前被剔除。鏡頭都在原點附近
+    c.renderOrder = -1 + Math.min(g.boundingSphere.center.length() / 2e4, 0.99);
     terrain.parent.add(c);
     casters.push({ obj: c, center: g.boundingSphere.center, radius: g.boundingSphere.radius, range: 500 });
   }

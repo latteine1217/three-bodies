@@ -6,12 +6,14 @@
 //   frost    冰封畫面同時有霜與露出的岩石；恆紀元沒有霜
 //   lava     酷熱時有熔岩、平時沒有；裂縫有熱有冷
 //   heat     熱浪只在酷熱時啟用、只動地平線附近
+//   terrain  天際線有山（不是平線）、近景有岩脊與明暗；機位在地面以上、太陽不被地形擋住
 //   record   景深、運動模糊只在錄影；子幀不跨越切鏡；同一幀重算逐像素相同
 // 用法：HC_URL=http://localhost:5173 node scripts/test_ce_look.mjs
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173').replace(/\/$/, '');
 const W = 960, H = 540;
+const REL_MIN = 0.05;   // f420 近地面局部對比下限
 let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
@@ -136,6 +138,51 @@ console.log('=== heat ===');
   await shot(page, 1500);
   const u = await page.evaluate(() => window.trisolaris.debug.lens.uniforms.uHeat.value);
   check(u === 0, `f1500 冰封時熱浪關閉：${u}`);
+}
+
+console.log('=== terrain ===');
+{
+  const t = await page.evaluate(() => {
+    const d = window.trisolaris.debug, V = d.THREE.Vector3, ray = new d.THREE.Raycaster(), ground = [], solid = [];
+    ray.firstHitOnly = true;
+    d.scene.updateMatrixWorld(true);
+    d.scene.traverse((o) => { if (!o.isMesh || !(o.castShadow || o.receiveShadow)) return; if (o.name === 'GroundChunk') ground.push(o); solid.push(o); });
+    const hit = (o, dir, set) => { ray.set(o, dir); ray.far = 30000; return ray.intersectObjects(set, false)[0]; };
+    // 天際線：自原點眼高，每 1° 方位的最高地形仰角（頂點）
+    const sky = new Float64Array(360).fill(-90), eye = 1.7, slopes = [];
+    for (const g of ground) { const p = g.geometry.attributes.position.array, n = g.geometry.attributes.normal.array;
+      for (let i = 0; i < p.length; i += 3) { const r = Math.hypot(p[i], p[i + 2]);
+        if (r > 8 && r < 60) slopes.push(Math.acos(Math.min(1, n[i + 1])) * 57.2958);
+        if (r > 100) { const a = Math.floor((Math.atan2(p[i], -p[i + 2]) * 57.2958 + 360) % 360); sky[a] = Math.max(sky[a], Math.atan2(p[i + 1] - eye, r) * 57.2958); } } }
+    const m = sky.reduce((x, y) => x + y) / 360, sd = Math.sqrt(sky.reduce((x, y) => x + (y - m) ** 2, 0) / 360);
+    slopes.sort((x, y) => x - y);
+    // 機位離地、太陽遮擋：每 10 幀抽一幀。太陽圓盤中心在畫面內且仰角 > 6° 時，視線不可碰到地形、岩塊或地標
+    let clear = 1e9, seen = 0; const blocked = [], down = new V(0, -1, 0);
+    for (let f = 1; f <= 2700; f += 10) {
+      window.trisolaris.renderFrame(f);
+      const c = d.camera.position.clone(), h = hit(c.clone().setY(50), down, ground); clear = Math.min(clear, c.y - h.point.y);
+      for (const s of d.sky.suns) { const q = s.position.clone().sub(c).normalize(), p = s.position.clone().project(d.camera);
+        if (q.y < Math.sin(6 / 57.2958) || p.z > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
+        seen++; if (hit(c, q, solid)) blocked.push(f); } }
+    // 日落鏡頭（f1062，太陽仰角 5.4°）
+    window.trisolaris.renderFrame(1062);
+    const s = d.sky.suns[1], q = s.position.clone().sub(d.camera.position).normalize();
+    return { m, sd, p90: slopes[Math.floor(slopes.length * 0.9)], clear, seen, blocked, set: !hit(d.camera.position.clone(), q, solid), el: Math.asin(q.y) * 57.2958 };
+  });
+  check(t.sd > 1.0 && t.m > 2.0, `天際線不是平線：平均仰角 ${t.m.toFixed(2)}° > 2、標準差 ${t.sd.toFixed(2)}° > 1`);
+  check(t.p90 > 15, `8~60 m 地面坡度 90 百分位 ${t.p90.toFixed(1)}° > 15`);
+  check(t.clear > 0.5, `所有機位離地 ≥ ${t.clear.toFixed(2)} m > 0.5`);
+  check(t.seen > 20 && t.blocked.length === 0, `畫面內仰角 > 6° 的太陽 ${t.seen} 次都沒被擋：${t.blocked.join(' ') || '無'}`);
+  check(t.set, `f1062 日落的太陽（仰角 ${t.el.toFixed(1)}°）沒被擋`);
+  // 近地面的局部對比：8 px 方塊與四鄰平均的亮度差，取中位數（單一岩塊或暗角不影響；f420 白晝，畫面下方 30%）
+  const a = await shot(page, 420), v = [];
+  for (let y = Math.round(H * 0.7); y + 8 <= H; y += 8) for (let x = 0; x < W; x += 8) { let s = 0;
+    for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) s += lum(px(a, x + i, y + j)); v.push(s / 64); }
+  const bw = W / 8, d = [];
+  for (let k = bw; k < v.length - bw; k++) { if (k % bw === 0 || k % bw === bw - 1) continue;
+    const m = (v[k - 1] + v[k + 1] + v[k - bw] + v[k + bw]) / 4; d.push(Math.abs(v[k] - m) / m); }
+  const rel = d.sort((x, y) => x - y)[d.length >> 1];
+  check(rel > REL_MIN, `f420 近地面局部對比 ${rel.toFixed(3)} > ${REL_MIN}`);
 }
 
 console.log('=== record ===');
