@@ -492,7 +492,8 @@ console.log('=== 第三輪 review（近景士兵）===');
 const det = await page.evaluate(async () => {
   const d = window.trisolaris.debug, THREE = d.THREE, U = d.army.U;
   const src = (await import('/src/scenes/human_computer/army.js?raw')).default;
-  const DETAIL = src.split('const DETAIL = /* glsl */ `')[1].split('\n`;')[0];
+  const glsl = (name) => src.split(`const ${name} = /* glsl */ \``)[1].split('\n`;')[0];
+  const DETAIL = glsl('COLLAR_DEF') + '\n' + glsl('DETAIL');   // 領色的宣告在 DETAIL 之外，與場景用同一份
   const pts = [];   // [p, info(part, aSide, kind, w), fw]
   const body = (part) => [part, 0, 0, 7.3];
   const back = (y, r, part) => {   // 背後中線兩側（方位角 ±(π − 1e-5)）

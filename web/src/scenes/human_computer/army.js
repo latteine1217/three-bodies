@@ -44,13 +44,17 @@ const TUNIC_BIAS = {
   alu: 0, control: 0, register: 0, status: 0, stack: 0, fpu: 0, cache: 3, display: 3, dispctl: 3,
   ram: 1, diskctl: 1, rom: 2, io: 2, plugin_diff: 2, plugin_fem: 2, plugin_spec: 2, spare: -1, disk: -1,
 };
-const SCRIBE_COLLAR = 'vec3(0.34, 0.30, 0.24)';   // 文士的交領（米白）：頸部（partAlbedo）與胸前（hcDetail）在不同著色器，共用
+// 文士的交領（米白）：頸部（partAlbedo）與胸前（hcDetail）在不同著色器，共用這份宣告。接在 DETAIL 之前組裝，DETAIL 內不用 JS 插值
+// （test_hc_interact 以 ?raw 取 DETAIL 與這份宣告的原始文字直接編譯）
+const COLLAR_DEF = /* glsl */ `
+#define SCRIBE_COLLAR vec3(0.34, 0.30, 0.24)
+`;
 const ZONE_GLSL = COMPONENTS.map((c, k) => (c ? `const int Z_${c.key.toUpperCase()} = ${k};` : '')).join('\n')
   + `\nuniform int uTunicBias[${COMPONENTS.length}];`   // uniform 陣列（動態索引常數陣列在部分 GPU 會放進區域記憶體）
   + `\nuniform vec3 uTunicMean[${COMPONENTS.length}];`;  // 各部件戰袍色的期望值（tunicIdx 的平均；遠景體積模式用），見 createArmy 的 tunicMean
 
 // ---------------------------------------------------------------- 共用 GLSL
-const ARMY_SRC = /* glsl */ `
+const ARMY_SRC = COLLAR_DEF + /* glsl */ `
 uniform float uSp, uHalf, uTime, uStart, uStop;
 uniform float uAlarm;         // 顯示陣列紅色警報的開始時間（1e9 = 關）
 // 格網的整數常數（建構時代入 meta）：除以 uniform 的整數除法在 GPU 上是模擬的（每格好幾次），除以常數則編成乘法與位移
@@ -128,7 +132,7 @@ int tunicIdx(ivec2 c, int type) {
 // 文士的深衣（電視劇劇照 12）：深褐或深綠，明暗 ±40%（逐人不同，密集的隊伍裡輪廓才分得開）；交領白色、冠深紅褐。遠景體積模式用期望值 ROBE_MEAN
 const vec3 ROBE_BROWN = vec3(0.170, 0.108, 0.066), ROBE_GREEN = vec3(0.098, 0.106, 0.066), ROBE_MEAN = 0.5 * (ROBE_BROWN + ROBE_GREEN),
            C_COLLAR = vec3(0.17, 0.026, 0.020),    // 士兵的領：暗紅
-           C_COLLAR_W = ${SCRIBE_COLLAR},
+           C_COLLAR_W = SCRIBE_COLLAR,
            C_CROWN = vec3(0.034, 0.016, 0.013);    // 文士的冠
 // 遠景代理沒有竹簡、手與交領：深色袍上這些淺色佔近景網格上身亮度的三成，折成平均色加在代理的上身（0.8~1.43 m）：
 // 竹簡 12%、膚色 5.5%、白領 3%（以近景網格與全 DDA 的亮度差校準，見 test_hc_layout.mjs scribe）
@@ -625,7 +629,7 @@ float hcDetail(vec3 p, vec4 info, inout vec3 alb, inout float rough, float fw) {
   if (int(info.x + 0.5) == 2 && abs(info.y) < 0.5 && info.z > 1.5 && p.z > 0.0 && p.y > 1.12) {
     // 文士的交領：胸前兩道 1.6 cm 寬的米白邊，由頸側斜向下在胸口相交（同樣以像素足跡做盒狀濾波、不隨距離淡出）
     float dx = abs(abs(p.x) - 0.32 * (p.y - 1.16));
-    alb = mix(alb, ${SCRIBE_COLLAR}, clamp((0.008 - dx) / max(fw, 1e-4) + 0.5, 0.0, 1.0) * step(1.16, p.y));
+    alb = mix(alb, SCRIBE_COLLAR, clamp((0.008 - dx) / max(fw, 1e-4) + 0.5, 0.0, 1.0) * step(1.16, p.y));
   }
   return h;
 }
@@ -1832,7 +1836,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
       shader.fragmentShader = shader.fragmentShader
         .replace('//__MAT_DECL__', `varying vec3 vAlbedo;\nvarying float vRough;\nvarying vec3 vRest;\nvarying vec3 vRestN;\nflat varying vec4 vInfo;
           flat varying float vBlend;
-          uniform vec3 uPalette[${nPal}];\nuniform float uRough[${nPal}];\n` + FIGTEX + DETAIL + SOLDIER_TEX)
+          uniform vec3 uPalette[${nPal}];\nuniform float uRough[${nPal}];\n` + FIGTEX + COLLAR_DEF + DETAIL + SOLDIER_TEX)
         .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
           #if defined(HI) || defined(XFADE)
           {
