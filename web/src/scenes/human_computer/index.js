@@ -18,7 +18,7 @@ import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
 import { loadFigTex, figPlatformPatch } from './figtex.js';
 import { weathering, setAnisotropy } from './weathering.js';
-import { FPS, DURATION, SCRIPT, arrayAt, createShots } from './shots.js';
+import { FPS, DURATION, SCRIPT, SENSOR_H, arrayAt, createShots } from './shots.js';
 
 const DIR = 'scenes/human_computer/';
 // 黃昏斜光（SUN：仰角 10°）下水平面的直射照度只剩午後的一半：曝光由 −0.2 EV 提到 +0.4 EV（人物臉與軍陣不可太暗）
@@ -151,7 +151,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // ---------------------------------------------------------------- 開場的暖色側逆光、鼓樓燈火
   // 秦始皇後方（南偏東；Blender 預覽 emperor_rim 的方位）的聚光燈，約 4000 K：勾出冕旒、華蓋流蘇、衛士長戈的
-  // 輪廓。只在開場三鏡（carpet、tower、emperor，t < 21）點亮；之後強度 0（不移除：光源數改變會重新編譯所有材質）
+  // 輪廓。只在分鏡標記 rim 的鏡頭（開場三鏡與 verdict）點亮；其他時候強度 0（不移除：光源數改變會重新編譯所有材質）
   const EMPEROR_HEAD = new THREE.Vector3(0, 29.7, HALF + 18.4);
   const RIM_I = 70;   // 燭光：到頭部 ~6.7 m，照度 ~1.6（迎光的冕板、衣袖在 110 時過曝）
   const rim = new THREE.SpotLight(new THREE.Color(1.0, 0.64, 0.37), 0, 30, THREE.MathUtils.degToRad(55), 0.7, 2);
@@ -159,6 +159,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   rim.position.set(EMPEROR_HEAD.x + 1.5, EMPEROR_HEAD.y + 0.6, EMPEROR_HEAD.z + 6.5);
   rim.target.position.copy(EMPEROR_HEAD).add(new THREE.Vector3(0, -0.6, 0));
   scene.add(rim, rim.target);
+  // verdict 鏡（分鏡標記 fill）的臉部補光：鏡頭側、略低於眼平的極弱暖光，只照秦始皇（窄錐角、9 m 外為 0）。
+  // 影響範圍整個落在 rim 的範圍球內（uHcLocal[1]），著色器不必另外判斷
+  const FILL_I = 5;   // 燭光：到臉部 ~3.4 m，照度 ~0.4，約為側逆光的 1/4
+  const fill = new THREE.SpotLight(new THREE.Color(1.0, 0.72, 0.48), 0, 9, THREE.MathUtils.degToRad(14), 0.8, 2);
+  fill.position.copy(EMPEROR_HEAD).add(new THREE.Vector3(1.6, -0.1, -3.0));
+  fill.target.position.copy(EMPEROR_HEAD).add(new THREE.Vector3(0, -0.15, 0));
+  scene.add(fill, fill.target);
+  if (fill.position.distanceTo(rim.position) + fill.distance > rim.distance) throw new Error('補光超出 uHcLocal[1] 的範圍球');
   // 燈在沙塵裡的光暈（Blender 體積霧裡面光看得到的那團暖光）：燈後方一片加色的柔光精靈，被前方的人物擋住
   const rimHaze = new THREE.Sprite(new THREE.SpriteMaterial({ map: null, color: new THREE.Color(1.0, 0.62, 0.34).multiplyScalar(0.0),
     blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
@@ -216,14 +224,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     }
   }
   // 各效果的開關（scripts/test_hc_render.mjs look 以開／關比較畫面）
-  const look = { rim: true, drum: true, dof: true };
+  const look = { rim: true, fill: true, drum: true, dof: true };
   // 火光的閃爍：只依 t（確定性）
   const flick = (t, ph) => 1 + 0.07 * Math.sin(7.3 * t + ph) + 0.05 * Math.sin(13.1 * t + 2.3 * ph);
-  // 側逆光只屬於電影開場三鏡（t < 21）：自由視角的時鐘不是電影時間，一律關閉（否則走到 21 s 會突然熄滅）
+  // 側逆光與補光只屬於分鏡標記的鏡頭：自由視角的時鐘不是電影時間，一律關閉（否則走到 21 s 會突然熄滅）
   function updateLights(t, cinematic) {
-    const rimOn = look.rim && cinematic && t < 21;
+    const s = cinematic ? shots.shotAt(t) : {}, rimOn = !!(look.rim && s.rim);
     rim.intensity = rimOn ? RIM_I : 0;
     rimHaze.visible = rimOn;
+    fill.intensity = look.fill && s.fill ? FILL_I : 0;
     drumLights.forEach((l, k) => { l.intensity = look.drum ? 60 * flick(t, k * 2.1) : 0; });
     const pixAng = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / H;
     for (const g of glows) {
@@ -235,17 +244,18 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     }
     setDustTime(t);
   }
-  // 景深（只在錄影的 emperor 鏡，t ∈ [15, 21)）：光圈 f/2.8、對焦於秦始皇頭部、全片幅（片幅高 24 mm）由 fov 換算焦距
-  const FSTOP = 2.8, SENSOR_H = 0.024;
+  // 景深（只在錄影、分鏡標記 focus 的高台三鏡：emperor、his-view、verdict）：光圈 f/2.8、對焦於秦始皇頭部、全片幅（片幅高 24 mm）由 fov 換算焦距
+  const FSTOP = 2.8, FILM = SENSOR_H / 1000, axis = new THREE.Vector3();
   function updateDof(t) {
     if (!dof) return;
-    dof.enabled = look.dof && t >= 15 && t < 21;
+    dof.enabled = look.dof && !!shots.shotAt(t).focus;
     if (!dof.enabled) return;
-    const f = SENSOR_H / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-    const zf = camera.position.distanceTo(EMPEROR_HEAD);
+    const f = FILM / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    // 對焦面是垂直於光軸的平面，深度緩衝也是沿光軸的深度：取光軸上的距離（主體不在畫面中央時兩者不同）
+    const zf = axis.copy(EMPEROR_HEAD).sub(camera.position).dot(camera.getWorldDirection(new THREE.Vector3()));
     // 模糊圈直徑（片幅上）= (f / N) · f · z_f / (z_f − f) · |1/z_f − 1/z|；換成半徑、像素
     const u = dof.uniforms;
-    u.uK.value = (f / FSTOP) * f * zf / (zf - f) / 2 / SENSOR_H * H * pr;
+    u.uK.value = (f / FSTOP) * f * zf / (zf - f) / 2 / FILM * H * pr;
     u.uFocus.value = zf;
     u.uNear.value = camera.near;
     u.uFar.value = camera.far;
@@ -303,7 +313,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
   // 城樓座標見 blender/scenes/human_computer/tower.py：台中心 Z ≈ HALF + 55、觀台面 28 m、秦始皇站在 (0, 28, HALF + 18.4)
   // 面向北方（−Z）。時鐘鼓樓在主幹交叉口 (6.6, 0, −6.6)
-  const shots = createShots({ HALF, bitX, zoneZ, DRUM: V(6.6, 6, -6.6) });
+  const shots = createShots({ HALF, bitX, zoneZ, DRUM: V(6.6, 6, -6.6), riders: cavalry });
 
   // ---------------------------------------------------------------- 自由視角：碰撞與點選
   // 移動線段（含 0.25 m 前瞻）與前方士兵中心的最短距離 < 0.38 m 時擋下。只取終點會在奔跑（每幀 ~0.8 m）時穿過士兵；
@@ -585,7 +595,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       return { era, clock: `t = ${tNow.toFixed(1)} s ・ 傳令反應 τ = ${sim.tau} s ・ ${calc}` };
     },
     // 給 scripts/bench_hc.mjs 與 scripts/test_hc_interact.mjs
-    debug: { scene, renderer, camera, THREE, composer, army, EXPOSURE, sun, rim, rimHaze, drumLights, glows, dof, bloom, lens, MB, sunDir, look, dust: dustUniforms, shots, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
+    debug: { scene, renderer, camera, THREE, composer, army, EXPOSURE, sun, rim, fill, rimHaze, drumLights, glows, dof, bloom, lens, MB, sunDir, look, dust: dustUniforms, shots, figTex, groundDetail, layout, grid, player, pickSoldier, clickSoldier, cavalry, clock, labels, SHADOW_U,
       sim: () => sim, live, cellWorld: (id) => grid.center(...cellIJ(layout.cells[id].x, layout.cells[id].y)) },
   };
 }

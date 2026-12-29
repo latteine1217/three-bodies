@@ -238,8 +238,9 @@ function createDust() {
   return { mesh, iPos, iDat, cap };
 }
 
-export function createCavalry({ meta, glb, figTex }) {
-  const S = meta.spacing, HALF = meta.half;
+// 騎兵的配置與運動學：只依 meta.spacing、meta.half 與時間，不需模型。createCavalry 與分鏡（shots.js 的地面震動、
+// scripts/test_hc_shots.mjs 的子幀步距）共用同一份
+export function createRiders({ spacing: S, half: HALF }) {
   const loops = busLoops(S, HALF);
   // 騎兵：每個迴圈依長度平均分配，起點 s0 加 ±10% 抖動
   const riders = [];
@@ -257,6 +258,48 @@ export function createCavalry({ meta, glb, figTex }) {
     sample(loops[r.loop], r.s0);
     wave[k] = Math.hypot(PX - 0.6, PZ + 0.6) / WAVE + r.lag;   // army.js：波心在格子 (2700, 2700) 的中心
   });
+
+  // 起步後 τ 秒走過的距離與速度比例（ACCEL 秒內等加速到全速）
+  const run = (tau) => (tau <= 0 ? 0 : tau < ACCEL ? tau * tau / (2 * ACCEL) : tau - ACCEL / 2);
+  const gaitOf = (tau) => THREE.MathUtils.clamp(tau / ACCEL, 0, 1);
+  const base = new Float64Array(N);   // 自由視角下停止再啟動：先前跑過的距離（電影鏡頭恆為 0）
+  // 第 k 名騎兵在時間 t 的里程 TD [m] 與奔馳程度 TG（全陣在 start 啟動、stop 停止；stop 後減速停下）
+  let TD = 0, TG = 0;
+  function travel(k, t, start, stop) {
+    const v = loops[riders[k].loop].speed;
+    const go = start + wave[k], halt = Math.max(stop + riders[k].lag, go);
+    if (t <= halt) { TD = base[k] + v * run(t - go); TG = gaitOf(t - go); return; }
+    const u0 = gaitOf(halt - go);                    // 開始減速時的速度比例，以 ACCEL·u0 秒等減速到停
+    const td = ACCEL * u0, x = Math.min(t - halt, td);
+    TD = base[k] + v * (run(halt - go) + u0 * x - (td > 0 ? (u0 * x * x) / (2 * td) : 0));
+    TG = td > 0 ? u0 * (1 - x / td) : 0;
+  }
+  // 全部騎兵在時間 t 的 [x, z, 朝向 x, 朝向 z, 步態相位（取小數，Float32 才保得住精度）, 奔馳程度]（state 為最近一次 update 的結果，測試讀取）
+  const state = new Float32Array(N * 6);
+  const odo = new Float64Array(N);   // 里程 [m]（揚塵用）
+  function compute(t, start, stop) {
+    for (let k = 0, o = 0; k < N; k++, o += 6) {
+      const r = riders[k];
+      travel(k, t, start, stop);
+      odo[k] = TD;
+      sample(loops[r.loop], r.s0 + TD);
+      state[o] = PX; state[o + 1] = PZ; state[o + 2] = HX; state[o + 3] = HZ; state[o + 4] = (TD / STRIDE) % 1; state[o + 5] = TG;
+    }
+    return state;
+  }
+  const rebase = (t, start, stop) => { for (let k = 0; k < N; k++) { travel(k, t, start, stop); base[k] = TD; } };
+  // 單一騎兵在時間 t 的 { x, z, hx, hz, gait }（電影模式：base 為 0）
+  function riderAt(k, t, start, stop) {
+    travel(k, t, start, stop);
+    sample(loops[riders[k].loop], riders[k].s0 + TD);
+    return { x: PX, z: PZ, hx: HX, hz: HZ, gait: TG };
+  }
+  return { loops, riders, count: N, base, odo, state, compute, rebase, riderAt };
+}
+
+export function createCavalry({ meta, glb, figTex }) {
+  const S = meta.spacing, HALF = meta.half;
+  const { loops, riders, count: N, base, odo, state, compute, rebase, riderAt } = createRiders(meta);
 
   // 材質
   const src = (name) => {
@@ -338,44 +381,14 @@ export function createCavalry({ meta, glb, figTex }) {
   const group = new THREE.Group();
   group.add(near, far, dust.mesh);
 
-  // ---------------------------------------------------------------- 運動學
-  // 起步後 τ 秒走過的距離與速度比例（ACCEL 秒內等加速到全速）
-  const run = (tau) => (tau <= 0 ? 0 : tau < ACCEL ? tau * tau / (2 * ACCEL) : tau - ACCEL / 2);
-  const gaitOf = (tau) => THREE.MathUtils.clamp(tau / ACCEL, 0, 1);
-  const base = new Float64Array(N);   // 自由視角下停止再啟動：先前跑過的距離（電影鏡頭恆為 0）
   let lastStart = 1e9, lastStop = 1e9;
-  // 第 k 名騎兵在時間 t 的里程 TD [m] 與奔馳程度 TG（全陣在 start 啟動、stop 停止；stop 後減速停下）
-  let TD = 0, TG = 0;
-  function travel(k, t, start, stop) {
-    const v = loops[riders[k].loop].speed;
-    const go = start + wave[k], halt = Math.max(stop + riders[k].lag, go);
-    if (t <= halt) { TD = base[k] + v * run(t - go); TG = gaitOf(t - go); return; }
-    const u0 = gaitOf(halt - go);                    // 開始減速時的速度比例，以 ACCEL·u0 秒等減速到停
-    const td = ACCEL * u0, x = Math.min(t - halt, td);
-    TD = base[k] + v * (run(halt - go) + u0 * x - (td > 0 ? (u0 * x * x) / (2 * td) : 0));
-    TG = td > 0 ? u0 * (1 - x / td) : 0;
-  }
-  // 全部騎兵在時間 t 的 [x, z, 朝向 x, 朝向 z, 步態相位（取小數，Float32 才保得住精度）, 奔馳程度]（state 為最近一次 update 的結果，測試讀取）
-  const state = new Float32Array(N * 6);
-  const odo = new Float64Array(N);   // 里程 [m]（揚塵用）
-  function compute(t, start, stop) {
-    for (let k = 0, o = 0; k < N; k++, o += 6) {
-      const r = riders[k];
-      travel(k, t, start, stop);
-      odo[k] = TD;
-      sample(loops[r.loop], r.s0 + TD);
-      state[o] = PX; state[o + 1] = PZ; state[o + 2] = HX; state[o + 3] = HZ; state[o + 4] = (TD / STRIDE) % 1; state[o + 5] = TG;
-    }
-    return state;
-  }
-
   const frustum = new THREE.Frustum(), pv = new THREE.Matrix4(), sphere = new THREE.Sphere();
   function update(camera, t, start, stop, cinematic, pixAng) {
     if (cinematic) { base.fill(0); lastStart = start; lastStop = stop; }
     else if (start !== lastStart) {
       // 重新下令啟動（或改回待命）：以舊的 start、stop 算出「此刻」的里程，記為新一段的起點，位置因此連續。
       // 不可取 travel(k, Infinity, …)：減速途中重啟會跳到停下後的位置（最多 ~13 m）；start 改回 1e9 時更會累加 1e9 秒的里程
-      for (let k = 0; k < N; k++) { travel(k, t, lastStart, lastStop); base[k] = TD; }
+      rebase(t, lastStart, lastStop);
       lastStart = start; lastStop = stop;
     } else lastStop = stop;
     U.uCavTime.value = t;
@@ -435,7 +448,7 @@ export function createCavalry({ meta, glb, figTex }) {
     }
   }
 
-  return { group, near, far, dust: dust.mesh, update, compute, state, count: N, loops, riders };
+  return { group, near, far, dust: dust.mesh, update, compute, state, count: N, loops, riders, riderAt };
 }
 
 // ---------------------------------------------------------------- 鼓樓
