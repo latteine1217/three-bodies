@@ -1,6 +1,6 @@
 // 互動介面（各場景共用）：時間軸播放、電影鏡頭／自由視角切換、資訊列。
 // 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player、onResize 、view（get／set 'ground'｜'space'：太空／地面視角切換）
-// 與 hold()（回傳字串時時間軸凍結、不能切換視角，按 V 顯示該字串；回傳 null 時正常）。
+// hold()（回傳 true 時時間軸凍結，P 交給場景處理）與 autoCamera()（自由視角時 #mode 按鈕上的文字，預設「電影鏡頭 (C)」）。
 import * as THREE from 'three';
 
 const $ = (s) => document.querySelector(s);
@@ -17,10 +17,14 @@ export function start(sc, { camera, renderer, initialFrame }) {
   const playBtn = $('#play'), modeBtn = $('#mode'), speedSel = $('#speed');
   const help = $('#help');
 
+  const labelMode = () => {
+    const s = cinematic ? '自由視角 (C)' : sc.autoCamera?.() ?? '電影鏡頭 (C)';
+    if (modeBtn.textContent !== s) modeBtn.textContent = s;
+  };
   const setMode = (cin) => {
     if (!player) return;
     cinematic = cin;
-    modeBtn.textContent = cin ? '自由視角 (C)' : '電影鏡頭 (C)';
+    labelMode();
     document.body.classList.toggle('free', !cin);
     if (cin) player.disable();
     else player.enable(camera);
@@ -43,8 +47,6 @@ export function start(sc, { camera, renderer, initialFrame }) {
   const labelView = () => { viewBtn.textContent = target ? '回到地面 (V)' : '從太空看 (V)'; };
   const toggleView = () => {
     if (!view) return;
-    const held = sc.hold?.();
-    if (held) { notify(held); return; }
     target = !target;
     labelView();
     clearTimeout(fade);
@@ -56,16 +58,6 @@ export function start(sc, { camera, renderer, initialFrame }) {
     labelView();
     viewBtn.onclick = () => { viewBtn.blur(); toggleView(); };   // 不留焦點：否則自由視角按 Space 跳躍會再觸發按鈕
   }
-
-  // 畫面上方的短暫提示
-  let noticeTimer = 0;
-  const notify = (text) => {
-    const n = $('#notice');
-    n.textContent = text;
-    n.classList.add('show');
-    clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => n.classList.remove('show'), 3000);
-  };
 
   const setPlaying = (p) => { playing = p; playBtn.textContent = p ? '暫停' : '播放'; };
 
@@ -106,6 +98,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     if (!inSpace) player?.update(dt);
     sc.update(frame, cinematic, dt);
     slider.value = frame;
+    labelMode();   // 場景的自動鏡頭可能換了（例如進出推演沙盒）
     const h = sc.hud(frame);
     $('#era').textContent = h.era;
     $('#clock').textContent = h.clock;

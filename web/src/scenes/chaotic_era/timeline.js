@@ -1,5 +1,6 @@
 // 逐幀時間軸（blender/export_web.py 匯出）：太陽、溫度、曝光、運鏡。frame 為 1 起算的浮點數。
 import * as THREE from 'three';
+import { darkness } from './live.js';
 
 // 二進位素材（不進 git、手動複製）：缺檔時 fetch 不會丟錯，長度不對時 WebGL 只給警告並畫出壞貼圖，所以在這裡擋下
 export async function loadBin(url, bytes) {
@@ -10,15 +11,6 @@ export async function loadBin(url, bytes) {
   return buf;
 }
 
-// 暗夜程度（額外曝光、補光、降飽和）：night 乘上「剩餘太陽照度」的權重。只看 night 會把太陽還在地平線的黃昏（f1426：
-// 照度 0.22）也拉亮；改看自動曝光是否到上限則會在日落後曝光爬升的 ~20 幀內近乎全黑。
-// 太陽都已沒入地平線時 night 可能還不到 1（暮光），短夜（f165~170）會整段全黑：仰角 0°~-3° 之間補上
-function darkness(f, sunGain) {
-  const top = THREE.MathUtils.radToDeg(Math.asin(Math.max(...f.sun.map((d) => d[1]))));
-  const lit = (f.energy[0] + f.energy[1] + f.energy[2]) / sunGain;
-  return Math.max(f.night, 1 - THREE.MathUtils.smoothstep(top, -3, 0)) * THREE.MathUtils.clamp(1 - lit / DARK_LIT, 0, 1);
-}
-const DARK_LIT = 0.075;   // 恆紀元照度 = 1
 const ADAPT = 4;   // 前後各 4 幀平均（0.3 s 的曝光適應）：太陽每幀升落 3~6°，不平滑時單幀跳 2 EV；再寬會讓 6 幀的短夜全黑
 
 export class Timeline {
@@ -30,7 +22,7 @@ export class Timeline {
     t.meta = data.meta;
     t.frames = data.frames;
     t.F = data.frames.length;
-    const dark = t.frames.map((f) => darkness(f, t.meta.sun_light_gain));
+    const dark = t.frames.map((f) => darkness(f.sun, f.energy, f.night, t.meta.sun_light_gain));
     t.dark = dark.map((_, i) => { const w = dark.slice(Math.max(0, i - ADAPT), i + ADAPT + 1); return w.reduce((x, y) => x + y) / w.length; });
     return t;
   }

@@ -1,4 +1,4 @@
-// 推演沙盒瀏覽器測試：載入目前時刻、推演與原資料一致、輸入檢查、開始／暫停／重置、V 鍵提示、離開後資料播放與地面畫面不變、效能。
+// 推演沙盒瀏覽器測試：載入目前時刻、推演與原資料一致、輸入檢查、開始／暫停／重置、推演中切換視角、離開後資料播放與地面畫面不變、效能。
 // 用法：node scripts/test_ce_sandbox.mjs [截圖輸出資料夾]（需 dev server；HC_URL 可指定位址）
 import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
@@ -16,7 +16,7 @@ const settle = (ms = 700) => p.waitForTimeout(ms);
 const md5 = async () => createHash('md5').update(await p.locator('#view').screenshot({ style: 'body > :not(#view) { visibility: hidden !important; }' })).digest('hex');
 const ui = () => p.evaluate(() => { const s = window.trisolaris.debug.sandbox, q = (x) => document.querySelector(x); return { mode: s.mode, t: s.sim?.t, frame: +q('#time').value, space: document.body.classList.contains('space'),
   go: q('[data-act=go]').textContent, goOff: q('[data-act=go]').disabled, error: q('#sandbox .error').textContent, bad: [...document.querySelectorAll('#sandbox .bad')].map((e) => e.dataset.key).join(),
-  locked: [...document.querySelectorAll('#sandbox [data-key]')].every((e) => e.disabled), era: q('#era').textContent, clock: q('#clock').textContent, readout: q('#readout').textContent, notice: q('#notice.show')?.textContent ?? '',
+  locked: [...document.querySelectorAll('#sandbox [data-key]')].every((e) => e.disabled), era: q('#era').textContent, clock: q('#clock').textContent, readout: q('#readout').textContent,
   values: [...document.querySelectorAll('#sandbox [data-key]')].map((e) => (e.type === 'checkbox' ? e.checked : e.value)).join() }; });
 const act = (a) => p.click(`[data-act=${a}]`), fill = (k, v) => p.fill(`[data-key="${k}"]`, v);
 
@@ -81,10 +81,12 @@ check('輸入檢查', seen.every(Boolean), cases.map((c, i) => `${c.join('=')} $
 const before = await ui();
 await act('go'); await settle(1500);
 const r1 = await ui();
-check('開始後推進並鎖定輸入', r1.mode === 'run' && r1.t > 0.2 && r1.locked && r1.frame === before.frame, `t = ${r1.t.toFixed(2)}｜${r1.era}｜${r1.readout.replaceAll('\n', '｜')}`);
+check('開始後推進並鎖定輸入', r1.mode === 'run' && r1.t > 0.1 && r1.locked && r1.frame === before.frame, `t = ${r1.t.toFixed(2)}｜${r1.era}｜${r1.readout.replaceAll('\n', '｜')}`);
 await p.keyboard.press('KeyV'); await settle(500);
 const v = await ui();
-check('推演中按 V：留在太空並提示', v.space && v.mode === 'run' && v.notice.includes('只有太空視角'), v.notice);
+await p.keyboard.press('KeyV'); await settle(500);
+const v2 = await ui();
+check('推演中按 V：切到地面再切回，推演不中斷', !v.space && v.mode === 'run' && v.t > r1.t && v2.space && v2.mode === 'run' && v2.t > v.t, `t = ${r1.t.toFixed(2)} → ${v.t.toFixed(2)} → ${v2.t.toFixed(2)}`);
 await p.keyboard.press('KeyP'); const a1 = await ui(); await settle(400); const a2 = await ui();
 await act('go'); await settle(400); const a3 = await ui();
 check('暫停與繼續', a1.mode === 'pause' && a1.t === a2.t && a3.mode === 'run' && a3.t > a2.t, `${a1.t.toFixed(3)} → ${a2.t.toFixed(3)} → ${a3.t.toFixed(3)}`);

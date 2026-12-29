@@ -236,6 +236,14 @@ export class Sky {
     scene.add(this.dome, ...this.suns);
   }
 
+  // 換掉三顆太陽的顏色（線性 RGB）；null = 場景資料的顏色
+  setSunColors(colors) {
+    (colors ?? this.meta.sun_colors).forEach((c, i) => {
+      this.domeMat.uniforms.uSunTint.value[i].set(...c.map((x) => 0.4 + 0.6 * x));
+      this.suns[i].material.uniforms.uCol.value.set(...c);
+    });
+  }
+
   update(state, camera) {
     const u = this.domeMat.uniforms;
     starMatrix(this.meta.spin, state.t, u.uStarRot.value);
