@@ -30,7 +30,8 @@
      aerial_grass_rock、brown_mud_dry（不進 git）。
    - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（場景選單；?scene=<id> 直接進入）
      （P 播放、C 切自由視角、[ ] 變速）。不可直接開 index.html（file:// 無法載入模組）。
-   - 錄影：`node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --out ../renders/web_frames`，再 ffmpeg 合成
+   - 錄影：`node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --mb 8 --out ../renders/web_frames`，再 ffmpeg 合成
+     （磁碟小：依鏡頭分段錄，每段壓成 mp4 後刪 PNG，最後 concat；RGB → yuv420p 指定 bt709）
    - 測試：`node scripts/walk_test.mjs DIR [scene]`（自由視角走/跑/跳）、`node scripts/bench.mjs [W H 幀]`（交錯 A/B 剖析）
    - 重構驗收：網頁算圖與 Blender 匯出都是確定性的（同輸入逐像素／逐位元組相同），重構後以 PSNR = inf 與 cmp 驗證。
 6. 人列計算機：
@@ -349,6 +350,12 @@
   terrain_maps.bin（50 MB）已複製；舊 blend 改名 renders/pov_frames_pre_terrain.blend。
   使用者（2026-12-30）：不要一直轉視角，焦距維持約 14mm 超廣角。派 w-ce-camera：6~10 個 15~30 s 長鏡、同鏡不甩、統一 14mm、修 night f868 跳變，
   錄整段 renders/web_chaotic_era_v2.mp4。
+  運鏡重做（agent/ce-camera，2026-12-30，使用者：「不要一直轉視角」「維持超廣角 14mm 左右」）：18 個 5 s 鏡頭改為 6 個 14~16 s 長鏡，
+  焦距全片 14 mm、無手持晃動，只有緩推／橫移／升降／極緩搖攝（≤ 0.8°/s）。分鏡表在 build.py 的 SHOTS；東向鏡拍升起與巨擺、西向鏡拍落下與金字塔。
+  地標方位改取自 terrain.PADS（不再由鏡頭反推）。timeline.json 的 meta.shot_len 改為 meta.shots（[起, 訖] 幀），舊檔拒載。
+  night 改為各太陽照度先封頂再乘暮光權重（-18° 起算），夜間曝光 dark 移到 timeline.js 並做 ±4 幀平均（單幀最大跳變 2.0 → 0.2 EV）。
+  整段錄影 renders/web_chaotic_era_v2.mp4（取代「待辦：運鏡與整段錄影」），每鏡預覽 renders/ce_preview/camera/，關鍵幀 renders/ce_preview/final/。
+  已合併主線；舊 blend 改名 renders/pov_frames_pre_camera.blend。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；

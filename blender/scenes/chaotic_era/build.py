@@ -478,15 +478,6 @@ def build_pendulums(az, dist, n_frames, count=3, spacing=140.0):
     return root
 
 
-def landmark_azimuths(yaw_per_frame, daylight, min_sep=math.radians(70)):
-    """把地標放在鏡頭最常朝向的方向（依白晝程度加權），金字塔與巨擺至少相隔 min_sep。"""
-    bins = np.radians(np.arange(0, 360, 10))
-    score = np.array([(daylight * (np.abs(wrap(yaw_per_frame - b)) < math.radians(30))).sum() for b in bins])
-    first = bins[int(np.argmax(score))]
-    score2 = np.where(np.abs(wrap(bins - first)) >= min_sep, score, -1)
-    return first, bins[int(np.argmax(score2))]
-
-
 # ---------------------------------------------------------------- sky
 def build_world(sky):
     """三個多重散射天空（各對應一顆太陽）疊加，亮度隨照度變化；天越暗星星越亮。
@@ -529,6 +520,7 @@ def build_world(sky):
 
     # 星空：與俯瞰版相同的 Voronoi 點狀星，亮度隨白晝程度淡出
     daylight = (np.minimum(flux, 20) * smoothstep(np.degrees(elev), -10, 3)).sum(1)
+    night = night_amount(flux, np.degrees(elev))
     coord = N.new("ShaderNodeTexCoord")
     vor = N.new("ShaderNodeTexVoronoi")
     vor.inputs["Scale"].default_value = 140.0
@@ -545,7 +537,7 @@ def build_world(sky):
     gain = N.new("ShaderNodeMath")
     gain.operation = "MULTIPLY"
     L.new(bright, gain.inputs[0])
-    key_socket(gain.inputs[1], 8.0 * np.clip(1 - daylight / 0.3, 0, 1))
+    key_socket(gain.inputs[1], 8.0 * night)
     L.new(gain.outputs[0], stars.inputs["Strength"])
     add = N.new("ShaderNodeAddShader")
     L.new(acc, add.inputs[0])
@@ -556,7 +548,7 @@ def build_world(sky):
     # 壓暗天空讓地景成為較亮的剪影
     glow_gain = N.new("ShaderNodeMath")
     glow_gain.operation = "MULTIPLY"
-    key_socket(glow_gain.inputs[0], NIGHT_GLOW * np.clip(1 - daylight / 0.3, 0, 1))
+    key_socket(glow_gain.inputs[0], NIGHT_GLOW * night)
     is_cam = N.new("ShaderNodeLightPath").outputs["Is Camera Ray"]
     L.new(link_math(nt, "SUBTRACT", 1.0, link_math(nt, "MULTIPLY", is_cam, 0.6)), glow_gain.inputs[1])
     L.new(glow_gain.outputs[0], glow.inputs["Strength"])
@@ -565,7 +557,7 @@ def build_world(sky):
     L.new(glow.outputs[0], add2.inputs[1])
     out = N.new("ShaderNodeOutputWorld")
     L.new(add2.outputs[0], out.inputs[0])
-    return elev, azim, daylight
+    return elev, daylight
 
 
 def build_suns(sky, elev):
@@ -606,128 +598,71 @@ def build_suns(sky, elev):
             light.keyframe_insert("angle", frame=f + 1)
 
 
-def wrap(a):
-    return (a + math.pi) % (2 * math.pi) - math.pi
+LENS = 14.0  # 全片統一超廣角 [mm]，36 mm 片幅：水平視角 104°、垂直 72°
+# 分鏡（鏡頭少、長、穩）。start 為起始幀（1 起算），到下一鏡前一幀為止；yaw / pitch 為 [起, 訖] 度，
+# move 為沿視線的前進量 [m]、truck 為向右的橫移量 [m]（皆以原點為中點）、height 為離地高 [m]。
+# 太陽都從東（方位 65~118°）升、往西（250~290°）落：東向鏡看升起＋巨擺（120°），西向鏡看落下＋金字塔（220°），
+# 切鏡放在夜裡或太陽越過頭頂時。機位都在原點 4 m 內（terrain.py 只保證這個範圍的視線與近景淨空）
+SHOTS = [
+    dict(start=1, name="stable", yaw=(250, 250), pitch=(11, 11), move=4.0, truck=0.0, height=(1.6, 1.6)),
+    dict(start=471, name="heat", yaw=(112, 112), pitch=(13, 13), move=0.0, truck=5.0, height=(1.7, 1.7)),
+    dict(start=897, name="giant_set", yaw=(255, 255), pitch=(14, 14), move=1.0, truck=0.0, height=(1.5, 4.5)),
+    dict(start=1331, name="flying_rise", yaw=(94, 102), pitch=(15, 15), move=0.0, truck=0.0, height=(1.6, 1.6)),
+    dict(start=1791, name="frozen", yaw=(250, 250), pitch=(13, 13), move=4.0, truck=0.0, height=(1.1, 1.1)),
+    dict(start=2251, name="giant_near", yaw=(200, 200), pitch=(20, 24), move=2.0, truck=0.0, height=(1.3, 1.3)),
+]
 
 
-SEG_LEN = 150  # 一個鏡頭 5 s；約為飛星期的半個太陽日
+def shot_ranges(F):
+    """各鏡的 [起, 訖] 幀（1 起算、含兩端）。"""
+    starts = [s["start"] for s in SHOTS]
+    return [[a, b] for a, b in zip(starts, [s - 1 for s in starts[1:]] + [F])]
 
 
-def segment_yaws(sky, elev, azim, seg_len=SEG_LEN, half_fov=math.radians(50)):
-    """每段選「最值得看」的方位：太陽隨自轉以 ~50°/s 劃過天空，跟拍會暈且跟不上，
-    改為每段朝向固定、讓太陽自己穿過畫面。價值 = 可見度 × (照度^0.5 + 60 × 視半徑)。"""
-    F = len(elev)
-    w = smoothstep(np.degrees(elev), -3, 5) * (np.sqrt(np.minimum(sky["flux"], 30)) + 60 * sky["ang_r"])
-    cands = np.radians(np.arange(0, 360, 5))
-    yaws = []
-    for s0 in range(0, F, seg_len):
-        seg = slice(s0, min(F, s0 + seg_len))
-        cover = [(w[seg] * (np.abs(wrap(azim[seg] - c)) < half_fov)).sum() for c in cands]
-        yaws.append(cands[int(np.argmax(cover))] if max(cover) > 0 else (yaws[-1] if yaws else 0.0))
-    return np.array(yaws)
-
-
-def shot_plan(sky, elev, azim, daylight, seg_yaws, landmarks, seg_len=SEG_LEN):
-    """依段落內容選運鏡：
-    push  巨日（視直徑 > 5°）在畫面內：低機位緩推，仰角跟著太陽抬起
-    dolly 白天且地標在畫面內：橫移，讓前景碎石與遠方地標產生視差
-    stars 夜裡：仰角較高，緩慢搖鏡掃過星空
-    其餘依序輪替，避免連續同一種運鏡：
-    crane  升降：由 1.5 m 升到 7.5 m 展開地平線
-    dolly  橫移
-    reveal 定點由地面仰起（-8° → 22°），從沙地揭示天空"""
-    F = len(elev)
-    plan = []
-    cycle, n_generic = ("crane", "dolly", "reveal"), 0
-    for k, Y in enumerate(seg_yaws):
-        s0, s1 = k * seg_len, min(F, (k + 1) * seg_len)
-        seg = slice(s0, s1)
-        in_view = (np.abs(wrap(azim[seg] - Y)) < math.radians(50)) & (elev[seg] > 0)
-        big = np.where(in_view, sky["ang_r"][seg], 0).max(0)  # 各太陽在段內入鏡時的最大視半徑
-        if big.max() > math.radians(2.5):
-            kind, target = "push", int(np.argmax(big))
-        elif daylight[seg].mean() > 0.2 and any(abs(wrap(Y - az)) < math.radians(45) for az in landmarks):
-            kind, target = "dolly", None
-        elif daylight[seg].mean() < 0.05:
-            kind, target = "stars", None
-        else:
-            kind, target = cycle[n_generic % len(cycle)], None
-            n_generic += 1
-        plan.append(dict(kind=kind, yaw=Y, s0=s0, s1=s1, target=target))
-    return plan
-
-
-def handheld(F, seed=11):
-    """手持感：每軸三個不可公約頻率（0.07~0.45 Hz）的正弦疊加，幅度 ~0.3°、位置 ~3 cm。"""
-    rng = np.random.default_rng(seed)
-    t = np.arange(F) / FPS
-
-    def wobble(amp):
-        fr, ph = rng.uniform(0.07, 0.45, 3), rng.uniform(0, 2 * np.pi, 3)
-        x = sum(np.sin(2 * np.pi * f * t + p) / (i + 1) for i, (f, p) in enumerate(zip(fr, ph)))
-        return amp * x / np.abs(x).max()
-
-    rot = np.stack([wobble(math.radians(0.35)), wobble(math.radians(0.25)), wobble(math.radians(0.3))], 1)
-    loc = np.stack([wobble(0.03), wobble(0.03), wobble(0.02)], 1)
-    return rot, loc
-
-
-def build_camera(plan, elev, F):
+def build_camera(F):
     scene = bpy.context.scene
     cam = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
     cam.data.clip_end = 20000
+    cam.data.lens = LENS
     scene.collection.objects.link(cam)
     scene.camera = cam
-    shake_rot, shake_loc = handheld(F)
-    for shot in plan:
-        s0, s1, Y = shot["s0"], shot["s1"], shot["yaw"]
-        n = s1 - s0
+    ranges = shot_ranges(F)
+    print("=== Shots ===")
+    for shot, (f0, f1) in zip(SHOTS, ranges):
+        n = f1 - f0 + 1
         u = np.linspace(0, 1, n)
         ue = u * u * (3 - 2 * u)  # 緩入緩出
+
+        def ramp(key):
+            a, b = shot[key]
+            return a + (b - a) * ue
+
+        yaw, pitch = np.radians(ramp("yaw")), np.radians(ramp("pitch"))
+        Y = math.radians(sum(shot["yaw"]) / 2)
         fwd = np.array([math.sin(Y), math.cos(Y), 0.0])
         right = np.array([math.cos(Y), -math.sin(Y), 0.0])
-        yaw = np.full(n, Y)
-        if shot["kind"] == "push":
-            loc = fwd * (-2 + 4 * ue)[:, None] + np.outer(0.7 + 0.5 * ue, [0, 0, 1])
-            el = elev[s0:s1, shot["target"]]
-            # 先限幅再以 2 s 平滑：俯仰速度上限 26°/61 幀 ≈ 0.43°/幀，太陽升得快時鏡頭也不會甩動
-            aim = np.clip(0.6 * el, math.radians(4), math.radians(30))
-            pitch = np.convolve(np.pad(aim, 30, mode="edge"), np.ones(61) / 61, "valid")
-            lens = 14
-        elif shot["kind"] == "dolly":
-            loc = right * (-4 + 8 * ue)[:, None] + np.array([0, 0, 1.7])
-            pitch = np.full(n, math.radians(8))
-            lens = 18
-        elif shot["kind"] == "stars":
-            loc = np.tile([0, 0, 1.5], (n, 1))
-            pitch = np.full(n, math.radians(28))
-            yaw = Y + math.radians(12) * ue
-            lens = 14
-        elif shot["kind"] == "reveal":
-            loc = np.tile([0, 0, 1.2], (n, 1))
-            pitch = math.radians(-8) + math.radians(30) * ue
-            lens = 14
-        else:  # crane
-            loc = fwd * (2 * ue)[:, None] + np.outer(1.5 + 6 * ue, [0, 0, 1])
-            pitch = math.radians(12) + math.radians(6) * ue
-            lens = 12
+        loc = np.outer(shot["move"] * (ue - 0.5), fwd) + np.outer(shot["truck"] * (ue - 0.5), right)
+        loc[:, 2] = ramp("height")
         for j in range(n):
-            f = s0 + j
-            cam.location = loc[j] + shake_loc[f]
+            cam.location = loc[j]
             # Blender 相機預設看 -Z；rot_x=90° 看向 +Y，rot_z = -方位角（方位由 +Y 往 +X 量）
-            cam.rotation_euler = (math.pi / 2 + pitch[j] + shake_rot[f, 0], shake_rot[f, 2], -yaw[j] + shake_rot[f, 1])
-            cam.data.lens = lens
-            cam.keyframe_insert("location", frame=f + 1)
-            cam.keyframe_insert("rotation_euler", frame=f + 1)
-            cam.data.keyframe_insert("lens", frame=f + 1)
+            cam.rotation_euler = (math.pi / 2 + pitch[j], 0.0, -yaw[j])
+            cam.keyframe_insert("location", frame=f0 + j)
+            cam.keyframe_insert("rotation_euler", frame=f0 + j)
+        w = np.degrees(np.hypot(np.diff(yaw) * np.cos(pitch[1:]), np.diff(pitch))).max() * FPS
+        print(f"{shot['name']:12s} {f0:4d}-{f1:4d} ({n / FPS:4.1f} s) yaw {shot['yaw']} pitch {shot['pitch']} max {w:.2f} deg/s")
     # 鏡頭內線性內插（動態模糊需要連續運動）；每個鏡頭最後一幀改常數，切鏡瞬間不被插值抹開
-    last = {shot["s1"] for shot in plan}
-    for idb in (cam, cam.data):
-        for fc in iter_fcurves(idb):
-            for kp in fc.keyframe_points:
-                kp.interpolation = "CONSTANT" if int(round(kp.co[0])) in last else "LINEAR"
-    kinds = [p["kind"] for p in plan]
-    print(f"=== Shots ({len(plan)} x {SEG_LEN / FPS:.0f} s): " + " ".join(kinds) + " ===")
+    last = {f1 for _, f1 in ranges}
+    for fc in iter_fcurves(cam):
+        for kp in fc.keyframe_points:
+            kp.interpolation = "CONSTANT" if int(round(kp.co[0])) in last else "LINEAR"
+
+
+def night_amount(flux, elev_deg):
+    """夜間程度 0~1（星空、氣輝、夜間曝光）：1 − Σ 各太陽的暮光權重 × min(照度 / 0.3, 1)。
+    照度先各自封頂再乘權重：巨日照度是恆紀元的數倍，不封頂時還在 -7° 就把夜晚整個抵銷，單幀由 1 跳到 0。
+    權重自天文暮光 -18° 起算，日出最快（5.7°/幀，f868）時也有約 4 幀過渡。"""
+    return np.clip(1 - (np.minimum(flux / 0.3, 1) * smoothstep(elev_deg, -18, 3)).sum(1), 0, 1)
 
 
 def auto_exposure(sky, elev, daylight):
@@ -846,23 +781,15 @@ def main():
     scene.render.motion_blur_position = "START"
     scene.render.motion_blur_shutter = 0.5
     build_terrain()
-    elev, azim, daylight = build_world(sky)
+    elev, daylight = build_world(sky)
     build_suns(sky, elev)
     auto_exposure(sky, elev, daylight)
-    seg_yaws = segment_yaws(sky, elev, azim)
-    yaw = np.repeat(seg_yaws, SEG_LEN)[:F]
-    az_pyr, az_pend = landmark_azimuths(yaw, daylight)
-    print(f"=== Landmarks: pyramid az {math.degrees(az_pyr):.0f} deg, pendulums az {math.degrees(az_pend):.0f} deg ===")
-    for name, az in (("pyramid", az_pyr), ("pendulums", az_pend)):
-        seen = np.where((np.abs(wrap(yaw - az)) < math.radians(25)) & (daylight > 0.3))[0] + 1
-        print(f"=== {name} in view (daylight) on {len(seen)} frames, e.g. {seen[:: max(1, len(seen) // 6)][:6].tolist()} ===")
-    # 地形在地標處整平、前方留視線走廊：太陽資料改變而地標換方位時，terrain.PADS 要跟著改
-    for name, az in (("pyramid", az_pyr), ("pendulums", az_pend)):
-        if abs(wrap(az - math.radians(terrain.PADS[name][0]))) > math.radians(1):
-            raise ValueError(f"{name} 方位 {math.degrees(az):.0f} 與 terrain.PADS {terrain.PADS[name][0]} 不符")
-    build_pyramid(az_pyr, 750.0)
-    build_pendulums(az_pend, 380.0, F)
-    build_camera(shot_plan(sky, elev, azim, daylight, seg_yaws, (az_pyr, az_pend)), elev, F)
+    # 地標方位與地形的整平區、視線走廊同源（terrain.PADS）
+    az_pyr, d_pyr, _ = terrain.PADS["pyramid"]
+    az_pend, d_pend, _ = terrain.PADS["pendulums"]
+    build_pyramid(math.radians(az_pyr), d_pyr)
+    build_pendulums(math.radians(az_pend), d_pend, F)
+    build_camera(F)
     build_compositor(scene)
 
     out_blend = ROOT / "renders" / f"pov_{args.data}.blend"

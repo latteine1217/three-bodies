@@ -16,15 +16,16 @@ import { chromium } from 'playwright';
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173').replace(/\/$/, '');
 const W = 960, H = 540;
 const SLIDE_MIN = 0.95;   // 每一處山坡都要高於此值（尺度隨距離變化的舊寫法：最差 0.76、8 處有 5 處以上不到 0.95）
-const REL_MIN = 0.05;   // f420 近地面局部對比下限
+const REL_MIN = 0.05;   // f2685 近地面局部對比下限
 let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const errors = [];
-async function open(query) {
+async function open(query, setup) {
   const page = await browser.newPage({ viewport: { width: W, height: H } });
   page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
+  await setup?.(page);
   await page.goto(`${URL0}/?scene=chaotic_era&${query}`);
   await page.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 120000 });
   return page;
@@ -74,7 +75,7 @@ console.log('=== horizon ===');
 {
   // f191 的金字塔（750 m 外）與同高度左右天空的色差：沙塵讓遠景融進天空
   const box = (a, cx, cy) => { const s = [0, 0, 0]; for (let y = cy - 8; y < cy + 8; y++) for (let x = cx - 8; x < cx + 8; x++) { const p = px(a, x, y); for (let k = 0; k < 3; k++) s[k] += p[k] / 256; } return s; };
-  const con = (a) => { const p = box(a, 428, 305), l = box(a, 200, 290), r = box(a, 330, 290); return Math.hypot(...p.map((v, k) => v - (l[k] + r[k]) / 2)); };
+  const con = (a) => { const p = box(a, 267, 300), l = box(a, 180, 285), r = box(a, 360, 285); return Math.hypot(...p.map((v, k) => v - (l[k] + r[k]) / 2)); };
   const on = con(await shot(page, 191)), off = con(await shot(page, 191, { dust: 0 }));
   check(on < 0.9 * off, `f191 金字塔與天空的色差：有沙塵 ${on.toFixed(1)} < 0.9 × 無沙塵 ${off.toFixed(1)}`);
 }
@@ -140,11 +141,11 @@ console.log('=== stars ===');
 
 console.log('=== contact ===');
 {
-  const a = await shot(page, 420), b = await shot(page, 420, { contact: 0 });
+  const a = await shot(page, 800), b = await shot(page, 800, { contact: 0 });
   let dark = 0, light = 0, sky = 0;
   for (let k = 0; k < a.length; k += 4) { const e = lum(a.subarray(k, k + 3)) - lum(b.subarray(k, k + 3)), y = Math.floor(k / 4 / W);
     if (e < -4) dark++; if (e > 4) light++; if (y < 80 && Math.abs(e) > 2) sky++; }
-  check(dark > 800 && light < dark * 0.02 && sky === 0, `f420 只壓暗岩塊邊地面：變暗 ${dark} px > 800、變亮 ${light} px、天空變動 ${sky} px = 0`);
+  check(dark > 800 && light < dark * 0.02 && sky === 0, `f800 只壓暗岩塊邊地面：變暗 ${dark} px > 800、變亮 ${light} px、天空變動 ${sky} px = 0`);
 }
 
 console.log('=== frost ===');
@@ -153,8 +154,8 @@ console.log('=== frost ===');
   const frac = async (f) => { const a = await shot(page, f); let blue = 0, warm = 0, n = 0;
     for (let y = Math.round(H * 0.75); y < H; y++) for (let x = 0; x < W; x++) { const p = px(a, x, y); n++; if (p[2] > p[0] + 8) blue++; if (p[0] > p[2] + 8) warm++; }
     return [blue / n, warm / n]; };
-  const c = await frac(1500), w = await frac(420);
-  check(c[0] > 0.5 && c[1] > 0.005, `f1500 冰封：霜 ${(100 * c[0]).toFixed(0)}% > 50%，露出岩石 ${(100 * c[1]).toFixed(1)}% > 0.5%`);
+  const c = await frac(1420), w = await frac(420);
+  check(c[0] > 0.5 && c[1] > 0.005, `f1420 冰封：霜 ${(100 * c[0]).toFixed(0)}% > 50%，露出岩石 ${(100 * c[1]).toFixed(1)}% > 0.5%`);
   check(w[0] < 0.02, `f420 恆紀元沒有霜：${(100 * w[0]).toFixed(1)}% < 2%`);
 }
 
@@ -167,9 +168,9 @@ console.log('=== lava ===');
     for (let y = Math.round(H * 0.88); y < H; y++) for (let x = 0; x < W; x++) { const p = px(a, x, y), t = Math.floor(x / 40); tile[t] = Math.max(tile[t], p[0] - p[2]); }
     tile.sort((p, q) => p - q);
     return { length: v.length, lo: tile[Math.floor(tile.length * 0.15)], hi: tile[Math.floor(tile.length * 0.85)] }; };
-  const h = await hotPx(690), c = await hotPx(420);
-  check(h.length > 1000, `f690 熔岩 ${h.length} px > 1000`);
-  check(h.lo < 0.8 * h.hi, `f690 裂縫有熱有冷：各格最強 R−B 的 15 百分位 ${h.lo} < 0.8 × 85 百分位 ${h.hi}`);
+  const h = await hotPx(660), c = await hotPx(420);
+  check(h.length > 1000, `f660 熔岩 ${h.length} px > 1000`);
+  check(h.lo < 0.8 * h.hi, `f660 裂縫有熱有冷：各格最強 R−B 的 15 百分位 ${h.lo} < 0.8 × 85 百分位 ${h.hi}`);
   check(c.length < 50, `f420 沒有熔岩：${c.length} px < 50`);
 }
 
@@ -219,15 +220,15 @@ console.log('=== terrain ===');
   check(t.clear > 0.5, `所有機位離地 ≥ ${t.clear.toFixed(2)} m > 0.5`);
   check(t.seen > 20 && t.blocked.length === 0, `畫面內仰角 > 6° 的太陽 ${t.seen} 次都沒被擋：${t.blocked.join(' ') || '無'}`);
   check(t.set, `f1062 日落的太陽（仰角 ${t.el.toFixed(1)}°）沒被擋`);
-  // 近地面的局部對比：8 px 方塊與四鄰平均的亮度差，取中位數（單一岩塊或暗角不影響；f420 白晝，畫面下方 30%）
-  const a = await shot(page, 420), v = [];
+  // 近地面的局部對比：8 px 方塊與四鄰平均的亮度差，取中位數（單一岩塊或暗角不影響；f2685 白晝，畫面下方 30%）
+  const a = await shot(page, 2685), v = [];
   for (let y = Math.round(H * 0.7); y + 8 <= H; y += 8) for (let x = 0; x < W; x += 8) { let s = 0;
     for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) s += lum(px(a, x + i, y + j)); v.push(s / 64); }
   const bw = W / 8, d = [];
   for (let k = bw; k < v.length - bw; k++) { if (k % bw === 0 || k % bw === bw - 1) continue;
     const m = (v[k - 1] + v[k + 1] + v[k - bw] + v[k + bw]) / 4; d.push(Math.abs(v[k] - m) / m); }
   const rel = d.sort((x, y) => x - y)[d.length >> 1];
-  check(rel > REL_MIN, `f420 近地面局部對比 ${rel.toFixed(3)} > ${REL_MIN}`);
+  check(rel > REL_MIN, `f2685 近地面局部對比 ${rel.toFixed(3)} > ${REL_MIN}`);
 }
 
 console.log('=== slide ===');
@@ -283,19 +284,25 @@ console.log('=== record ===');
 {
   const a = await shot(page, 640), b = await (await shot(page, 1500), shot(page, 640));
   check(a.every((v, i) => v === b[i]), 'f640 重算逐像素相同');
-  // f1965：鏡頭低且俯視，3 m 內的地面佔畫面下緣（多數鏡頭看不到這麼近的地面）
-  const soft = await shot(page, 1965), sharp = await shot(page, 1965, { dof: false });
+  // 分鏡裡沒有鏡頭看得到 2 m 內的地面（14 mm、仰角 ≥ 11°），景深改以俯視的機位驗證：f1965 的仰角換成 -8°、離地 1.2 m
+  const low = await open(`record&w=${W}&h=${H}&mb=1`, async (p) => p.route('**/timeline.json', async (r) => {
+    const res = await r.fetch(), t = await res.json(), c = t.frames[1964].cam, yaw = -250 * Math.PI / 180, pit = -8 * Math.PI / 180;
+    c[1] = 1.2;   // three.js 四元數 = 繞 Y 轉 yaw × 繞 X 轉 pitch
+    c.splice(3, 4, Math.cos(yaw / 2) * Math.sin(pit / 2), Math.sin(yaw / 2) * Math.cos(pit / 2), -Math.sin(yaw / 2) * Math.sin(pit / 2), Math.cos(yaw / 2) * Math.cos(pit / 2));
+    await r.fulfill({ response: res, json: t }); }));
+  const soft = await shot(low, 1965), sharp = await shot(low, 1965, { dof: false });
   let near = 0, far = 0;   // 最大差：畫面下緣（前景）與上半（遠景）
   soft.forEach((v, i) => { const y = i / 4 / W, e = Math.abs(v - sharp[i]); if (y > H * 0.85) near = Math.max(near, e); else if (y < H * 0.5) far = Math.max(far, e); });
   check(near > 8 && far <= 3, `錄影：景深只軟化前景：前景最大差 ${near} > 8、遠景 ${far} ≤ 3`);
-  // 3.3 m 外的地面與岩塊（前方地面 3.3 m 處的螢幕高度以上）不受景深影響；f915 主岩塊佔畫面中央
-  for (const f of [1965, 915]) {
+  // 3.3 m 外的地面與岩塊（前方地面 3.3 m 處的螢幕高度以上）不受景深影響
+  for (const [page, f] of [[low, 1965], [low, 915]]) {
     const on = await shot(page, f), row = await page.evaluate(() => { const { camera: c, THREE: T } = window.trisolaris.debug;
       const d = c.getWorldDirection(new T.Vector3()).setY(0).normalize().multiplyScalar(3.3).add(c.position); d.y = 0; return (1 - d.project(c).y) / 2; });
     const off = await shot(page, f, { dof: false }), y1 = Math.min(H, Math.floor(row * H)); let bad = 0;
     for (let k = 0; k < y1 * W * 4; k++) bad = Math.max(bad, Math.abs(on[k] - off[k]));
     check(bad <= 3, `錄影：f${f} 3.3 m 外（上方 ${y1} 列）景深前後最大差 ${bad} ≤ 3`);
   }
+  await low.close();
   const mb = await open(`record&w=${W}&h=${H}&mb=4`);
   const m = await shot(mb, 1661), still = await shot(page, 1661);
   check(m.some((v, i) => Math.abs(v - still[i]) > 12), 'f1661 星空錄影：mb = 4 有運動模糊');
@@ -304,12 +311,12 @@ console.log('=== record ===');
     d.renderer.render = function (sc, c) { if (sc === d.scene && c === d.camera) out.add(c.matrixWorld.elements.join()); return o.call(this, sc, c); };
     window.trisolaris.renderFrame(915); d.renderer.render = o; return out.size; });
   check(cams === 1, `錄影：f915 各子幀共用同一個鏡頭：${cams} 種`);
-  // 切鏡：包一層 state 讀子幀的時間，必須全部留在同一個 150 幀的鏡頭內
-  for (const f of [150, 151]) {
+  // 切鏡：包一層 state 讀子幀的時間，必須全部留在該幀所屬的鏡頭內
+  const [A, B] = await mb.evaluate(async () => (await (await fetch('/scenes/chaotic_era/timeline.json')).json()).meta.shots);
+  for (const [f, [lo, hi]] of [[A[1], A], [B[0], B]]) {
     const seen = await mb.evaluate((f) => { const d = window.trisolaris.debug, out = [], o = d.sky.update;
       d.sky.update = function (s, c) { out.push(s.frame); return o.call(this, s, c); };
       window.trisolaris.renderFrame(f); d.sky.update = o; return out; }, f);
-    const lo = f === 150 ? 1 : 151, hi = f === 150 ? 150 : 300;
     check(seen.length >= 5 && seen.every((x) => x >= lo && x <= hi), `f${f} 子幀留在鏡頭 [${lo}, ${hi}]：${seen.map((x) => x.toFixed(2)).join(' ')}`);
   }
   await mb.close();

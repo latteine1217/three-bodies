@@ -190,7 +190,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     return hot;
   }
   // 景深（錄影）：只柔化鏡頭前 3 m 內的地面，3 m 外（岩塊、巨擺、金字塔）保持清楚；模糊範圍再大就像微縮模型。
-  // 14~18 mm 廣角在 f/1.4 下模糊圈不到 1 px（實測看不見），藝術化取 FSTOP = 0.6，1080p 在 1.5 m 處約 3 px
+  // 14 mm 廣角在 f/1.4 下模糊圈不到 1 px（實測看不見），藝術化取 FSTOP = 0.6，1080p 在 1.5 m 處約 3 px
   const FSTOP = 0.6;
   function updateDof() {
     if (!dof) return;
@@ -209,8 +209,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   function update(frame, cinematic) {
     if (cinematic && MB > 1) {
       // 快門窗整個留在所屬鏡頭內，切鏡不混入上一鏡；環境光每幀只算一次（子幀間天空變化極小）
-      const S = tl.meta.shot_len, s0 = Math.floor((frame - 1) / S) * S + 1, h = SHUTTER / 2;
-      const c = Math.min(Math.max(frame, s0 + h), s0 + S - 1 - h);
+      const [s0, s1] = tl.shotAt(frame), h = SHUTTER / 2;
+      const c = Math.min(Math.max(frame, s0 + h), s1 - h);
       prepare(c, true, true);
       renderAccum(MB, (k) => prepare(c + ((k + 0.5) / MB - 0.5) * SHUTTER, true, false, frame), () => prepare(frame, true, false));
     } else {
@@ -244,12 +244,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     updateCasters();
     temp.value = state.temp;
     sky.update(state, camera);
-    // 暗夜程度：night 再乘上「剩餘太陽照度」的權重。只看 night 會把太陽還在地平線的黃昏（f1426：night 0.82、
-    // 照度 0.22）也拉亮；改看自動曝光是否到上限則會在日落後曝光爬升的 ~20 幀內近乎全黑
-    const sunSum = state.energy[0] + state.energy[1] + state.energy[2];
-    // 太陽都已沒入地平線時 night 可能還是 0（暮光權重到 -10° 才歸零），短夜（f165~170）會整段全黑：仰角 0°~-3° 之間補上
-    const top = THREE.MathUtils.radToDeg(Math.asin(Math.max(...state.sunDir.map((d) => d.y))));
-    const dark = Math.max(state.night, 1 - THREE.MathUtils.smoothstep(top, -3, 0)) * THREE.MathUtils.clamp(1 - sunSum / 0.3, 0, 1);
+    const dark = state.dark;   // 暗夜程度，見 timeline.js 的 darkness
     // 曝光提高時星星亮度等比例壓回，維持點狀（否則 bloom 會把星星暈成大光斑）
     sky.domeMat.uniforms.uStars.value *= Math.pow(2, -opts.nightEV * dark);
     nightLight.intensity = opts.nightFill * dark;

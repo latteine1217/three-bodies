@@ -69,8 +69,7 @@ def export_timeline(rock_counts, data="frames"):
     F = len(sky["t"])
     dirs, flux = sky["dir"], sky["flux"]
     elev = np.arcsin(np.clip(dirs[..., 2], -1, 1))
-    daylight = (np.minimum(flux, 20) * bp.smoothstep(np.degrees(elev), -10, 3)).sum(1)
-    night = np.clip(1 - daylight / 0.3, 0, 1)
+    night = bp.night_amount(flux, np.degrees(elev))
     cam = scene.camera
     lights = [bpy.data.objects[f"SunLight{i + 1}"].data for i in range(3)]
     frames = []
@@ -95,7 +94,7 @@ def export_timeline(rock_counts, data="frames"):
         "spin": {"omega": float(sky["spin"][0]), "lat": float(sky["spin"][1])}, "stable_end": float(sky["stable_end"]),
         "sun_colors": bp.SUN_COLORS, "sun_light_gain": bp.SUN_LIGHT_GAIN, "sky_gain": bp.SKY_GAIN,
         "night_glow": bp.NIGHT_GLOW, "haze_length": bp.HAZE_LENGTH, "sensor_width_mm": cam.data.sensor_width,
-        "shot_len": bp.SEG_LEN, "rock_counts": rock_counts,
+        "shots": bp.shot_ranges(F), "rock_counts": rock_counts,
         "terrain_maps": {"half": MAP_HALF, "crack_tile": bp.terrain.CRACK_TILE, "crack_cells": bp.terrain.CRACK_CELLS},
         "pendulum": {"period_s": 4.0, "amp_deg": 32, "phase_step": 2.1},  # 與 build_pendulums 一致
     }
