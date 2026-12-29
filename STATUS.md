@@ -361,6 +361,8 @@
   太空視角已合併：V 鍵或右上角按鈕切換；太空視角可拖曳旋轉、滾輪縮放、F 跟隨行星、T 整段軌跡；太陽放大 2.5 倍、行星示意大小（畫面有標示）。
   資料：`uv run python sim/orbits.py`（重跑 sky.py 後必須跟著重跑）→ web/public/scenes/chaotic_era/orbits.bin（gitignored）與 orbits.json。
   測試：`node scripts/test_ce_space.mjs`（16 項）。錄太空版：`node scripts/shoot.mjs --view space ...`。事後審查 approve，3 項 Minor（離開時清慣性、淡出期間鎖自由視角按鈕、補測試）已修並合併，test_ce_space 23 項。
+  使用者（2026-12-30）：讓用戶輸入三顆太陽的座標、質量、溫度、速度後即時推演；參考使用者 GitHub 專案 latteine1217/three-bodies（MIT，不同內容）
+  js/physics.js 的「邊界收束」（只對恆星：超過 containR 施加彈簧回復＋向外徑向阻尼，減速折返）。派 w-ce-sandbox：太空視角內的推演沙盒，地面視角本輪不做。
   自轉數字（供解說）：Ω = 11.78 rad/模擬單位 = 1.72 × 恆紀元公轉角速度 6.85；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
