@@ -305,14 +305,16 @@
       同日使用者改為「用 Blender 進行」，網頁版計畫暫停、未派工。待使用者決定範圍（機器 Apple M3 10 核 GPU、16 GB、磁碟剩 24.5 GB；
       Blender 端沒有三千萬人的運算動畫）。Blender 切片（分支 agent/hc-blender-look，保留作參考、未合併）出了 4 張預覽：
       Cycles 標準檔 107~300 s/幀（全片 8 天以上），霧太濃使旗陣看不清、紅色發褐。使用者看過後決定回到網頁版，以 Blender 預覽為畫面目標
-      （renders/hc_look_preview/target_*.png、blender_result.md），並把顯示陣列的彩色幾何圖形改成點陣螢幕。已派 w-hc-look-light、w-hc-look-color。
-      兩批各經審查（光線 6 項、顏色 3 項）修正後合併（9ed800d）；預覽 renders/hc_look_merged/。已知未過：test_hc_render lod phi 0°（19.3%）、
+      （Blender 預覽與參數表原放 renders/hc_look_preview/，後來已不在磁碟上；render_look.py 在分支 agent/hc-blender-look），並把顯示陣列的彩色幾何圖形改成點陣螢幕。已派 w-hc-look-light、w-hc-look-color。
+      兩批各經審查（光線 6 項、顏色 3 項）修正後合併（9ed800d）；預覽 renders/hc_look/（原 hc_look_merged、hc_look_light、hc_look_color 三個資料夾已不在，只剩這份終版預覽）。已知未過：test_hc_render lod phi 0°（19.3%）、
       nearfar phi 0°/30°（6.1/7.4%，門檻 6%），根因是遠景代理覆蓋率校準在黃昏光下浮現。GPU 空閒 bench：120 21~22、720 31~33、1170 27~28、
       1650 37~39、2160 32~36、2760 26、3000 37、3500 31 ms（1650、2160、3000 超過 33 ms）。效能、鼓樓鏡揚塵過量、校準交 w-hc-look-light。
       後續合併（e616df7）：揚塵改用場景沙塵光照、每騎 5 團、高處淡出；遠景代理漆甲帶依網格投影面積混色（nearfar 1.9/1.7%，通過）；
       效能省 1~2 ms（終版空閒 720 32.3、1650 36.5、2160 33.8、3000 35.0，同時量基準 ec5c513 為 27.9/30.5/28.1/28.8）。
       仍未過：lod phi 0° 18.3%（熱點效應：視線與陽光穿過同一批空隙，需改 volPrep／compPrim 的陰影模型）。
       待使用者決定：旗影改體積（省 1.5~2 ms，遠景方陣旗影變平）是否只用於互動模式；lod phi 0° 是否另開模型修正。
+    - v7（2026-12-29）：renders/web_human_computer_v7.mp4（122 s、3660 幀、1080p30、record 運動模糊 8 子幀，分 4 段錄製約 23 分鐘，178 MB）。
+      抽查剪輯點 450/451、2640/2641 無重影，分段接縫 915/916 連續。v6 與暫存幀已刪。待使用者看片。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
