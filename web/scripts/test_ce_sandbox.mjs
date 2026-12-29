@@ -25,6 +25,34 @@ await p.keyboard.press('KeyP');
 await p.evaluate(() => { const s = document.querySelector('#time'); s.value = 300; s.dispatchEvent(new Event('input')); });
 await settle();
 const ground = await md5();
+
+// 0. 剛切到太空、還沒畫第一幀就開啟沙盒：仍載入時間軸目前的幀（第一次進太空；去過太空後在地面換了時間）
+const instant = [];
+for (const f of [300, 1500]) {
+  instant.push(await p.evaluate(async (f) => {
+    const D = window.trisolaris.debug, q = (s) => document.querySelector(s), { frames } = await (await fetch('scenes/chaotic_era/timeline.json')).json();
+    q('#time').value = f; q('#time').dispatchEvent(new Event('input'));
+    const seen = D.space.state.t;
+    await new Promise((done) => {
+      new MutationObserver((_, o) => { if (document.body.classList.contains('space')) { o.disconnect(); q('#sandbox-open').click(); done(); } }).observe(document.body, { attributeFilter: ['class'] });
+      q('#view-toggle').click();
+    });
+    const s = D.sandbox.sim, t = frames[f - 1].t, h = D.space.meta.dt, at = (u, i) => { const v = D.space.orbits.at(u, i); return [v.x, -v.z, v.y]; };
+    let pos = 0, vel = 0;
+    for (let i = 0; i < 4; i++) { const c = at(t, i), a = at(t - h, i), b = at(t + h, i); for (let k = 0; k < 3; k++) { pos = Math.max(pos, Math.abs(c[k] - s.x[i * 3 + k])); vel = Math.max(vel, Math.abs((b[k] - a[k]) / (2 * h) - s.v[i * 3 + k])); } }
+    return { t, seen, pos, vel, early: D.space.state.t === seen };   // early：開啟時太空視角確實還沒更新
+  }, f));
+  await p.click('[data-act=close]'); await settle(300); await p.keyboard.press('KeyV'); await settle();
+}
+check('剛切到太空立即開啟：載入目前幀', instant.every((r) => r.early && r.seen !== r.t && r.pos < 2e-6 && r.vel < 2e-6), instant.map((r) => `t = ${r.t.toFixed(3)}（太空視角停在 ${r.seen.toFixed(3)}）位置誤差 ${r.pos.toExponential(1)}、速度誤差 ${r.vel.toExponential(1)}`).join('；'));
+const edge = await p.evaluate(async () => {
+  const { stateAt } = await import('/src/scenes/chaotic_era/sandbox.js'), { orbits } = window.trisolaris.debug.space, { t0, dt, samples } = orbits.meta, t1 = t0 + (samples - 1) * dt;
+  const same = (a, b) => JSON.stringify(stateAt(orbits, a)) === JSON.stringify(stateAt(orbits, b));
+  return { same: same(0, t0) && same(t1 + 9, t1), speed: [0, t1 + 9].map((t) => Math.min(...stateAt(orbits, t).vel.map((v) => Math.hypot(...v)))) };
+});
+check('時間超出資料範圍時夾到端點，速度不為 0', edge.same && edge.speed.every((v) => v > 0.01 && v < 100), `最小速率 ${edge.speed.map((v) => v.toFixed(2)).join('、')}`);
+await p.evaluate(() => { const s = document.querySelector('#time'); s.value = 300; s.dispatchEvent(new Event('input')); });
+await settle();
 await p.keyboard.press('KeyV'); await settle();
 const cam0 = await p.evaluate(() => window.trisolaris.debug.space.camera.position.toArray());
 
@@ -82,10 +110,26 @@ const ms = await p.evaluate(() => { const D = window.trisolaris.debug, gl = D.re
   sync(); const t = performance.now(); for (let i = 0; i < 120; i++) D.space.update(300, 1 / 60); sync(); return (performance.now() - t) / 120; });
 check('推演中 1080p ≥ 60 fps', ms < 1000 / 60, `${ms.toFixed(1)} ms/幀（${(1000 / ms).toFixed(0)} fps）`);
 
-// 6. 離開沙盒：時間、鏡頭、地面畫面都與進入前相同，資料播放能繼續
+// 5b. 每幀步數有上限：質量 10、4×、一幀 100 ms 也不會一次補算 13200 步
+await act('reset'); await fill('mass.0', '10'); await fill('mass.1', '10'); await fill('pos.3.0', '3'); await p.selectOption('#speed', '4'); await act('go');
+const cap = await p.evaluate(() => { const D = window.trisolaris.debug, s = D.sandbox.sim, n = s.steps; D.space.update(300, 0.1); return { n: s.steps - n, dt: s.dt }; });
+check('每幀步數有上限', cap.n > 1000 && cap.n <= 5001, `${cap.n} 步，步長 ${cap.dt.toExponential(2)}`);
+await p.selectOption('#speed', '1');
+
+// 6. 沙盒內質心漂移、轉動並縮放鏡頭、切換跟隨後直接離開
+const followText = () => p.textContent('#follow'), camAt = () => p.evaluate(() => window.trisolaris.debug.space.camera.position.toArray()), gap = (a, c) => Math.hypot(...a.map((x, i) => x - c[i]));
+const label0 = await followText();
+await act('reset'); await p.click('[data-preset=figure8]'); await fill('vel.2.1', '-4'); await act('go');
+await p.evaluate(() => window.trisolaris.debug.sandbox.advance(1));
+await p.mouse.move(1200, 500); await p.mouse.down(); await p.mouse.move(1450, 600, { steps: 5 }); await p.mouse.up(); await p.mouse.wheel(0, 400);
+await p.keyboard.press('KeyF'); await settle(1000);
+const moved = { cam: gap(await camAt(), cam0), label: await followText() };
+check('沙盒內鏡頭與跟隨狀態確實改變', moved.cam > 0.5 && moved.label !== label0, `鏡頭移動 ${moved.cam.toFixed(2)}，${label0} → ${moved.label}`);
+
+// 離開沙盒：時間、鏡頭、地面畫面都與進入前相同，資料播放能繼續
 await act('close'); await settle(300);
-const end = await ui(), cam1 = await p.evaluate(() => window.trisolaris.debug.space.camera.position.toArray());
-check('離開後時間與鏡頭還原', end.mode === 'off' && end.frame === before.frame && Math.hypot(...cam1.map((c, i) => c - cam0[i])) < 1e-6 && end.clock.includes('模擬時間'), end.clock);
+const end = await ui(), cam1 = await camAt(), label1 = await followText();
+check('離開後時間與鏡頭還原', end.mode === 'off' && end.frame === before.frame && gap(cam1, cam0) < 1e-6 && label1 === label0 && end.clock.includes('模擬時間'), `${end.clock}｜鏡頭差 ${gap(cam1, cam0).toExponential(1)}｜${label1}`);
 await p.keyboard.press('KeyV'); await settle();
 const g2 = await md5();
 check('離開後地面畫面不變（md5）', g2 === ground, `${ground} / ${g2}`);

@@ -8,7 +8,10 @@ const DRIFT = [XI, CHI, 1 - 2 * (CHI + XI), CHI, XI];
 const KICK = [(1 - 2 * LAMBDA) / 2, LAMBDA, LAMBDA, (1 - 2 * LAMBDA) / 2];
 
 export const R_SUN = 0.02;       // 質量 1 的太陽半徑（sim/sky.py）
-export const STEP = 1e-4;        // 固定步長（變步長會破壞辛性質）；軟化長度的自由落體時間 √(ε³/M) ≈ 3.5e-4，步長要比它短
+export const STEP = 1e-4;        // 基準步長。每次推演依質量再等分成 sub 份，推演期間固定（變步長會破壞辛性質）
+// 步長上限：最重一對太陽在軟化長度的自由落體時間 √(ε³/(m₁+m₂)) 的這個比例。三顆質量 10 靜止墜落近掠的能量漂移：
+// 比例 0.32 時 2e-2、0.16 時 1e-3、0.12 時 3e-4（原本固定 1e-4，等於 1.3，漂移 33 倍）
+const STEP_RATIO = 0.12;
 const BURN = 1.75;               // 行星距太陽小於 1.75 倍半徑視為墜毀（simulate.py：R_BURN 0.035 / R_SUN 0.02）
 const R_LEAVE = 3;               // 離質心超過此距離（simulate.py 的 R_VIEW）且未受束縛、仍向外 → 被甩出
 
@@ -26,6 +29,9 @@ export class NBody {
     this.p = { ...DEFAULTS, ...params };
     this.m = Float64Array.from([...init.mass, 0]);
     this.M = this.m[0] + this.m[1] + this.m[2];
+    const pair = this.M - Math.min(...init.mass);   // 最大的兩體質量和
+    this.sub = Math.max(1, Math.ceil(STEP / (STEP_RATIO * Math.sqrt(this.p.soft ** 3 / pair))));
+    this.dt = STEP / this.sub;
     this.x = Float64Array.from(init.pos.flat());
     this.v = Float64Array.from(init.vel.flat());
     this.a = new Float64Array(12);
@@ -35,9 +41,12 @@ export class NBody {
     this.dissipated = 0;    // 收束阻尼累計帶走的能量
     this.crashed = -1;      // 行星撞上的太陽編號
     this.E0 = this.energy();
+    // 漂移的分母：動能＋|位能|。總能量是兩者相消，接近拋物線軌道時 E0 ≈ 0，不能當分母；兩者皆下溢為 0 時取 1
+    const ke = this.kinetic();
+    this.scale = ke + Math.abs(this.E0 - ke) || 1;
   }
 
-  get t() { return this.steps * STEP; }
+  get t() { return this.steps * this.dt; }
 
   centerOfMass() {
     const { m, x, com } = this;
@@ -78,13 +87,13 @@ export class NBody {
   }
 
   step() {
-    const { x, v, a, m, damp } = this, n = this.crashed < 0 ? 12 : 9;   // 墜毀後行星停在原處
+    const { x, v, a, m, damp, dt } = this, n = this.crashed < 0 ? 12 : 9;   // 墜毀後行星停在原處
     for (let s = 0; s < 5; s++) {
-      const c = DRIFT[s] * STEP;
+      const c = DRIFT[s] * dt;
       for (let k = 0; k < n; k++) x[k] += c * v[k];
       if (s === 4) break;
       this.accelerations();
-      const d = KICK[s] * STEP;
+      const d = KICK[s] * dt;
       for (let k = 0; k < 9; k++) this.dissipated -= m[(k / 3) | 0] * damp[k] * d * (v[k] + 0.5 * d * a[k]);
       for (let k = 0; k < n; k++) v[k] += d * a[k];
     }
@@ -97,13 +106,17 @@ export class NBody {
     return Math.hypot(x[I] - x[9], x[I + 1] - x[10], x[I + 2] - x[11]);
   }
 
+  kinetic() {
+    const { v, m } = this;
+    return [0, 1, 2].reduce((e, i) => e + 0.5 * m[i] * (v[i * 3] ** 2 + v[i * 3 + 1] ** 2 + v[i * 3 + 2] ** 2), 0);
+  }
+
   // 太陽系統的總能量（含收束彈簧位能）；行星無質量，不計
   energy() {
-    const { x, v, m, M, p } = this;
-    let e = 0;
+    const { x, m, M, p } = this;
+    let e = this.kinetic();
     for (let i = 0; i < 3; i++) {
       const I = i * 3;
-      e += 0.5 * m[i] * (v[I] ** 2 + v[I + 1] ** 2 + v[I + 2] ** 2);
       for (let j = i + 1; j < 3; j++) { const J = j * 3; e -= m[i] * m[j] / Math.hypot(x[J] - x[I], x[J + 1] - x[I + 1], x[J + 2] - x[I + 2], p.soft); }
     }
     if (p.contain) for (const [i, r] of this.radii().entries()) if (r > p.containR) e += 0.5 * m[i] * p.containK * M * (r - p.containR) ** 2;
@@ -111,7 +124,7 @@ export class NBody {
   }
 
   // 相對能量漂移：扣掉阻尼帶走的部分，剩下的是積分誤差
-  drift() { return (this.energy() + this.dissipated - this.E0) / Math.abs(this.E0); }
+  drift() { return (this.energy() + this.dissipated - this.E0) / this.scale; }
 
   // 三顆太陽到質心的距離
   radii() {
@@ -183,7 +196,7 @@ export function randomBound(rnd = Math.random) {
 
 // === 輸入檢查 ===
 export const NAMES = ['太陽 A', '太陽 B', '太陽 C', '三體星'];
-// 位置、速度與質量的上限是為了讓固定步長仍然準確，不是物理限制
+// 位置、速度與質量的上限是為了讓積分準確且每幀算得完（步長隨質量縮短），不是物理限制
 const LIMIT = { pos: 10, vel: 30, mass: 10 }, LABEL = { pos: '位置', vel: '速度' };
 const PARAMS = { containR: ['收束半徑', 0.5, 20], containK: ['收束強度', 0, 10], containDamp: ['收束阻尼', 0, 5] };
 const number = (s) => (String(s).trim() === '' ? NaN : Number(s));

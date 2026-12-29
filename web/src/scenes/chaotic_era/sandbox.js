@@ -5,7 +5,8 @@ import { NBody, STEP, DEFAULTS, NAMES, TEMPS, figure8, randomBound, parseInput, 
 import { SUN_SCALE, TRAIL, PLANET_COLOR, eraSpace, makeSun, makePlanet, makeLabel, makeTrail, fillTrail } from './space.js';
 
 const RATE = 0.3;             // 1× 速度下每秒推演的模擬時間（資料播放平均 0.11）；繞行太陽一圈約 2 秒
-const SAMPLE = 20;            // 每 20 步（0.002）取一個軌跡點
+const SAMPLE = 20;            // 每 20 個基準步長（0.002）取一個軌跡點；質量大時步長等分成 sim.sub 份，取點間隔不變
+const MAX_STEPS = 5000;       // 每幀最多推演的步數（約 2 ms）；超過就放慢推演，不累積到下一幀。質量 10、4×、30 fps 需 4400 步
 const N = Math.ceil(TRAIL / (SAMPLE * STEP)) + 2;
 const TAU = 0.3;              // 地表熱慣性時間常數（sim/sky.py 的 --tau）
 const T_NORMAL = 288;         // 照度等於原資料恆紀元平均時的地表溫度（K，假設同地球）；T ∝ 照度^(1/4)
@@ -17,6 +18,14 @@ const ARROW = 0.25;           // 速度箭頭：每單位速度的長度
 const toView = (a, i, out) => out.set(a[i], a[i + 2], -a[i + 1]);
 const toSim = (v) => [v.x, -v.z, v.y];
 const text = (x) => String(+x.toFixed(6));
+
+// 原資料在模擬時間 t 的狀態；速度取 orbits.bin 前後各一個取樣的差分。t 夾在資料範圍內，否則差分兩端會落在同一點、速度變成 0
+export function stateAt(orbits, t) {
+  const { meta } = orbits, { t0, dt, samples } = meta, t1 = t0 + (samples - 1) * dt;
+  t = THREE.MathUtils.clamp(t, t0, t1);
+  const a = Math.max(t - dt, t0), b = Math.min(t + dt, t1), at = (s, i) => orbits.at(s, i, new THREE.Vector3());
+  return { mass: meta.mass, temp: TEMPS, pos: [0, 1, 2, 3].map((i) => toSim(at(t, i))), vel: [0, 1, 2, 3].map((i) => toSim(at(b, i).sub(at(a, i)).divideScalar(b - a))) };
+}
 
 export function createSandbox({ space, tl }) {
   const root = document.querySelector('#sandbox'), { meta, orbits } = space;
@@ -47,13 +56,8 @@ export function createSandbox({ space, tl }) {
     pos: [0, 1, 2, 3].map((i) => row('pos', i)), vel: [0, 1, 2, 3].map((i) => row('vel', i)),
     contain: field.contain.checked, containR: field.containR.value, containK: field.containK.value, containDamp: field.containDamp.value });
 
-  // 資料播放在目前時間 t 的狀態；速度取 orbits.bin 前後各一個取樣的差分
-  function fromData(t) {
-    const { t0, dt, samples } = meta, a = Math.max(t - dt, t0), b = Math.min(t + dt, t0 + (samples - 1) * dt);
-    const at = (s, i) => orbits.at(s, i, new THREE.Vector3());
-    return { mass: meta.mass, temp: TEMPS, pos: [0, 1, 2, 3].map((i) => toSim(at(t, i))), vel: [0, 1, 2, 3].map((i) => toSim(at(b, i).sub(at(a, i)).divideScalar(b - a))) };
-  }
-  const PRESETS = { now: () => fromData(space.state.t), figure8, random: randomBound };
+  // 目前時刻取自時間軸的播放幀：space.state 要等太空視角畫過一幀才更新，剛切過來時還是舊的
+  const PRESETS = { now: () => stateAt(orbits, tl.state(+document.querySelector('#time').value).t), figure8, random: randomBound };
   function preset(name) {
     const q = PRESETS[name]();
     for (let i = 0; i < 4; i++) {
@@ -140,17 +144,17 @@ export function createSandbox({ space, tl }) {
   }
   const recordAt = (k) => { for (let i = 0; i < 4; i++) view.track.data.set([sim.x[i * 3], sim.x[i * 3 + 2], -sim.x[i * 3 + 1]], (k * 4 + i) * 3); };
   function showTrails() {
-    view.track.meta.t0 = (Math.floor(sim.steps / SAMPLE) - N + 1) * SAMPLE * STEP;
+    view.track.meta.t0 = (Math.floor(sim.steps / (SAMPLE * sim.sub)) - N + 1) * SAMPLE * STEP;
     view.uniforms.uT.value = sim.t;
     view.trails.forEach((m, i) => { fillTrail(m.geometry, view.track, i); m.geometry.setDrawRange((N - view.count) * 6, (view.count - 1) * 6); });
   }
 
   function advance(span) {
-    acc += span / STEP;
+    acc += span / sim.dt;
     let sampled = false;
     for (; acc >= 1; acc--) {
       sim.step();
-      if (sim.steps % SAMPLE) continue;
+      if (sim.steps % (SAMPLE * sim.sub)) continue;
       view.track.data.copyWithin(0, 12);
       recordAt(N - 1);
       view.count = Math.min(view.count + 1, N);
@@ -168,7 +172,7 @@ export function createSandbox({ space, tl }) {
   }
 
   function update(dt) {
-    if (mode === 'run') advance(Math.min(dt, 0.1) * RATE * +speed.value);   // 切頁回來時不一次補算
+    if (mode === 'run') advance(Math.min(Math.min(dt, 0.1) * RATE * +speed.value, MAX_STEPS * sim.dt));   // 切頁回來時不一次補算
     if (!broken) pose();
   }
 
