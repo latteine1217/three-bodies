@@ -363,6 +363,8 @@
   測試：`node scripts/test_ce_space.mjs`（16 項）。錄太空版：`node scripts/shoot.mjs --view space ...`。事後審查 approve，3 項 Minor（離開時清慣性、淡出期間鎖自由視角按鈕、補測試）已修並合併，test_ce_space 23 項。
   使用者（2026-12-30）：讓用戶輸入三顆太陽的座標、質量、溫度、速度後即時推演；參考使用者 GitHub 專案 latteine1217/three-bodies（MIT，不同內容）
   js/physics.js 的「邊界收束」（只對恆星：超過 containR 施加彈簧回復＋向外徑向阻尼，減速折返）。派 w-ce-sandbox：太空視角內的推演沙盒，地面視角本輪不做。
+  沙盒已合併：太空視角右上「自訂三顆太陽」；nbody.js（PEFRL、步長 1e-4、Plummer 0.005；收束半徑 3、k = 1、阻尼 0.5，反作用依質量分攤以守恆總動量，
+  與參考專案不同處）；假設 R = 0.02·M^0.8、光度 M^1.6·(T/7400 K)^4、照度 1 = 片中恆紀元中位數。測試 test_ce_nbody（npm test）、test_ce_sandbox。事後審查中。
   自轉數字（供解說）：Ω = 11.78 rad/模擬單位 = 1.72 × 恆紀元公轉角速度 6.85；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
