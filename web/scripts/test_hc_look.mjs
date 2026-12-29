@@ -29,8 +29,8 @@ await page.waitForFunction(() => document.body.classList.contains('ready') || wi
 const HALF = 3240;
 
 // record 模式算第 f 幀；cam 給定時覆寫鏡頭（shots.place），回傳 canvas 的 RGBA 像素
-async function frame(f, cam) {
-  return page.evaluate(async ([f, cam]) => {
+async function frame(f, cam, pg = page) {
+  return pg.evaluate(async ([f, cam]) => {
     const d = window.trisolaris.debug;
     if (!d.shots.__place) d.shots.__place = d.shots.place;
     d.shots.place = cam ? (c) => { c.position.set(...cam.pos); c.fov = cam.fov ?? 50; c.updateProjectionMatrix(); c.lookAt(...cam.look); }
@@ -49,25 +49,70 @@ if (run('sat')) {
   console.log('=== 高空鏡頭沒有高飽和的大色塊（v6 70 s 的純綠模組＝顯示陣列進度條）===');
   // 彩度 = max − min（sRGB 8 位元）：HSV 的 S 在暗處失真（黃土地面 (101, 83, 48) 的 S = 0.52，與舊版的純綠 (92, 144, 71) 的 0.51
   // 相同），彩度則分得開（地面 ~53、舊版純綠 ~73、新的磷光綠 ~39）。高彩度像素 = 彩度 ≥ 64；比例門檻 0.3%。
+  // 塵土的橘褐另計：這條檢查防的是亮綠的顯示陣列與過豔的旗子，但塵天本身就是高彩度的橘褐——電視劇劇照 6、8、10 有
+  // 14%、68%、55% 的像素彩度 ≥ 64，色相第 5~95 百分位各為 23.5~30.0°、25.3~35.5°、21.3~31.9°。只豁免三張的聯集 21~36°，
+  // 其他色相（紅、黃、綠、藍）照舊計入 0.3%。
+  // 豁免的暖色另有上限，取三張劇照裡最橘的劇照 8：全畫面彩度的中位數 ≤ 68、暖色且彩度 ≥ 90 的像素 ≤ 4.3%
+  const HUE = [21, 36], MED = 68, HOT = 4.3;
+  // 暖光下黃、橘旗的色相也落在豁免區間。三個空拍機位（aerial）畫面裡沒有天空，不需要豁免：另限不分色相、彩度 ≥ 64 的像素 < 3%
+  // （現況 0.9~1.3%；內存黃旗換回 v6 是 9.4%、顯示陣列換成亮橘是 3.4%）
+  const ALL = 3;
   // 只看畫面上方 85%：v6 機位的下緣是城樓（朱漆柱是建築本色，不在此限）。片中鏡頭與 v6 70 s 的舊機位（進度條時段）
   const views = [
     { name: 'v6 70 s 機位（進度條 T = 17）', f: 2071, cam: { pos: [0, 95, HALF + 130], look: [0, 0, HALF - 380], fov: 50 } },
-    { name: '進度條空拍（500 m）', f: 2071, cam: { pos: [-1200, 500, HALF + 300], look: [-1200, 0, HALF - 400], fov: 50 } },
-    { name: '顯示陣列運算中空拍（500 m）', f: 3451, cam: { pos: [-1200, 500, HALF + 300], look: [-1200, 0, HALF - 400], fov: 50 } },
-    { name: '內存空拍（300 m，運算中）', f: 3300, cam: { pos: [-1700, 300, 1900], look: [-1700, 0, 1500], fov: 50 } },
+    { name: '進度條空拍（500 m）', aerial: true, f: 2071, cam: { pos: [-1200, 500, HALF + 300], look: [-1200, 0, HALF - 400], fov: 50 } },
+    { name: '顯示陣列運算中空拍（500 m）', aerial: true, f: 3451, cam: { pos: [-1200, 500, HALF + 300], look: [-1200, 0, HALF - 400], fov: 50 } },
+    { name: '內存空拍（300 m，運算中）', aerial: true, f: 3300, cam: { pos: [-1700, 300, 1900], look: [-1700, 0, 1500], fov: 50 } },
     { name: '鏡頭 progress（幀 2101）', f: 2101 },
     { name: '鏡頭 finale（幀 3511）', f: 3511 },
   ];
+  const chroma = (a) => {
+    const hist = new Uint32Array(256);
+    let n = 0, all = 0, hi = 0, hot = 0;
+    for (let k = Math.floor(0.15 * H) * W * 4; k < a.length; k += 4) {   // readPixels 由下往上：跳過下緣 15%
+      const R = a[k], G = a[k + 1], B = a[k + 2], mx = Math.max(R, G, B), c = mx - Math.min(R, G, B);
+      n++; hist[c]++;
+      if (c < 64) continue;
+      all++;
+      const h = 60 * (mx === R ? ((G - B) / c + 6) % 6 : mx === G ? (B - R) / c + 2 : (R - G) / c + 4);
+      if (h < HUE[0] || h > HUE[1]) hi++; else if (c >= 90) hot++;
+    }
+    let med = 0;
+    for (let s = hist[0]; s < n / 2;) s += hist[++med];
+    return { all: 100 * all / n, pct: 100 * hi / n, med, hot: 100 * hot / n };
+  };
   for (const v of views) {
     const a = await frame(v.f, v.cam);
-    let n = 0, hi = 0;
-    for (let k = Math.floor(0.15 * H) * W * 4; k < a.length; k += 4) {   // readPixels 由下往上：跳過下緣 15%
-      const mx = Math.max(a[k], a[k + 1], a[k + 2]), mn = Math.min(a[k], a[k + 1], a[k + 2]);
-      n++;
-      if (mx - mn >= 64) hi++;
-    }
-    const pct = 100 * hi / n;
-    check(pct < 0.3, `${v.name}：高彩度像素（max − min ≥ 64）${pct.toFixed(3)}%（< 0.3%）`);
+    const { all, pct, med, hot } = chroma(a);
+    check(pct < 0.3, `${v.name}：塵土色相以外的高彩度像素（max − min ≥ 64）${pct.toFixed(3)}%（< 0.3%）`);
+    check(med <= MED && hot <= HOT, `${v.name}：塵土不過橘，彩度中位數 ${med}（≤ ${MED}）、暖色且彩度 ≥ 90 的像素 ${hot.toFixed(2)}%（≤ ${HOT}%）`);
+    if (v.aerial) check(all < ALL, `${v.name}：不分色相、彩度 ≥ 64 的像素 ${all.toFixed(2)}%（< ${ALL}%）`);
+  }
+
+  // 反例：換掉送到瀏覽器的原始碼裡的顏色，確認這條檢查仍擋得住（豁免塵土色相之後不可變成擺設）
+  console.log('=== 反例：亮綠或亮橘的顯示陣列、v6 的紅旗與黃旗（逐色）、過橘的天空都要被抓到 ===');
+  const negatives = [
+    { name: '顯示陣列的進度條換回 v6 的亮綠', file: 'army.js', subs: [[/C_PAPER = vec3\([^)]*\)/, 'C_PAPER = vec3(0.07, 0.40, 0.05)']], v: views[1], hit: (r) => r.pct >= 0.3 },
+    { name: '顯示陣列的進度條換成亮橘', file: 'army.js', subs: [[/C_PAPER = vec3\([^)]*\)/, 'C_PAPER = vec3(0.60, 0.30, 0.05)']], v: views[1], hit: (r) => r.all >= ALL },
+    { name: '只把內存的紅旗換回 v6', file: 'army.js', subs: [[/C_RED = vec3\([^)]*\)/, 'C_RED = vec3(0.50, 0.035, 0.025)']], v: views[3], hit: (r) => r.pct >= 0.3 },
+    { name: '只把內存的黃旗換回 v6', file: 'army.js', subs: [[/C_YELLOW = vec3\([^)]*\)/, 'C_YELLOW = vec3(0.62, 0.42, 0.03)']], v: views[3], hit: (r) => r.all >= ALL },
+    { name: '天空與霾的藍色分量減半（過橘）', file: 'sky_hc.js', v: views[4], hit: (r) => r.med > MED || r.hot > HOT,
+      subs: [[/uSkyGain \* mix\(vec3\(([^)]*)\), vec3\(([^)]*)\), w\)/, 'uSkyGain * vec3(1.0, 1.0, 0.5) * mix(vec3($1), vec3($2), w)']] },
+  ];
+  for (const g of negatives) {
+    const pg = await browser.newPage({ viewport: { width: W, height: H } });
+    let applied = 0;
+    await pg.route((u) => u.pathname.endsWith(`/human_computer/${g.file}`), async (route) => {
+      const res = await route.fetch();
+      let body = await res.text();
+      for (const [re, to] of g.subs) if (re.test(body)) { body = body.replace(re, to); applied++; }
+      await route.fulfill({ response: res, body });
+    });
+    await pg.goto(`${URL0}?scene=human_computer&record&w=${W}&h=${H}`);
+    await pg.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 240000 });
+    const r = chroma(await frame(g.v.f, g.v.cam, pg));
+    await pg.close();
+    check(applied === g.subs.length && g.hit(r), `${g.name}（${g.v.name}）會被抓到：不分色相 ${r.all.toFixed(2)}%、其他色相 ${r.pct.toFixed(2)}%、彩度中位數 ${r.med}、≥ 90 的暖色 ${r.hot.toFixed(2)}%（替換 ${applied}/${g.subs.length} 處）`);
   }
 }
 

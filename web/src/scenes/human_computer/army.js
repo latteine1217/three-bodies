@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hook } from '../../engine/shaderlib.js';
-import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, isTrunk } from './components.js';
+import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, N_SIDE, OCC_W } from './components.js';
 import { FIGTEX } from './figtex.js';
 import { DUST_GLSL, dustUniforms } from './sky_hc.js';
 
@@ -36,12 +36,15 @@ const TOP = 3.6;            // 遠景盒子高度：舉起的旗子頂端 3.35 m
 // 顯示陣列的大旗：寬 × 高的倍率（面積 2.6 倍）。寬 2 倍時與東鄰的大旗相接成一整面；高度受 TOP 限制
 const BIG = [2.0, 1.3];
 
-// 待命時各部件只靠戰袍顏色的輕微差異可辨（原著：待命時是「均勻的色彩」）：一半的人穿部件偏好的顏色（uTunics 的索引：
-// 0 紅、1 綠、2 紫、3 藍），其餘隨機；−1 = 不偏好
+// 戰袍（線性 RGB，取代 meta.tunics 的紅綠紫藍）：暗紅、深褐、灰褐、藍黑，亮度相近，只有克制的個體差異
+const TUNICS = [[0.135, 0.034, 0.026], [0.092, 0.060, 0.038], [0.088, 0.072, 0.055], [0.040, 0.046, 0.062]];
+// 待命時各部件只靠戰袍顏色的輕微差異可辨（原著：待命時是「均勻的色彩」）：一半的人穿部件偏好的顏色（TUNICS 的索引），
+// 其餘隨機；−1 = 不偏好
 const TUNIC_BIAS = {
   alu: 0, control: 0, register: 0, status: 0, stack: 0, fpu: 0, cache: 3, display: 3, dispctl: 3,
   ram: 1, diskctl: 1, rom: 2, io: 2, plugin_diff: 2, plugin_fem: 2, plugin_spec: 2, spare: -1, disk: -1,
 };
+const SCRIBE_COLLAR = 'vec3(0.34, 0.30, 0.24)';   // 文士的交領（米白）：頸部（partAlbedo）與胸前（hcDetail）在不同著色器，共用
 const ZONE_GLSL = COMPONENTS.map((c, k) => (c ? `const int Z_${c.key.toUpperCase()} = ${k};` : '')).join('\n')
   + `\nuniform int uTunicBias[${COMPONENTS.length}];`   // uniform 陣列（動態索引常數陣列在部分 GPU 會放進區域記憶體）
   + `\nuniform vec3 uTunicMean[${COMPONENTS.length}];`;  // 各部件戰袍色的期望值（tunicIdx 的平均；遠景體積模式用），見 createArmy 的 tunicMean
@@ -57,6 +60,7 @@ uniform ivec4 uZoneRect;      // i0, j0, 寬, 高
 uniform ivec4 uWin;           // 近景窗口 i0, j0, 邊長, 啟用
 uniform ivec4 uWinHi;         // 高細節窗口 i0, j0, 邊長, 啟用（在 uWin 之內）
 uniform sampler2D uModMap;    // 18 × 18 R8：部件 id（components.js 的 MODULE_MAP，列 = 部件 my）
+uniform highp usampler2D uOcc; // 佔位位元表（components.js 的 buildOccupancy）：texel (i >> 5, j) 的第 (i & 31) 位元
 uniform ivec4 uTrunkA, uTrunkB;   // 總線主幹（i0, j0, 寬, 高）：輕騎兵的通道，沒有步兵
 uniform vec3 uWhite, uBlack;  // 白旗、黑旗的顏色
 uniform vec3 uTunics[4];
@@ -66,13 +70,13 @@ ${ZONE_GLSL}
 // 內存用以下彩色旗；顯示陣列依使用者要求不用綠旗（見 C_PAPER），只有警報是紅的；其餘部件與騎兵一律黑白（原著無據）。
 // 電影感升級（hc-look-color）：彩旗改為染布的低飽和色（深朱、赭、靛、暗綠；sRGB 飽和度 ≤ ~0.7、紅不壓到發褐）：
 // 舊色（如綠 0.04, 0.30, 0.06）在空拍時整塊成了高飽和純色
-const vec3 C_RED = vec3(0.36, 0.06, 0.035), C_YELLOW = vec3(0.50, 0.37, 0.12), C_BLUE = vec3(0.07, 0.10, 0.26),
+const vec3 C_RED = vec3(0.22, 0.062, 0.044), C_YELLOW = vec3(0.34, 0.28, 0.16), C_BLUE = vec3(0.07, 0.10, 0.26),
            C_GREEN = vec3(0.08, 0.20, 0.09),
 // 顯示陣列（點陣螢幕，見 displayLook）：玄黑旗（uBlack）對米白、舊帛（同色相、較暗），警報另用暗朱。每名士兵是一個像素。
 // 原著是綠色大旗；使用者要求移除高空的亮綠（hc-v8-assets），改為玄黑對米白的旗陣對比
            C_PAPER = vec3(0.60, 0.565, 0.48), C_LINEN = vec3(0.24, 0.215, 0.17), C_WARN = vec3(0.17, 0.038, 0.027),
 // 以下為非旗物件的顏色
-           C_SLIPS = vec3(0.52, 0.42, 0.22),    // 文士的竹簡
+           C_SLIPS = vec3(0.24, 0.18, 0.095),    // 文士的竹簡
            C_CORD = vec3(0.10, 0.07, 0.05);     // 文士的腰帶
 
 uvec2 pcg2d(uvec2 v) {
@@ -110,12 +114,10 @@ vec3 cellCenter(ivec2 c) {
 }
 int zoneType(ivec2 c) { return int(texelFetch(uModMap, c / uPeriod, 0).r * 255.0 + 0.5); }
 bool inTrunk(ivec2 c) { return inRect(c, uTrunkA) || inRect(c, uTrunkB); }
-// 與 gridHelpers().occupied（JS，碰撞與點選）必須一致：電路區優先，其次是部件西、南側的通道與總線主幹
+// 這一格有沒有人：與 gridHelpers().occupied（JS，碰撞與點選）讀同一份位元表（電路區、通道、主幹、部件內的版圖都已算在內）
 bool occupied(ivec2 c) {
   if (c.x < 0 || c.y < 0 || c.x >= uN || c.y >= uN) return false;
-  if (inRect(c, uZoneRect)) return texelFetch(uZone, c - uZoneRect.xy, 0).b > 0.5;
-  ivec2 m = c - (c / uPeriod) * uPeriod;
-  return m.x >= uAisle && m.y >= uAisle && !inTrunk(c);
+  return ((texelFetch(uOcc, ivec2(c.x >> 5, c.y), 0).r >> uint(c.x & 31)) & 1u) != 0u;
 }
 // 戰袍（uTunics 的索引）：一半的人穿部件偏好的顏色
 int tunicIdx(ivec2 c, int type) {
@@ -123,8 +125,18 @@ int tunicIdx(ivec2 c, int type) {
   float h = hashc(c, 21);   // 一個雜湊同時決定「是否偏好」與隨機色
   return (b >= 0 && h < 0.5) ? b : int(fract(h * 2.0) * 4.0);
 }
-// 文士的布袍：本色麻到白
-vec3 robeColor(ivec2 c) { return mix(vec3(0.40, 0.33, 0.22), vec3(0.58, 0.54, 0.44), hashc(c, 23)); }
+// 文士的深衣（電視劇劇照 12）：深褐或深綠，明暗 ±40%（逐人不同，密集的隊伍裡輪廓才分得開）；交領白色、冠深紅褐。遠景體積模式用期望值 ROBE_MEAN
+const vec3 ROBE_BROWN = vec3(0.170, 0.108, 0.066), ROBE_GREEN = vec3(0.098, 0.106, 0.066), ROBE_MEAN = 0.5 * (ROBE_BROWN + ROBE_GREEN),
+           C_COLLAR = vec3(0.17, 0.026, 0.020),    // 士兵的領：暗紅
+           C_COLLAR_W = ${SCRIBE_COLLAR},
+           C_CROWN = vec3(0.034, 0.016, 0.013);    // 文士的冠
+// 遠景代理沒有竹簡、手與交領：深色袍上這些淺色佔近景網格上身亮度的三成，折成平均色加在代理的上身（0.8~1.43 m）：
+// 竹簡 12%、膚色 5.5%、白領 3%（以近景網格與全 DDA 的亮度差校準，見 test_hc_layout.mjs scribe）
+const vec3 SCRIBE_EXTRA = 0.12 * C_SLIPS + 0.055 * vec3(0.46, 0.25, 0.14) + 0.03 * C_COLLAR_W;
+vec3 robeColor(ivec2 c) {
+  float h = hashc(c, 23);   // 同一個雜湊決定褐或綠與明暗
+  return (h < 0.5 ? ROBE_BROWN : ROBE_GREEN) * (0.6 + 0.8 * fract(h * 2.0));
+}
 
 // 一名士兵此刻的外觀。fl：（左旗, 右旗）舉起程度 0..1；c0、c1：左、右旗的顏色（一般士兵固定左白右黑；內存多色；
 // 顯示陣列的大旗米白、舊帛、玄黑或警報的暗朱）；
@@ -469,7 +481,10 @@ bool poseLocal(inout vec3 p, inout vec3 n, Look L, float phase) {
   return true;
 }
 // 各部位的顏色：戰袍依部件偏好、旗面依 cellLook；文士換成布袍、腰帶、竹簡與筆
-vec3 partAlbedo(int part, ivec2 c, Look L) {
+// y：靜止姿勢的高度。頸部（1.38~1.52 m；H 是領口的布、LOD0 是頸）是領
+vec3 partAlbedo(int part, ivec2 c, Look L, float y) {
+  if (abs(aSide) < 0.5 && (part == 1 || part == 0) && y > 1.38 && y < 1.505) return L.kind == 2 ? C_COLLAR_W : C_COLLAR;
+  if (L.kind == 2 && part == 6 && y > 1.68) return C_CROWN;
   if (L.kind == 2) {
     if (part == 1) return robeColor(c);
     if (part == 2) return robeColor(c) * 0.85;
@@ -606,6 +621,11 @@ float hcDetail(vec3 p, vec4 info, inout vec3 alb, inout float rough, float fw) {
     float cord = clamp((0.006 - dy) / max(fw, 1e-4) + 0.5, 0.0, 1.0);
     alb = mix(alb, uPalette[8], cord);
     rough = mix(rough, uRough[8], cord);
+  }
+  if (int(info.x + 0.5) == 2 && abs(info.y) < 0.5 && info.z > 1.5 && p.z > 0.0 && p.y > 1.12) {
+    // 文士的交領：胸前兩道 1.6 cm 寬的米白邊，由頸側斜向下在胸口相交（同樣以像素足跡做盒狀濾波、不隨距離淡出）
+    float dx = abs(abs(p.x) - 0.32 * (p.y - 1.16));
+    alb = mix(alb, ${SCRIBE_COLLAR}, clamp((0.008 - dx) / max(fw, 1e-4) + 0.5, 0.0, 1.0) * step(1.16, p.y));
   }
   return h;
 }
@@ -745,6 +765,14 @@ float plainGrass(vec2 xz, vec2 dx, vec2 dy, float fine, float e, float road) {
   float clump = Nf(xz, dx, dy, 0.33, rot2(0.9), 0.4).g;
   g = max(0.75 * g, 0.14) * smoothstep(0.4, 0.62, clump + 0.3 * g);
   return g * (1.0 - e) * (1.0 - road);
+}
+// 空格四周的遮蔽（環境光）：有人的格子 0.55；空格看東西南北 2 格外有幾邊站著人，窄縫（走線、塊間的縫）兩側是人牆，
+// 降到 0.72；12 m 寬的通道中央仍是 1。近景地面與遠景 DDA 共用
+float groundOpen(ivec2 c) {
+  if (occupied(c)) return 0.55;
+  float n = float(occupied(c + ivec2(2, 0))) + float(occupied(c - ivec2(2, 0)));
+  float m = float(occupied(c + ivec2(0, 2))) + float(occupied(c - ivec2(0, 2)));
+  return 1.0 - 0.14 * max(n, m);
 }
 // 近處草叢碎石的分布用：x = 草的覆蓋率、y = 道路、z = 地面種類（0 方陣外、1 有人的格子、2 通道、3 總線主幹）
 vec3 groundZone(vec2 xz) {
@@ -913,7 +941,7 @@ float lodMix(float t, float rdy) {
 vec3 torsoAlbedo(ivec2 c, float y, Look L) {
   if (y < 0.5) return uPal[0];
   bool belt = y > 0.99 && y <= 1.04;
-  if (L.kind == 2) return belt ? C_CORD : robeColor(c) * (y < 0.8 ? 1.0 : 0.85);
+  if (L.kind == 2) return belt ? C_CORD : (y < 0.8 ? robeColor(c) : robeColor(c) * 0.85 + SCRIBE_EXTRA);
   if (y < 0.8) return uTunics[tunicIdx(c, L.type)];
   if (belt) return uPal[2];
   return y > 1.43 ? uPal[1] : uArmour + ARMOUR_TUNIC * uTunics[tunicIdx(c, L.type)];
@@ -935,7 +963,7 @@ vec3 torsoVolColor(vec3 ro, vec3 rd, float rho, float fT, Look L) {   // rho：v
   vec3 E = exp(-rho * length(rd.xz) / max(abs(rd.y), 1e-4) * max(sg * (ye - vec3(0.8, 0.5, dn ? 0.05 : 1.45)), 0.0));
   float w = (1.0 - fT) / max(1.0 - E.z, 1e-6);
   float legs = (dn ? E.y - E.z : 1.0 - E.y) * w, tun = abs(E.x - E.y) * w, lac = 1.0 - legs - tun;   // 漆甲含頂面與腰帶
-  if (L.kind == 2) return legs * uPal[0] + (tun + 0.85 * lac) * vec3(0.49, 0.435, 0.33);
+  if (L.kind == 2) return legs * uPal[0] + (tun + 0.85 * lac) * ROBE_MEAN + lac * SCRIBE_EXTRA;
   vec3 tm = uTunicMean[L.type];
   return legs * uPal[0] + tun * tm + fT * uPal[1] + (lac - fT) * (uArmour + ARMOUR_TUNIC * tm);
 }
@@ -1461,15 +1489,20 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
     wG = T; gAlb = ga;
     A += wG * ga; N += wG * gn; R += wG * gr;
     bool gOcc = occupied(cellAt(gP));
-    AO += wG * (gOcc ? 0.55 : 1.0);
+    AO += wG * groundOpen(cellAt(gP));
     float mG = lodMix(tGround, rd.y);
-    // 體積陰影假設地面在人群之中；走道（寬 12 m，影長 ~6 m）大部分受光，取 1。
+    // 體積陰影假設地面在人群之中；空格則看朝太陽的方向站著誰：10° 的太陽下身體（1.45 m）的影長約 8 m，在 1.5、4、6.5 m
+    // 處各取一格，有人就算穿過 2.5 m 的人群。窄縫因此大半在影子裡、寬通道只有靠邊的一條暗。
     // 看得到的地面有一部分是從格線空隙看進去的（latticeGap 超出隨機介質的部分），那部分改用空隙內的陰影 gapShadow
     float sV = 1.0;
     if (gOcc) {
       float lh; int k;
       latticeGap(rd, 0.05, 1.45, 0.25, lh, k);
       sV = mix(sunShadowVol(0.0, volFlagsAt(gP)), gapShadow(k, 0.0), gGapShare);
+    } else if (mG > 0.0) {
+      vec3 Ls = uSunW / max(length(uSunW.xz), 1e-4);
+      float n = float(occupied(cellAt(gP + 1.5 * Ls))) + float(occupied(cellAt(gP + 4.0 * Ls))) + float(occupied(cellAt(gP + 6.5 * Ls)));
+      sV = exp(-n * 2.5 * 0.5 / (uSp * uSp));
     }
     sG = mix(mG < 0.999 ? sunShadow(gP + vec3(0.0, 0.02, 0.0)) : 0.0, sV, mG);
   }
@@ -1662,7 +1695,8 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
   SHADOW_U.uHcArmyHalf.value = meta.half;
   if (meta.module + meta.aisle !== PERIOD || meta.n_side !== GRID * PERIOD) throw new Error('meta.json 與 components.js 的部件週期不符');
   // 白旗壓到米白舊布（hc-look-color：高空翻旗時 0.82 的白旗被照到過曝閃爍）；粗糙度 meta 已是 0.9。黑旗、戰袍等維持 meta
-  const PAL_LOOK = { 4: [0.75, 0.72, 0.65] };
+  // 軍陣配色（hc-tv-board，電視劇劇照 3、7）：漆甲偏藍的近黑色、綴繩與領暗紅（原本朱紅的繫帶在遠處把整片方陣染成橘紅）
+  const PAL_LOOK = { 2: [0.030, 0.031, 0.036], 4: [0.75, 0.72, 0.65], 8: [0.20, 0.036, 0.027] };
   const pal = (k) => new THREE.Color(...(PAL_LOOK[k] ?? meta.palette[k].color));
   const ARMY = ARMY_SRC.replace('__N_SIDE__', String(meta.n_side)).replace('__AISLE__', String(meta.aisle));
   const nPal = Object.keys(meta.palette).length;
@@ -1674,6 +1708,9 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
   modTex.unpackAlignment = 1;
   modTex.magFilter = modTex.minFilter = THREE.NearestFilter;
   modTex.needsUpdate = true;
+  const occTex = new THREE.DataTexture(zone.bits, OCC_W, N_SIDE, THREE.RedIntegerFormat, THREE.UnsignedIntType);
+  occTex.internalFormat = 'R32UI';
+  occTex.needsUpdate = true;
   const rect = ([i0, j0, i1, j1]) => new THREE.Vector4(i0, j0, i1 - i0, j1 - j0);
   if (BUS.trunks.length !== 2) throw new Error('army.js 只接受兩條總線主幹（uTrunkA、uTrunkB）');
   const relief = reliefTexture();
@@ -1690,21 +1727,22 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
     uFlagX0: { value: arm.flag.x0 }, uFlagW: { value: arm.flag.x1 - arm.flag.x0 },
     uPalette: { value: Object.keys(meta.palette).map(pal) },
     uRough: { value: Object.values(meta.palette).map((p) => p.rough) },
-    uTunics: { value: meta.tunics.map((c) => new THREE.Color(...c)) },
+    uTunics: { value: TUNICS.map((c) => new THREE.Color(...c)) },
     uTunicBias: { value: COMPONENTS.map((c) => (c ? TUNIC_BIAS[c.key] : -1)) },
     uTunicMean: { value: COMPONENTS.map(() => new THREE.Color()) },
     uPal: { value: [7, 2, 8, 0, 0, 6, 4, 5].map(pal) },
     // 漆甲帶側面的平均色：網格士兵在 0.8~1.45 m 的各部位投影面積比例（soldier.glb，俯角 12°、方位平均；身體 80%、
     // 舉旗的兩臂 20%）：身體是漆甲 57%、甲片繫帶 26%、甲片間的戰袍 17%，手臂是袖子（戰袍）61%、旗桿 37%。
     // 合計漆甲 0.456、繫帶 0.208、旗桿木 0.074，戰袍 0.258（ARMOUR_TUNIC，逐人顏色）。
+    // 另加手的膚色 3%：甲與繫帶改暗後（PAL_LOOK），手的亮度不再可以忽略。
     // 舊版整段塗漆甲色（亮度 0.031，網格是 0.085~0.107）：全陣啟動時遠景 DDA 比近景網格暗 6~9%（test_hc_render nearfar），
     // 均勻環境光下暗 9.4%
-    uArmour: { value: pal(2).multiplyScalar(0.456).add(pal(8).multiplyScalar(0.208)).add(pal(3).multiplyScalar(0.074)) },
+    uArmour: { value: pal(2).multiplyScalar(0.456).add(pal(8).multiplyScalar(0.208)).add(pal(3).multiplyScalar(0.074)).add(pal(0).multiplyScalar(0.03)) },
     uWhite: { value: pal(4) }, uBlack: { value: pal(5) },
     uFlagZ0: { value: arm.flag.z0 }, uFlagZ1: { value: arm.flag.z1 },
     // 大旗的旗桿：手以上的部分加長到旗面頂端（旗桿頂端比旗面高 4 cm，與 build.py 相同）
     uPoleBig: { value: (arm.flag.z0 + (arm.flag.z1 - arm.flag.z0) * BIG[1] + 0.04 - arm.hand[2]) / (arm.flag.z1 + 0.04 - arm.hand[2]) },
-    uModMap: { value: modTex }, uTrunkA: { value: rect(BUS.trunks[0].rect) }, uTrunkB: { value: rect(BUS.trunks[1].rect) },
+    uModMap: { value: modTex }, uOcc: { value: occTex }, uTrunkA: { value: rect(BUS.trunks[0].rect) }, uTrunkB: { value: rect(BUS.trunks[1].rect) },
     uAlarm: { value: 1e9 },
     uSunW: { value: sunDir.clone() }, uPixAng: { value: 0.001 }, uLod: { value: -1 },
     uDirtD: { value: dirt.diff }, uDirtN: { value: dirt.nor },
@@ -1777,7 +1815,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
         Look gL;
         vec3 gSp = soldierWorld(objectNormal, gC, gL);
         int gPart = int(_part + 0.5);
-        vAlbedo = partAlbedo(gPart, gC, gL);
+        vAlbedo = partAlbedo(gPart, gC, gL, position.y);
         vRough = uRough[gPart];
         vRest = position;
         vRestN = normal;
@@ -1894,7 +1932,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gNW, 0.0)).xyz);')
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
-        if (occupied(cellAt(vWPos))) { reflectedLight.indirectDiffuse *= 0.55; reflectedLight.indirectSpecular *= 0.55; }`);
+        if (max(abs(vWPos.x), abs(vWPos.z)) < uHalf) { float gao = groundOpen(cellAt(vWPos)); reflectedLight.indirectDiffuse *= gao; reflectedLight.indirectSpecular *= gao; }`);
     fixHaze(shader);
   }, 'hc-ground');
   groundMat.defines = { HC_SHADOW_DDA: '' };   // 陰影貼圖邊緣退到解析陰影（見 SHADOW_EDGE）
@@ -1987,16 +2025,10 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
 }
 
 // ---------------------------------------------------------------- JS 端的格子查詢（碰撞、點選士兵）
-// occupied 與 GLSL 的 occupied() 必須一致（測試以 probe 比對）
+// zone.bits：components.js 的 buildOccupancy，與 GLSL 的 occupied() 是同一份資料（test_hc_layout.mjs 另以 GPU 讀回比對）
 export function gridHelpers(meta, zone) {
-  const { spacing: S, half: H, n_side: N, aisle } = meta;
-  const period = meta.module + meta.aisle;
-  const [zi0, zj0, zw, zh] = zone.rect;
-  const occupied = (i, j) => {
-    if (i < 0 || j < 0 || i >= N || j >= N) return false;
-    if (i >= zi0 && j >= zj0 && i < zi0 + zw && j < zj0 + zh) return zone.occ[(j - zj0) * zw + (i - zi0)] > 0;
-    return i % period >= aisle && j % period >= aisle && !isTrunk(i, j);
-  };
+  const { spacing: S, half: H, n_side: N } = meta;
+  const occupied = (i, j) => i >= 0 && j >= 0 && i < N && j < N && ((zone.bits[j * OCC_W + (i >> 5)] >>> (i & 31)) & 1) === 1;
   const center = (i, j) => new THREE.Vector3(-H + (i + 0.5) * S, 0, H - (j + 0.5) * S);
   const cellOf = (x, z) => [Math.floor((x + H) / S), Math.floor((H - z) / S)];
   return { occupied, center, cellOf };
