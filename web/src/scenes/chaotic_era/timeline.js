@@ -1,12 +1,21 @@
 // 逐幀時間軸（blender/export_web.py 匯出）：太陽、溫度、曝光、運鏡。frame 為 1 起算的浮點數。
 import * as THREE from 'three';
 
+// 二進位素材（不進 git、手動複製）：缺檔時 fetch 不會丟錯，長度不對時 WebGL 只給警告並畫出壞貼圖，所以在這裡擋下
+export async function loadBin(url, bytes) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`載入失敗（HTTP ${r.status}）：${url}`);
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength !== bytes) throw new Error(`${url} 大小不符：${buf.byteLength} ≠ ${bytes} 位元組，請重新匯出或複製`);
+  return buf;
+}
+
 export class Timeline {
   static async load(url) {
     const t = new Timeline();
     const data = await fetch(url).then((r) => r.json());
-    if (!data.meta?.spin || data.meta.stable_end == null || data.frames?.[0]?.t == null)
-      throw new Error('timeline.json 是舊版（缺 spin、stable_end 或 t）：請重跑 sim/sky.py 與 export_web.py');
+    if (!data.meta?.spin || data.meta.stable_end == null || data.frames?.[0]?.t == null || !data.meta.terrain_maps?.half)
+      throw new Error('timeline.json 是舊版（缺 spin、stable_end、t 或 terrain_maps）：請重跑 sim/sky.py 與 export_web.py');
     t.meta = data.meta;
     t.frames = data.frames;
     t.F = data.frames.length;

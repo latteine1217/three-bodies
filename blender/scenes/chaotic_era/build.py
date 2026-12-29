@@ -20,6 +20,8 @@ import numpy as np
 from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # blender/
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import terrain  # noqa: E402  高度場（同資料夾）
 from common.geometry import box, uv_box  # noqa: E402
 from common.nodes import NodeKit, key_socket, link_math, smoothstep  # noqa: E402
 from common.paths import ROOT  # noqa: E402
@@ -289,57 +291,45 @@ def rock_variant(ng, seed, subdiv=3, n_cuts=14):
     return setm.outputs[0]
 
 
+def ground_mesh():
+    """terrain.py 的高度場 → 放射狀網格。頂點屬性 scatter = 碎石密度（露頭與陡坡腳下多、積沙平地少）。"""
+    ter = terrain.Terrain()
+    v, quads, fan = terrain.polar_mesh(ter)
+    me = bpy.data.meshes.new("Ground")
+    me.vertices.add(len(v))
+    me.vertices.foreach_set("co", v.astype(np.float32).ravel())
+    loops = np.concatenate([quads.ravel(), fan.ravel()]).astype(np.int32)
+    starts = np.concatenate([np.arange(len(quads)) * 4, 4 * len(quads) + np.arange(len(fan)) * 3]).astype(np.int32)
+    me.loops.add(len(loops))
+    me.loops.foreach_set("vertex_index", loops)
+    me.polygons.add(len(starts))
+    me.polygons.foreach_set("loop_start", starts)
+    me.update(calc_edges=True)
+    nor = np.empty(len(v) * 3, np.float32)
+    me.vertex_normals.foreach_get("vector", nor)
+    slope = 1 - nor.reshape(-1, 3)[:, 2]
+    crop = terrain.near_detail(v[:, 0], v[:, 1])
+    dens = 0.006 + 0.05 * terrain.smooth(slope, 0.01, 0.10) + 0.03 * terrain.smooth(crop, 0.15, 0.6)
+    # 近處加密當尺度參照；金字塔視線走廊（舊版被一塊巨石擋住）只留零星小石
+    r, az = np.hypot(v[:, 0], v[:, 1]), np.degrees(np.arctan2(v[:, 0], v[:, 1]))
+    dens = dens * (1 + 2.5 * (1 - terrain.smooth(r, 25, 70)))
+    off = np.abs(terrain.wrap_deg(az - terrain.PADS["pyramid"][0]))
+    dens = dens * np.where(r < 80, 0.05 + 0.95 * terrain.smooth(off, 14, 24), 1.0)
+    me.attributes.new("scatter", "FLOAT", "POINT").data.foreach_set("value", dens.astype(np.float32))
+    print(f"=== Terrain: {len(v)} verts, z {v[:, 2].min():.1f}..{v[:, 2].max():.1f} m ===")
+    return me
+
+
 def build_terrain():
-    """遠處起伏的荒原：近處平坦（觀測者腳下），遠處漸成低矮山脊；鏡頭附近散落碎石與巨石。"""
+    """侵蝕荒原（形狀見 terrain.py）；Geometry Nodes 只負責 UV、材質與撒碎石。"""
     ng = bpy.data.node_groups.new("Terrain", "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     N, L = ng.nodes, ng.links
-    # 徑向加密：單位方格上的點 v 映射到 R·|v|^p·v/|v|。p=2.5 時 14 m 處網格間距 ~1 m、
-    # 400 m 處 ~6 m，鏡頭附近的沙丘起伏有真實幾何，遠處維持低成本
-    grid = N.new("GeometryNodeMeshGrid")
-    grid.inputs["Size X"].default_value = grid.inputs["Size Y"].default_value = 2.0
-    grid.inputs["Vertices X"].default_value = grid.inputs["Vertices Y"].default_value = 800
-    gpos = N.new("GeometryNodeInputPosition").outputs[0]
-    glen = N.new("ShaderNodeVectorMath")
-    glen.operation = "LENGTH"
-    L.new(gpos, glen.inputs[0])
-    radial = N.new("ShaderNodeVectorMath")
-    radial.operation = "SCALE"
-    L.new(gpos, radial.inputs[0])
-    L.new(link_math(ng, "MULTIPLY", link_math(ng, "POWER", glen.outputs["Value"], 1.5), 4000.0),
-          radial.inputs["Scale"])
-    remap = N.new("GeometryNodeSetPosition")
-    L.new(grid.outputs["Mesh"], remap.inputs["Geometry"])
-    L.new(radial.outputs[0], remap.inputs["Position"])
-    pos = N.new("GeometryNodeInputPosition").outputs[0]
+    setp = N.new("NodeGroupInput")
     length = N.new("ShaderNodeVectorMath")
     length.operation = "LENGTH"
-    L.new(pos, length.inputs[0])
-
-    def noise(scale, detail, vec=pos):
-        n = N.new("ShaderNodeTexNoise")
-        n.inputs["Scale"].default_value = scale
-        n.inputs["Detail"].default_value = detail
-        L.new(vec, n.inputs["Vector"])
-        return link_math(ng, "SUBTRACT", n.outputs["Fac"], 0.5)
-
-    def ramp(lo, hi):
-        mr = N.new("ShaderNodeMapRange")
-        mr.interpolation_type = "SMOOTHSTEP"
-        mr.inputs["From Min"].default_value = lo
-        mr.inputs["From Max"].default_value = hi
-        L.new(length.outputs["Value"], mr.inputs["Value"])
-        return mr.outputs[0]
-
-    far = link_math(ng, "MULTIPLY", link_math(ng, "MULTIPLY", noise(1 / 900, 6), 500.0), ramp(300, 2500))
-    near = link_math(ng, "MULTIPLY", link_math(ng, "MULTIPLY", noise(1 / 60, 4), 6.0), ramp(15, 120))
-    # 沙丘：數公尺起伏，鏡頭 12 m 內保持平坦，讓機位高度不必隨地形修正
-    dunes = link_math(ng, "MULTIPLY", link_math(ng, "MULTIPLY", noise(1 / 25, 3), 2.4), ramp(12, 60))
-    comb = N.new("ShaderNodeCombineXYZ")
-    L.new(link_math(ng, "ADD", link_math(ng, "ADD", far, near), dunes), comb.inputs["Z"])
-    setp = N.new("GeometryNodeSetPosition")
-    L.new(remap.outputs[0], setp.inputs["Geometry"])
-    L.new(comb.outputs[0], setp.inputs["Offset"])
+    L.new(N.new("GeometryNodeInputPosition").outputs[0], length.inputs[0])
     uvs = N.new("GeometryNodeStoreNamedAttribute")  # 世界 XY（公尺）當 UV：normal map 需要切線空間
     uvs.data_type, uvs.domain = "FLOAT2", "CORNER"
     uvs.inputs["Name"].default_value = "UVMap"
@@ -351,9 +341,12 @@ def build_terrain():
     setm.inputs["Material"].default_value = ground_material()
     L.new(shade.outputs[0], setm.inputs["Geometry"])
 
-    # 碎石：只撒在 8~400 m 的環帶（腳下留空，遠處看不見也不必付陰影成本）
+    # 碎石：只撒在 8~400 m 的環帶（腳下留空，遠處看不見也不必付陰影成本），密度依 scatter
     dist = N.new("GeometryNodeDistributePointsOnFaces")
-    dist.inputs["Density"].default_value = 0.02
+    dens = N.new("GeometryNodeInputNamedAttribute")
+    dens.data_type = "FLOAT"
+    dens.inputs["Name"].default_value = "scatter"
+    L.new(dens.outputs["Attribute"], dist.inputs["Density"])
     dist.inputs["Seed"].default_value = 7
     near_band = link_math(ng, "MULTIPLY", link_math(ng, "GREATER_THAN", length.outputs["Value"], 8.0),
                           link_math(ng, "LESS_THAN", length.outputs["Value"], 400.0))
@@ -367,7 +360,6 @@ def build_terrain():
         for seed in reversed(range(6)):
             L.new(rock_variant(ng, seed, subdiv), variants.inputs["Geometry"])
     inst = N.new("GeometryNodeInstanceOnPoints")
-    L.new(dist.outputs["Points"], inst.inputs["Points"])
     L.new(variants.outputs[0], inst.inputs["Instance"])
     inst.inputs["Pick Instance"].default_value = True
     pick = N.new("FunctionNodeRandomValue")
@@ -383,16 +375,27 @@ def build_terrain():
     rot.data_type = "FLOAT_VECTOR"
     rot.inputs["Max"].default_value = (6.3, 6.3, 6.3)
     L.new(rot.outputs["Value"], inst.inputs["Rotation"])
-    size = N.new("FunctionNodeRandomValue")  # 冪次分布：大多是小石，偶有數公尺的巨石
+    size = N.new("FunctionNodeRandomValue")  # 冪次分布：大多是小石，偶有一兩公尺的石塊（大形體由地形的露頭負責）
     size.data_type = "FLOAT"
     size.inputs["Seed"].default_value = 3
-    big = link_math(ng, "MULTIPLY", link_math(ng, "POWER", size.outputs["Value"], 6.0), 3.0)
+    # 近處的石塊不超過一公尺多：鏡頭高 1~2 m，再大就遮住遠景
+    grow = N.new("ShaderNodeMapRange")
+    grow.inputs["From Min"].default_value, grow.inputs["From Max"].default_value = 12.0, 70.0
+    grow.inputs["To Min"].default_value, grow.inputs["To Max"].default_value = 1.1, 1.8
+    L.new(near_len.outputs["Value"], grow.inputs["Value"])
+    big = link_math(ng, "MULTIPLY", link_math(ng, "POWER", size.outputs["Value"], 6.0), grow.outputs[0])
     s_vec = N.new("ShaderNodeCombineXYZ")
-    sc = link_math(ng, "ADD", big, 0.15)
+    sc = link_math(ng, "ADD", big, 0.09)
     for ax in ("X", "Y"):
         L.new(sc, s_vec.inputs[ax])
     L.new(link_math(ng, "MULTIPLY", sc, 0.85), s_vec.inputs["Z"])  # 略壓扁，像半埋在沙裡
     L.new(s_vec.outputs[0], inst.inputs["Scale"])
+    sink = N.new("ShaderNodeCombineXYZ")  # 埋進地裡三成：石塊任意旋轉，底部切平面不一定朝下
+    L.new(link_math(ng, "MULTIPLY", sc, -0.3), sink.inputs["Z"])
+    bury = N.new("GeometryNodeSetPosition")
+    L.new(dist.outputs["Points"], bury.inputs["Geometry"])
+    L.new(sink.outputs[0], bury.inputs["Offset"])
+    L.new(bury.outputs[0], inst.inputs["Points"])
 
     join = N.new("GeometryNodeJoinGeometry")
     L.new(setm.outputs[0], join.inputs[0])
@@ -400,8 +403,7 @@ def build_terrain():
     out = N.new("NodeGroupOutput")
     L.new(join.outputs[0], out.inputs[0])
 
-    me = bpy.data.meshes.new("Ground")
-    obj = bpy.data.objects.new("Ground", me)
+    obj = bpy.data.objects.new("Ground", ground_mesh())
     bpy.context.scene.collection.objects.link(obj)
     obj.modifiers.new("Terrain", "NODES").node_group = ng
     return obj
@@ -854,6 +856,10 @@ def main():
     for name, az in (("pyramid", az_pyr), ("pendulums", az_pend)):
         seen = np.where((np.abs(wrap(yaw - az)) < math.radians(25)) & (daylight > 0.3))[0] + 1
         print(f"=== {name} in view (daylight) on {len(seen)} frames, e.g. {seen[:: max(1, len(seen) // 6)][:6].tolist()} ===")
+    # 地形在地標處整平、前方留視線走廊：太陽資料改變而地標換方位時，terrain.PADS 要跟著改
+    for name, az in (("pyramid", az_pyr), ("pendulums", az_pend)):
+        if abs(wrap(az - math.radians(terrain.PADS[name][0]))) > math.radians(1):
+            raise ValueError(f"{name} 方位 {math.degrees(az):.0f} 與 terrain.PADS {terrain.PADS[name][0]} 不符")
     build_pyramid(az_pyr, 750.0)
     build_pendulums(az_pend, 380.0, F)
     build_camera(shot_plan(sky, elev, azim, daylight, seg_yaws, (az_pyr, az_pend)), elev, F)

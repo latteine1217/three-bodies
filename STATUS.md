@@ -21,10 +21,11 @@
 4. 俯瞰（副產品）：`blender/scenes/orbit_overview/build.py`，同樣參數 → `renders/draft_figure8.mp4`
 5. 互動網頁（three.js，`web/`）：
    - 匯出（場景改了才需重跑）：`blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py`
-     → `web/public/scenes/chaotic_era/`（scene.glb、rocks.glb＋rocks.bin、timeline.json）與 `web/public/common/textures/`；
+     → `web/public/scenes/chaotic_era/`（scene.glb、rocks.glb＋rocks.bin、terrain_maps.bin、timeline.json）與 `web/public/common/textures/`；
      `blender --background --factory-startup --python blender/tools/export_sky_lut.py` → `web/public/common/sky_lut.*`
    - 貼圖：Poly Haven CC0 2k（diff / nor_gl / rough）放在 `assets/textures/<id>/`：sandy_gravel_02、dry_ground_01、
-     worn_rock_natural_01、sandstone_blocks_05、rock_face；人列計算機另用 dirt、excavated_soil_wall、dark_wood、
+     worn_rock_natural_01、sandstone_blocks_05、rock_face、
+     rock_boulder_cracked（龜裂地殼）、cliff_side（層理岩壁）、rock_face_03（岩塊）；人列計算機另用 dirt、excavated_soil_wall、dark_wood、
      clay_roof_tiles_02、concrete_layers（夯土）、brick_wall_08、pavement_01、grey_roof_tiles_02、oak_wood_planks、
      aerial_grass_rock、brown_mud_dry（不進 git）。
    - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（場景選單；?scene=<id> 直接進入）
@@ -340,6 +341,10 @@
   派 w-ce-terrain：侵蝕丘陵與台地、岩脊與溝、遠山多層剪影、依坡度混合岩面／龜裂地殼／積沙；前後對照 renders/ce_preview/terrain/。運鏡等地形定案後再派。
   地形完成（agent/ce-terrain 3fbe94b，審查中）；使用者：「新版非常棒，維持現在的藍天，但太陽很近應該不會是藍天」。
   派 w-ce-giantsky：巨日時日暈隨視半徑擴大、天空依照度與溫度去飽和偏暖白、揚塵隨溫度；恆紀元白晝與日落維持。
+  地形重做（agent/ce-terrain，2026-12-29，參考 ref_tv_human_computer 的地形）：高度場改由 `blender/scenes/chaotic_era/terrain.py`（純 numpy，
+  確定性）產生：遠山三圈＋±1536 m 水滴侵蝕丘陵與台地＋近景岩脊；地標處整平並留視線走廊（terrain.PADS，地標換方位時 build 會報錯）。
+  網頁材質改為岩壁／龜裂地殼／積沙三層，溝與階的法線取自 terrain_maps.bin，熔岩沿同一張龜裂網。Blender 版材質未改（EEVEE 預覽仍是舊貼圖）。
+  前後對照 renders/ce_preview/terrain/。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；

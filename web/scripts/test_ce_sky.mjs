@@ -36,7 +36,11 @@ const [md, ms] = [med(drift), med(sunMove)];
 check('星空與太陽同步自轉', md < 0.15 * ms, `太陽相對星空 ${md.toFixed(3)}°/幀，相對地面 ${ms.toFixed(3)}°/幀`);
 
 // 2. 太陽在地形之外、視半徑正確、近的太陽整顆在遠的前面且會把遠的挖掉
-const TERRAIN_R = 19028;   // Ground 是半寬 6727.2 m 的方形；自由視角站在一角看對角 = 2√2 × 半寬
+// Ground 是以原點為中心的圓盤：自由視角站在邊緣看對側 = 直徑。半徑取自 scene.glb 的頂點範圍
+const glb = fs.readFileSync(new URL('../public/scenes/chaotic_era/scene.glb', import.meta.url));
+const gj = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)));
+const gb = gj.meshes[gj.nodes.find((n) => n.name.startsWith('Ground')).mesh].primitives.map((p) => gj.accessors[p.attributes.POSITION]);
+const TERRAIN_R = 2 * Math.max(...gb.flatMap((a) => [a.max[0], -a.min[0], a.max[2], -a.min[2]]));
 const rad = THREE.MathUtils.degToRad;
 let nearest = Infinity, angErr = 0, badOrder = 0, badOcc = 0, flyMin = Infinity, flyMax = 0;
 for (let f = 1; f <= tl.F; f++) {
@@ -52,7 +56,7 @@ for (let f = 1; f <= tl.F; f++) {
     for (let j = 0; j < 3; j++) if (s.ang[i] > s.ang[j] && D[i] + r[i] >= D[j] - r[j]) badOrder++;
   }
 }
-check('太陽在地形之外', nearest > TERRAIN_R, `最近 ${nearest.toFixed(0)} m，地形最遠視距 ${TERRAIN_R} m`);
+check('太陽在地形之外', nearest > TERRAIN_R, `最近 ${nearest.toFixed(0)} m，地形最遠視距 ${TERRAIN_R.toFixed(0)} m`);
 check('近的太陽視半徑等於資料', angErr < 0.01, `最大誤差 ${angErr.toFixed(3)}°`);
 check('日食時近的太陽在前', badOrder === 0 && badOcc === 0, `順序錯誤 ${badOrder} 次、遮擋名單錯誤 ${badOcc} 次`);
 check('飛星只畫亮核', flyMax < 0.1 && flyMin > 0.05, `視半徑 ${flyMin.toFixed(3)}~${flyMax.toFixed(3)}°（真實最小 0.31°）`);
@@ -89,13 +93,19 @@ for (let f = 1; f < tl.F; f += 0.5) {
 }
 check('模擬時間取自資料', clock <= 0.0051, `最大誤差 ${clock.toFixed(4)}（顯示到小數 2 位）`);
 
-// 5. 舊版 timeline 拒載：三個新欄位缺任何一個都要丟錯
+// 5. 舊版 timeline 拒載：四個新欄位缺任何一個都要丟錯
 const good = { meta: tl.meta, frames: tl.frames.slice(0, 2) }, realFetch = globalThis.fetch;
 for (const [name, bad] of [['spin', { ...good, meta: { ...tl.meta, spin: undefined } }], ['stable_end', { ...good, meta: { ...tl.meta, stable_end: undefined } }],
+  ['terrain_maps', { ...good, meta: { ...tl.meta, terrain_maps: undefined } }],
   ['t', { ...good, frames: good.frames.map((f) => ({ ...f, t: undefined })) }]]) {
   globalThis.fetch = async () => ({ json: async () => bad });
   const err = await timeline.Timeline.load('x').then(() => null, (e) => e.message);
   check(`缺 ${name} 時拒載`, !!err?.includes('舊版'), err ?? '沒有丟錯');
 }
+// 6. 二進位素材：缺檔、截斷都要丟錯，完整時照常回傳
+const bin = (ok, n) => { globalThis.fetch = async () => ({ ok, status: ok ? 200 : 404, arrayBuffer: async () => new ArrayBuffer(n) });
+  return timeline.loadBin('x.bin', 64).then((b) => b.byteLength, (e) => e.message); };
+const [miss, short, full] = [await bin(false, 64), await bin(true, 16), await bin(true, 64)];
+check('二進位素材缺檔或截斷時拒載', /404/.test(miss) && /大小不符/.test(short) && full === 64, `${miss}｜${short}｜完整 ${full}`);
 globalThis.fetch = realFetch;
 process.exit(failed ? 1 : 0);
