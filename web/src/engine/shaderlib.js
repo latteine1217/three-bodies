@@ -76,7 +76,7 @@ const FOG = /* glsl */ `
   gl_FragColor.rgb = mix(gl_FragColor.rgb, textureLod(uSkyCube, normalize(toFrag), 0.0).rgb, fogF);
 }`;
 
-// extra：場景層共用的 { uniforms, glsl }（例如亂紀元的溫度風化），接在 NOISE 之後、材質宣告之前
+// extra：場景層共用的 { uniforms, glsl, fog }（例如亂紀元的溫度風化），接在 NOISE 之後、材質宣告之前；fog 取代預設的空氣透視
 function patchCommon(shader, extra) {
   shader.uniforms.uSkyCube = shared.skyCube;
   shader.uniforms.uHazeLength = shared.hazeLength;
@@ -98,7 +98,7 @@ function patchCommon(shader, extra) {
       }`);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\n' + NOISE + (extra ? extra.glsl : '') + '\n//__MAT_DECL__')
-    .replace('#include <fog_fragment>', FOG);
+    .replace('#include <fog_fragment>', extra?.fog ?? FOG);
 }
 
 // 注入共用 GLSL 後再執行 fn(shader)；fn 以 '//__MAT_DECL__' 標記插入自己的宣告。

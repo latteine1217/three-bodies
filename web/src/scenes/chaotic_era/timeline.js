@@ -5,7 +5,8 @@ export class Timeline {
   static async load(url) {
     const t = new Timeline();
     const data = await fetch(url).then((r) => r.json());
-    if (!data.meta.spin) throw new Error('timeline.json 是舊版（缺 spin、t）：請重跑 sim/sky.py 與 export_web.py');
+    if (!data.meta?.spin || data.meta.stable_end == null || data.frames?.[0]?.t == null)
+      throw new Error('timeline.json 是舊版（缺 spin、stable_end 或 t）：請重跑 sim/sky.py 與 export_web.py');
     t.meta = data.meta;
     t.frames = data.frames;
     t.F = data.frames.length;
@@ -50,6 +51,12 @@ export function era(s, stableEnd) {
   if (s.temp < -1.0) return s.ang.every((a) => a < FLYING) ? '亂紀元・飛星，嚴寒' : '亂紀元・嚴寒';
   if (s.temp > 0.35) return '亂紀元・酷熱';
   return '亂紀元';
+}
+
+// 介面文字；s 為暫存狀態。模擬時間取自資料（幀與時間不成線性）
+export function hudText(tl, frame, s) {
+  tl.state(frame, s);
+  return { era: era(s, tl.meta.stable_end), clock: `${(frame / tl.meta.fps).toFixed(1)} s ・ 模擬時間 t = ${s.t.toFixed(2)}` };
 }
 
 const _v = new THREE.Vector3();

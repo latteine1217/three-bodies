@@ -2,11 +2,12 @@
 // 場景與材質來源：blender/scenes/chaotic_era/build.py → export_web.py（public/scenes/chaotic_era/）
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
-import { Timeline, newState, era } from './timeline.js';
+import { Timeline, newState, hudText } from './timeline.js';
 import { Sky } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
-import { temp, groundMaterial, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
+import { temp, dust, contact, groundMaterial, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain, chunkInstances } from '../../engine/chunks.js';
@@ -14,7 +15,45 @@ import { chunkTerrain, chunkInstances } from '../../engine/chunks.js';
 const DIR = 'scenes/chaotic_era/';
 const EXPOSURE_BIAS = -0.35;
 
-export default async function setup({ record: RECORD, W, H, canvas, renderer, scene, camera, say }) {
+// 岩塊落地陰影：從正上方把原點附近的岩塊畫成遮罩、模糊兩個尺度，地面材質據此壓暗岩塊邊緣（啟動時烘一次）。
+// 鏡頭都在原點 ~6 m 內，涵蓋 ±64 m（12.5 cm / texel）即可；自由視角走出範圍時沒有這層陰影
+function bakeContact(renderer, scene) {
+  const N = 1024, R = contact.half.value;
+  const cam = new THREE.OrthographicCamera(-R, R, R, -R, 0, 400);
+  cam.position.set(0, 200, 0);
+  cam.up.set(0, 0, -1);
+  cam.lookAt(0, 0, 0);
+  const mk = () => new THREE.WebGLRenderTarget(N, N, { type: THREE.HalfFloatType });
+  const a = mk(), b = mk(), hidden = [];
+  scene.traverse((o) => { if ((o.isMesh || o.isLight) && !o.isInstancedMesh && o.visible) { o.visible = false; hidden.push(o); } });
+  const env = scene.environment;
+  scene.overrideMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  scene.environment = null;
+  renderer.setRenderTarget(a);
+  renderer.clear();
+  renderer.render(scene, cam);
+  scene.overrideMaterial.dispose();
+  scene.overrideMaterial = null;
+  scene.environment = env;
+  for (const o of hidden) o.visible = true;
+  // 上方相機的 up = −Z：貼圖 v 對應 −z，取樣時翻回來，讓 (u, v) = (x, z)
+  const q = new FullScreenQuad(new THREE.ShaderMaterial({
+    uniforms: { t: { value: a.texture } }, vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform sampler2D t; varying vec2 vUv; void main() { vec2 uv = vec2(vUv.x, 1.0 - vUv.y); float n = 0.0, w = 0.0;
+      for (int i = 0; i < 64; i++) { float r = sqrt((float(i) + 0.5) / 64.0), an = float(i) * 2.39996; vec2 d = vec2(cos(an), sin(an)) * r;
+        n += texture2D(t, uv + d * 3.0 / ${N}.0).r * 0.6 + texture2D(t, uv + d * 9.0 / ${N}.0).r * 0.4; w += 1.0; }
+      gl_FragColor = vec4(vec3(min(n / w * 1.3, 1.0)), 1.0); }`, toneMapped: false,
+  }));
+  renderer.setRenderTarget(b);
+  q.render(renderer);
+  renderer.setRenderTarget(null);
+  q.material.dispose();
+  q.dispose();
+  a.dispose();
+  contact.map.value = b.texture;
+}
+
+export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say }) {
   say('載入時間軸與天空…');
   const tl = await Timeline.load(DIR + 'timeline.json');
   const sky = await Sky.create(tl.meta);
@@ -95,7 +134,18 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     off += 16 * count;
   });
 
-  const { composer, lens, bloom } = makeComposer(renderer, scene, camera, W * renderer.getPixelRatio(), H * renderer.getPixelRatio());
+  bakeContact(renderer, scene);
+  const pr = renderer.getPixelRatio();
+  const { composer, lens, bloom, dof, renderAccum } = makeComposer(renderer, scene, camera, W * pr, H * pr, { dof: RECORD });
+  // 色調：對比近似 AgX Medium High Contrast（與人列計算機相同的做法）；色散減半；bloom 加寬成柔和的光暈
+  lens.uniforms.uContrast.value = 1.14;
+  lens.uniforms.uDispersion.value = 0.003;
+  lens.uniforms.uVignette.value = 0.38;
+  lens.uniforms.uGrain.value = 0.05;
+  bloom.strength = 0.22;
+  bloom.radius = 0.8;
+  const MB = RECORD ? Math.max(1, Math.round(+(params.get('mb') || 1))) : 1;   // 運動模糊子幀數（錄影，shoot.mjs --mb）
+  const SHUTTER = 0.5;   // 快門 180°（幀）
   lens.uniforms.uAspect.value = W / H;
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envRT = null;
@@ -108,7 +158,8 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   let envCounter = 0;
   // 互動模式每 3 幀更新一次環境光（剖析：每幀 PMREM 在 1080p 約 11 ms；天空在 3 幀內變化很小）
   // nightEV / nightFill：真正暗夜時的額外曝光與補光（使用者：夜晚太黑。v4 的自動曝光在暗夜被 +3 EV 上限卡住）
-  const opts = { envEvery: 3, nightEV: 1.5, nightFill: 0.02 };
+  const opts = { envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, heat: 1, dof: true };
+  const fwd = new THREE.Vector3();
   const hfovToV = (lens) => {
     const h = 2 * Math.atan(tl.meta.sensor_width_mm / 2 / lens);   // Blender sensor fit AUTO：橫向
     return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(h / 2) / camera.aspect));
@@ -120,11 +171,56 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     for (const c of casters) c.obj.castShadow = c.center.distanceTo(camera.position) - c.radius < c.range;
   }
 
+  // 近地沙塵：恆紀元是薄塵；酷熱時熱風揚沙變濃、偏橘；冰封時空氣沉降，只剩淡淡的冰霧
+  const dustLook = { sigma: 0, height: 80, mix: 0, tint: new THREE.Vector3() };
+  const WARM = new THREE.Vector3(1.22, 0.97, 0.72), HOT = new THREE.Vector3(1.45, 0.9, 0.55), ICE = new THREE.Vector3(0.9, 1.0, 1.15);
+  function updateDust(frame) {
+    const cold = THREE.MathUtils.clamp((-0.3 - state.temp) / 0.9, 0, 1), hot = THREE.MathUtils.clamp((state.temp - 0.1) / 0.5, 0, 1);
+    dustLook.sigma = opts.dust * (1 + 0.6 * hot - 0.45 * cold) / 2200;
+    dustLook.mix = 0.6 * (1 - 0.5 * state.night);
+    dustLook.tint.copy(WARM).lerp(HOT, hot).lerp(ICE, cold);
+    dust.value.set(dustLook.sigma, dustLook.height, frame / tl.meta.fps * 0.15, 0);   // z：塵霧濃淡隨時間緩慢流動
+    return hot;
+  }
+  // 景深（錄影）：只柔化鏡頭前 3 m 內的地面，3 m 外（岩塊、巨擺、金字塔）保持清楚；模糊範圍再大就像微縮模型。
+  // 14~18 mm 廣角在 f/1.4 下模糊圈不到 1 px（實測看不見），藝術化取 FSTOP = 0.6，1080p 在 1.5 m 處約 3 px
+  const FSTOP = 0.6;
+  function updateDof() {
+    if (!dof) return;
+    dof.enabled = opts.dof;
+    const film = tl.meta.sensor_width_mm / 1000 / camera.aspect, f = film / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    const u = dof.uniforms;
+    u.uFocus.value = 3;
+    u.uNearOnly.value = 1;
+    u.uK.value = (f / FSTOP) * f / 2 / film * H * pr;
+    u.uMaxR.value = 6 * H * pr / 1080;   // 取樣半徑貼近實際模糊圈：預設 16 px 時最內圈樣本在 2 px 外，小模糊圈完全取不到
+    u.uMinC.value = 0.6;
+    u.uNear.value = camera.near;
+    u.uFar.value = camera.far;
+  }
+
   function update(frame, cinematic) {
+    if (cinematic && MB > 1) {
+      // 快門窗整個留在所屬鏡頭內，切鏡不混入上一鏡；環境光每幀只算一次（子幀間天空變化極小）
+      const S = tl.meta.shot_len, s0 = Math.floor((frame - 1) / S) * S + 1, h = SHUTTER / 2;
+      const c = Math.min(Math.max(frame, s0 + h), s0 + S - 1 - h);
+      prepare(c, true, true);
+      renderAccum(MB, (k) => prepare(c + ((k + 0.5) / MB - 0.5) * SHUTTER, true, false, frame), () => prepare(frame, true, false));
+    } else {
+      prepare(frame, cinematic, envCounter++ % (RECORD ? 1 : opts.envEvery) === 0 || !envRT);
+      composer.render();
+    }
+  }
+
+  // camFrame：鏡頭取自哪一幀。運動模糊的子幀都用同一個鏡頭，只有太陽、星空、巨擺等真正在動的東西會糊；
+  // 鏡頭跟拍巨日時俯仰每幀超過 1°，連鏡頭一起糊會讓整片岩塊與地面失焦（f914）
+  const camState = newState();
+  function prepare(frame, cinematic, envNow, camFrame = frame) {
     tl.state(frame, state);
     if (cinematic) {
-      camera.position.copy(state.camPos);
-      camera.quaternion.copy(state.camQuat);
+      tl.state(camFrame, camState);
+      camera.position.copy(camState.camPos);
+      camera.quaternion.copy(camState.camQuat);
       if (state.lens !== lastLens) {
         camera.fov = hfovToV(state.lens);
         camera.updateProjectionMatrix();
@@ -144,7 +240,9 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     // 暗夜程度：night 再乘上「剩餘太陽照度」的權重。只看 night 會把太陽還在地平線的黃昏（f1426：night 0.82、
     // 照度 0.22）也拉亮；改看自動曝光是否到上限則會在日落後曝光爬升的 ~20 幀內近乎全黑
     const sunSum = state.energy[0] + state.energy[1] + state.energy[2];
-    const dark = state.night * THREE.MathUtils.clamp(1 - sunSum / 0.3, 0, 1);
+    // 太陽都已沒入地平線時 night 可能還是 0（暮光權重到 -10° 才歸零），短夜（f165~170）會整段全黑：仰角 0°~-3° 之間補上
+    const top = THREE.MathUtils.radToDeg(Math.asin(Math.max(...state.sunDir.map((d) => d.y))));
+    const dark = Math.max(state.night, 1 - THREE.MathUtils.smoothstep(top, -3, 0)) * THREE.MathUtils.clamp(1 - sunSum / 0.3, 0, 1);
     // 曝光提高時星星亮度等比例壓回，維持點狀（否則 bloom 會把星星暈成大光斑）
     sky.domeMat.uniforms.uStars.value *= Math.pow(2, -opts.nightEV * dark);
     nightLight.intensity = opts.nightFill * dark;
@@ -168,22 +266,32 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
       l.shadow.radius = softness;
     }
     csm.update();
+    // EXPOSURE_BIAS：與 v4 同幀比對，網頁版平均亮度高 10~25%（three.js AgX 與 Blender 的差異）
+    renderer.toneMappingExposure = Math.pow(2, state.ev + EXPOSURE_BIAS + opts.nightEV * dark);
+    bloom.threshold = 2.2 / renderer.toneMappingExposure;
+    const hot = updateDust(frame), time = frame / tl.meta.fps;
+    sky.setLook(state, camera, renderer.toneMappingExposure, time, dustLook);
+    // 熱浪：地平線的螢幕高度（鏡頭前方水平方向的投影）；帶狀，仰角大時移出畫面
+    const L = lens.uniforms;
+    camera.getWorldDirection(fwd).setY(0).normalize();
+    L.uHorizon.value = fwd.multiplyScalar(1000).add(camera.position).project(camera).y * 0.5 + 0.5;
+    L.uHeat.value = opts.heat * 0.0011 * hot;
+    L.uTime.value = time;
+    // 暗處人眼辨色變弱：夜晚降飽和度
+    L.uSaturation.value = 1.15 - 0.25 * dark;
+    updateDof();
     // 環境光與空氣透視：天空 cube map → PMREM（opts.envEvery 幀更新一次；錄影固定每幀）
-    if (envCounter++ % (RECORD ? 1 : opts.envEvery) === 0 || !envRT) {
+    if (envNow) {
       shared.skyCube.value = sky.renderCube(renderer);
       envRT = pmrem.fromCubemap(shared.skyCube.value, envRT);   // 重用同一個 render target，不每幀配置
       scene.environment = envRT.texture;
     }
-    // EXPOSURE_BIAS：與 v4 同幀比對，網頁版平均亮度高 10~25%（three.js AgX 與 Blender 的差異）
-    renderer.toneMappingExposure = Math.pow(2, state.ev + EXPOSURE_BIAS + opts.nightEV * dark);
-    bloom.threshold = 3.0 / renderer.toneMappingExposure;
     // 巨擺：與 build_pendulums 相同公式（frame 為 Blender 幀號）
     const pd = tl.meta.pendulum;
     pivots.forEach((p, i) => {
       p.rotation.x = THREE.MathUtils.degToRad(pd.amp_deg)
         * Math.sin(2 * Math.PI * frame / (pd.period_s * tl.meta.fps) + i * pd.phase_step);
     });
-    composer.render();
   }
 
   say('編譯著色器…');
@@ -193,11 +301,8 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
   return {
     title: '三體遊戲・亂紀元', frames: tl.F, fps: tl.meta.fps, update, player, composer,
     onResize: () => csm.updateFrustums(),
-    hud(frame) {
-      tl.state(frame, hudState);
-      return { era: era(hudState, tl.meta.stable_end), clock: `${(frame / tl.meta.fps).toFixed(1)} s ・ 模擬時間 t = ${hudState.t.toFixed(2)}` };
-    },
+    hud: (frame) => hudText(tl, frame, hudState),
     // 給 scripts/bench.mjs 做 A/B 剖析用
-    debug: { scene, csm, renderer, camera, THREE, opts, composer },
+    debug: { scene, csm, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER },
   };
 }

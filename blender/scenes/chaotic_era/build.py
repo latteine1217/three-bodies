@@ -688,8 +688,9 @@ def build_camera(plan, elev, F):
         if shot["kind"] == "push":
             loc = fwd * (-2 + 4 * ue)[:, None] + np.outer(0.7 + 0.5 * ue, [0, 0, 1])
             el = elev[s0:s1, shot["target"]]
-            el_s = np.convolve(np.pad(el, 15, mode="edge"), np.ones(31) / 31, "valid")
-            pitch = np.clip(0.6 * el_s, math.radians(4), math.radians(30))
+            # 先限幅再以 2 s 平滑：俯仰速度上限 26°/61 幀 ≈ 0.43°/幀，太陽升得快時鏡頭也不會甩動
+            aim = np.clip(0.6 * el, math.radians(4), math.radians(30))
+            pitch = np.convolve(np.pad(aim, 30, mode="edge"), np.ones(61) / 61, "valid")
             lens = 14
         elif shot["kind"] == "dolly":
             loc = right * (-4 + 8 * ue)[:, None] + np.array([0, 0, 1.7])
