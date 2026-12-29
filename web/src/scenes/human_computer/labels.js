@@ -1,5 +1,7 @@
 // 部件標籤：每個部件、三條總線與時鐘各一個「中文名 English」標籤，畫在 WebGL 裡（錄影讀 canvas，HTML 疊層拍不到）。
-// 做法：主畫面（含後製）畫完後，以像素座標的正交相機把標籤疊上去：不受色調映射、泛光與色散影響，螢幕上固定大小。
+// 做法：主畫面（含後製）畫完後，以像素座標的正交相機把標籤疊上去：不受沙塵、景深、運動模糊、色調映射、泛光與色散影響，
+// 螢幕上固定大小。貼圖與畫布像素 1:1（依 pixelRatio 重畫、最近點取樣、位置對齊整數像素）：v7 的字發糊是因為貼圖以 2 倍
+// 解析度畫再雙線性縮小（每個像素取 2 × 2 平均）、字又小（14／9 px）且帶一圈模糊暗影，不是被後製處理到。
 // 每個標籤以一條引線連到地面錨點的上方；每幀依螢幕位置排版：CPU 類（運算器、控制器、寄存器、狀態寄存器、堆棧、時鐘）
 // 優先，其餘由近到遠；與已放好的重疊就往上推，推超過 MAX_PUSH 仍重疊（或出了畫面）就不畫，所以標籤彼此不重疊，
 // 也不會疊成一長欄；遠處依距離淡出。排版只看當幀鏡頭，錄影可重現。
@@ -8,53 +10,61 @@ import * as THREE from 'three';
 import { BUS, CLOCK, COMPONENTS, labelAnchors } from './components.js';
 
 const FONT = '"PingFang TC", "Heiti TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
-const LIFT = 40;       // 標籤底邊在錨點上方的最小距離 [px]
-const MAX_PUSH = 80;   // 為了避開別的標籤最多再往上推 [px]
+// 以下尺寸以 1080p 畫面為準，依畫面高度縮放（uiScale）
+const LIFT = 44;       // 標籤底邊在錨點上方的最小距離 [px]
+const MAX_PUSH = 110;  // 為了避開別的標籤最多再往上推 [px]
+const uiScale = (Hpx) => Math.max(Hpx / 1080, 0.75);   // 小視窗不低於 0.75 倍：英文字高 9 px 以下讀不出
 const CPU = new Set(['alu', 'control', 'register', 'status', 'stack', 'clock']);
 const PAD = 3;         // 標籤之間的間隔 [px]
 const FADE = [7000, 9500];   // 距離淡出 [m]（方陣對角 9.2 km）
 // 總線標籤的色塊（線性 RGB）：只在 UI 疊加層區分三條總線；場景裡騎兵的矛上小旗一律是黑旗（cavalry.js）
 const BUS_COLORS = { address: [0.80, 0.55, 0.06], data: [0.06, 0.28, 0.70], control: [0.65, 0.06, 0.04] };
 
-// 標籤貼圖（極簡標註，hc-look-color）：不畫實心框，只有極淡的半透明底（不透明度 0.12，貼著字）＋米白中文＋淡灰的大寫英文，
-// 字小、字距加寬；字加一圈柔和的暗影，在亮的地面上仍讀得出。總線另加一塊小色塊
-const BG_ALPHA = 0.12;
-function drawLabel(zh, en, color) {
-  const dpr = 2, h = 26, fz = 14, fe = 9;
+// 標籤貼圖（極簡標註）：極淡的半透明底（不透明度 0.15）＋上下各一條 1 像素的米白細線（亮的沙塵與暗的軍陣上都看得出框的
+// 範圍）＋米白中文＋淡灰的大寫英文。字以 1 像素的深色描邊取代模糊的暗影，邊緣才銳利。總線另加一塊小色塊。
+// k：css 尺寸的倍率（uiScale）、dpr：畫布像素／css 像素。回傳的 w、h 是 css 尺寸，乘 dpr 恰為貼圖的整數像素
+const BG_ALPHA = 0.15;
+function drawLabel(zh, en, color, k, dpr) {
+  const u = k * dpr, px = (v) => Math.round(v * u);   // 設計尺寸 → 畫布像素
   const ctx = document.createElement('canvas').getContext('2d');
-  const zhFont = `500 ${fz}px ${FONT}`, enFont = `500 ${fe}px ${FONT}`;
-  const EN = en.toUpperCase();
-  ctx.font = zhFont; ctx.letterSpacing = '2.5px';
-  const wz = ctx.measureText(zh).width;
-  ctx.font = enFont; ctx.letterSpacing = '1.8px';
-  const we = ctx.measureText(EN).width;
-  const chip = color ? 10 : 0;
-  const w = Math.ceil(8 + chip + wz + 8 + we + 8);
+  const zhFont = `600 ${px(18)}px ${FONT}`, enFont = `600 ${px(11.5)}px ${FONT}`;
+  const EN = en.toUpperCase(), sz = `${px(2.5)}px`, se = `${px(1.5)}px`;
+  ctx.font = zhFont; ctx.letterSpacing = sz;
+  const wz = Math.ceil(ctx.measureText(zh).width);
+  ctx.font = enFont; ctx.letterSpacing = se;
+  const we = Math.ceil(ctx.measureText(EN).width);
+  const pad = px(9), chip = color ? px(13) : 0, W = pad + chip + wz + pad + we + pad, H = px(31);
   const c = ctx.canvas;
-  c.width = w * dpr; c.height = h * dpr;
-  ctx.scale(dpr, dpr);
+  c.width = W; c.height = H;
   ctx.fillStyle = `rgba(10, 9, 8, ${BG_ALPHA})`;
-  ctx.fillRect(0, 0, w, h);
-  let x = 8;
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(246, 240, 226, 0.55)';
+  ctx.fillRect(0, 0, W, 1); ctx.fillRect(0, H - 1, W, 1);
+  let x = pad;
   if (color) {
+    const q = px(7);
     ctx.fillStyle = new THREE.Color(...color).getStyle(THREE.SRGBColorSpace);
-    ctx.fillRect(x, h / 2 - 3, 6, 6);
+    ctx.fillRect(x, Math.round((H - q) / 2), q, q);
     x += chip;
   }
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-  ctx.shadowBlur = 3;
-  ctx.font = zhFont; ctx.letterSpacing = '2.5px';
-  ctx.fillStyle = 'rgba(246, 240, 226, 0.95)';
-  ctx.fillText(zh, x, h / 2 + 1);
-  ctx.font = enFont; ctx.letterSpacing = '1.8px';
-  ctx.fillStyle = 'rgba(220, 212, 194, 0.8)';
-  ctx.fillText(EN, x + wz + 8, h / 2 + 1);
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 2;   // 描邊跨在字緣上，外側露出 1 像素
+  ctx.strokeStyle = 'rgba(12, 10, 8, 0.7)';
+  const y = Math.round(H / 2) + 1;
+  const text = (s, tx, font, sp, fill) => {
+    ctx.font = font; ctx.letterSpacing = sp;
+    ctx.strokeText(s, tx, y);
+    ctx.fillStyle = fill;
+    ctx.fillText(s, tx, y);
+  };
+  text(zh, x, zhFont, sz, 'rgb(250, 245, 233)');
+  text(EN, x + wz + pad, enFont, se, 'rgb(226, 219, 203)');
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
+  tex.minFilter = tex.magFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
-  return { tex, w, h };
+  return { tex, w: W / dpr, h: H / dpr };
 }
 
 export function createLabels({ meta }) {
@@ -78,17 +88,30 @@ export function createLabels({ meta }) {
   const cam = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);
   const quad = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0);   // 原點在左下角
   for (const it of items) {
-    const { tex, w, h } = drawLabel(it.zh, it.en, it.color);
-    it.w = w; it.h = h;
-    it.mesh = new THREE.Mesh(quad, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false,
+    it.mesh = new THREE.Mesh(quad, new THREE.MeshBasicMaterial({ transparent: true, depthTest: false,
       depthWrite: false, toneMapped: false }));
-    it.mesh.scale.set(w, h, 1);
-    it.mesh.renderOrder = 1;   // 畫在引線之後：別的標籤的引線不會穿過字
+    it.mesh.renderOrder = 1;   // 畫在引線之後
     scene.add(it.mesh);
   }
+  // 貼圖依畫面高度與 pixelRatio 畫，兩者改變（視窗縮放）時重畫
+  let ui = 0, dpr = 0;
+  function resize(k, pr) {
+    if (k === ui && pr === dpr) return;
+    ui = k; dpr = pr;
+    for (const it of items) {
+      const { tex, w, h } = drawLabel(it.zh, it.en, it.color, k, pr);
+      const m = it.mesh.material, fresh = !m.map;
+      m.map?.dispose();
+      m.map = tex; if (fresh) m.needsUpdate = true;
+      it.w = w; it.h = h;
+      it.mesh.scale.set(w, h, 1);
+    }
+    dots.material.size = 3 * Math.max(1, Math.round(k * 1.2));
+  }
   const lineGeo = new THREE.BufferGeometry();
-  const linePos = new Float32Array(items.length * 2 * 3);
-  const lineCol = new Float32Array(items.length * 2 * 4);
+  const MAX_SEG = items.length * 8;   // 引出線遇到別的標籤就斷開（見 layout），一條最多幾段
+  const linePos = new Float32Array(MAX_SEG * 2 * 3);
+  const lineCol = new Float32Array(MAX_SEG * 2 * 4);
   lineGeo.setAttribute('position', new THREE.BufferAttribute(linePos, 3));
   lineGeo.setAttribute('color', new THREE.BufferAttribute(lineCol, 4));
   const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true,
@@ -105,45 +128,67 @@ export function createLabels({ meta }) {
   dots.frustumCulled = false;
   scene.add(dots);
 
+  resize(1, 1);
+
   let visible = false, shown = 0, fade = 1;
   const v = new THREE.Vector3(), size = new THREE.Vector2();
   const placed = [];
   // 排版：回傳本幀畫出的標籤數
   function layout(camera, Wpx, Hpx) {
+    // 對齊畫布像素（css 座標的 1/dpr）：線與點對齊像素中心、框對齊像素邊界
+    const snap = (a) => Math.round(a * dpr) / dpr, mid = (a) => (Math.floor(a * dpr) + 0.5) / dpr;
+    const lift = LIFT * ui, maxPush = MAX_PUSH * ui;
     cam.right = Wpx; cam.top = Hpx; cam.updateProjectionMatrix();
     const order = items.map((it) => {
       it.mesh.visible = false;
       v.copy(it.pos).project(camera);
       const d = camera.position.distanceTo(it.pos);
       const front = v.z > -1 && v.z < 1 && Math.abs(v.x) < 1 && Math.abs(v.y) < 1;
-      return { it, d, front, x: (v.x + 1) / 2 * Wpx, y: (v.y + 1) / 2 * Hpx };
+      return { it, d, front, x: mid((v.x + 1) / 2 * Wpx), y: mid((v.y + 1) / 2 * Hpx) };
     }).filter((o) => o.front).sort((a, b) => (b.it.cpu - a.it.cpu) || a.d - b.d);
     placed.length = 0;
     linePos.fill(0); lineCol.fill(0); dotPos.fill(0); dotCol.fill(0);
     let count = 0;
+    const leaders = [];
     for (const [k, o] of order.entries()) {
       const { it } = o;
       const alpha = 1 - THREE.MathUtils.smoothstep(o.d, FADE[0], FADE[1]);
       if (alpha <= 0.01) continue;
-      const x0 = Math.round(THREE.MathUtils.clamp(o.x - it.w / 2, 2, Wpx - it.w - 2));   // 靠邊的標籤推回畫面內，引線不動
-      let y0 = o.y + LIFT;
+      const x0 = snap(THREE.MathUtils.clamp(o.x - it.w / 2, 2, Wpx - it.w - 2));   // 靠邊的標籤推回畫面內，引線不動
+      let y0 = o.y + lift;
       for (let guard = 0; guard < placed.length + 1; guard++) {
         const hit = placed.find((p) => x0 < p.x1 + PAD && x0 + it.w > p.x0 - PAD && y0 < p.y1 + PAD && y0 + it.h > p.y0 - PAD);
         if (!hit) break;
         y0 = hit.y1 + PAD;
       }
-      y0 = Math.round(y0);
-      if (y0 - o.y - LIFT > MAX_PUSH || y0 + it.h > Hpx) continue;
+      y0 = snap(y0);
+      if (y0 - o.y - lift > maxPush || y0 + it.h > Hpx) continue;
       if (placed.some((p) => x0 < p.x1 && x0 + it.w > p.x0 && y0 < p.y1 && y0 + it.h > p.y0)) continue;
       placed.push({ x0, x1: x0 + it.w, y0, y1: y0 + it.h });
       it.mesh.position.set(x0, y0, 0);
       it.mesh.material.opacity = alpha * fade;
       it.mesh.visible = true;
-      linePos.set([o.x, o.y, 0, o.x, y0, 0], k * 6);
-      lineCol.set([1, 0.95, 0.85, 0.6 * alpha * fade, 1, 0.95, 0.85, 0.3 * alpha * fade], k * 8);   // 細引出線，錨點端較實
+      leaders.push({ x: o.x, y0: o.y, y1: y0, a: alpha * fade });
       dotPos.set([o.x, o.y, 0], k * 3);
-      dotCol.set([1, 0.95, 0.85, 0.8 * alpha * fade], k * 4);
+      dotCol.set([1, 0.95, 0.85, 0.95 * alpha * fade], k * 4);
       count++;
+    }
+    // 細引出線（錨點端較實）：全部標籤排好後才畫，經過別的標籤的一段略過，不從字的背後穿過（底框是半透明的）
+    let seg = 0;
+    const draw = (l, a, b) => {
+      if (b - a < 0.5 || seg >= MAX_SEG) return;
+      const op = (y) => l.a * (0.85 - 0.25 * (y - l.y0) / (l.y1 - l.y0));
+      linePos.set([l.x, a, 0, l.x, b, 0], seg * 6);
+      lineCol.set([1, 0.95, 0.85, op(a), 1, 0.95, 0.85, op(b)], seg * 8);
+      seg++;
+    };
+    for (const l of leaders) {
+      let y = l.y0;
+      for (const b of placed.filter((p) => l.x > p.x0 && l.x < p.x1 && p.y1 > l.y0 && p.y0 < l.y1).sort((p, q) => p.y0 - q.y0)) {
+        draw(l, y, b.y0);
+        y = Math.max(y, b.y1);
+      }
+      draw(l, y, l.y1);
     }
     dotGeo.attributes.position.needsUpdate = true;
     dotGeo.attributes.color.needsUpdate = true;
@@ -163,6 +208,7 @@ export function createLabels({ meta }) {
     render(renderer, camera) {
       if (!visible) return 0;
       renderer.getSize(size);
+      resize(uiScale(size.y), renderer.getPixelRatio());
       shown = layout(camera, size.x, size.y);
       const auto = renderer.autoClear;
       renderer.autoClear = false;
