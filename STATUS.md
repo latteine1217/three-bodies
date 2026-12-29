@@ -345,6 +345,10 @@
   確定性）產生：遠山三圈＋±1536 m 水滴侵蝕丘陵與台地＋近景岩脊；地標處整平並留視線走廊（terrain.PADS，地標換方位時 build 會報錯）。
   網頁材質改為岩壁／龜裂地殼／積沙三層，溝與階的法線取自 terrain_maps.bin，熔岩沿同一張龜裂網。Blender 版材質未改（EEVEE 預覽仍是舊貼圖）。
   前後對照 renders/ce_preview/terrain/。
+  地形（4 項審查修正）與巨日天空（3 項審查修正）已合併主線（40c94f4），npm test 與 test_ce_look 全過；新貼圖 rock_boulder_cracked、cliff_side、rock_face_03，
+  terrain_maps.bin（50 MB）已複製；舊 blend 改名 renders/pov_frames_pre_terrain.blend。
+  使用者（2026-12-30）：不要一直轉視角，焦距維持約 14mm 超廣角。派 w-ce-camera：6~10 個 15~30 s 長鏡、同鏡不甩、統一 14mm、修 night f868 跳變，
+  錄整段 renders/web_chaotic_era_v2.mp4。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
