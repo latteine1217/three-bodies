@@ -1,5 +1,6 @@
 // 互動介面（各場景共用）：時間軸播放、電影鏡頭／自由視角切換、資訊列。
-// 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player、onResize 與 view（get／set 'ground'｜'space'：太空／地面視角切換）。
+// 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player、onResize 、view（get／set 'ground'｜'space'：太空／地面視角切換）
+// 與 hold()（回傳字串時時間軸凍結、不能切換視角，按 V 顯示該字串；回傳 null 時正常）。
 import * as THREE from 'three';
 
 const $ = (s) => document.querySelector(s);
@@ -42,6 +43,8 @@ export function start(sc, { camera, renderer, initialFrame }) {
   const labelView = () => { viewBtn.textContent = target ? '回到地面 (V)' : '從太空看 (V)'; };
   const toggleView = () => {
     if (!view) return;
+    const held = sc.hold?.();
+    if (held) { notify(held); return; }
     target = !target;
     labelView();
     clearTimeout(fade);
@@ -53,6 +56,16 @@ export function start(sc, { camera, renderer, initialFrame }) {
     labelView();
     viewBtn.onclick = () => { viewBtn.blur(); toggleView(); };   // 不留焦點：否則自由視角按 Space 跳躍會再觸發按鈕
   }
+
+  // 畫面上方的短暫提示
+  let noticeTimer = 0;
+  const notify = (text) => {
+    const n = $('#notice');
+    n.textContent = text;
+    n.classList.add('show');
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => n.classList.remove('show'), 3000);
+  };
 
   const setPlaying = (p) => { playing = p; playBtn.textContent = p ? '暫停' : '播放'; };
 
@@ -70,7 +83,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;   // 場景面板的輸入框
     if (e.code === 'KeyC') toggleMode();
     else if (e.code === 'KeyV') { if (!e.repeat) toggleView(); }
-    else if (e.code === 'KeyP') setPlaying(!playing);
+    else if (e.code === 'KeyP' && !sc.hold?.()) setPlaying(!playing);
     else if (e.code === 'BracketRight') { speedSel.selectedIndex = Math.min(speedSel.length - 1, speedSel.selectedIndex + 1); speedSel.onchange(); }
     else if (e.code === 'BracketLeft') { speedSel.selectedIndex = Math.max(0, speedSel.selectedIndex - 1); speedSel.onchange(); }
   });
@@ -86,7 +99,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
   let fpsAcc = 0, fpsN = 0;
   const tick = () => {
     const dt = clock.getDelta();
-    if (playing) {
+    if (playing && !sc.hold?.()) {
       frame += dt * sc.fps * speed;
       if (frame > sc.frames) frame = 1;
     }
@@ -96,6 +109,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     const h = sc.hud(frame);
     $('#era').textContent = h.era;
     $('#clock').textContent = h.clock;
+    $('#readout').textContent = h.readout ?? '';
     fpsAcc += dt; fpsN++;
     if (fpsAcc > 0.5) { $('#fps').textContent = `${(fpsN / fpsAcc).toFixed(0)} fps`; fpsAcc = 0; fpsN = 0; }
     requestAnimationFrame(tick);

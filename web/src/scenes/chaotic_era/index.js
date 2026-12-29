@@ -9,6 +9,7 @@ import { Sky, sunHaze } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
 import { temp, dust, contact, groundMaterial, terrainMaps, MAPS_BYTES, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
 import { createSpace } from './space.js';
+import { createSandbox } from './sandbox.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain, chunkInstances } from '../../engine/chunks.js';
@@ -209,8 +210,10 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   }
 
   // 太空視角（space.js）與地面視角共用 frame；?view=space 為起始視角（錄影也適用），預設地面
+  const sandbox = RECORD ? null : createSandbox({ space, tl });
   let view = 'ground', stale = false;
   const setView = (v) => {
+    if (v === 'ground') sandbox?.close();   // 淡出期間仍可能按到開啟沙盒
     view = v;
     space.setActive(v === 'space');
     stale = v === 'ground';   // 太空視角期間時間可能已改變：回地面的第一幀就重算環境光
@@ -316,10 +319,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   return {
     title: '三體遊戲・亂紀元', frames: tl.F, fps: tl.meta.fps, update, player, composer,
     onResize: () => { csm.updateFrustums(); space.resize(innerWidth, innerHeight); },
-    hud: (frame) => { const h = hudText(tl, frame, hudState); return view === 'space' ? space.hud(frame, h) : h; },
+    hud: (frame) => { if (sandbox?.active) return sandbox.hud(); const h = hudText(tl, frame, hudState); return view === 'space' ? space.hud(frame, h) : h; },
     view: { get: () => view, set: setView },
-    onShell: () => space.bindUI(),
+    hold: () => (sandbox?.active ? '推演模式只有太空視角，離開沙盒後可回到地面' : null),
+    onShell: () => { space.bindUI(); sandbox.bindUI(); },
     // 給 scripts/bench.mjs 做 A/B 剖析用
-    debug: { scene, csm, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, setView, state },
+    debug: { scene, csm, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state },
   };
 }
