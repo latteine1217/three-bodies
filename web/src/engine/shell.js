@@ -1,8 +1,9 @@
 // 互動介面（各場景共用）：時間軸播放、電影鏡頭／自由視角切換、資訊列。
-// 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player 與 onResize。
+// 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player、onResize 與 view（get／set 'ground'｜'space'：太空／地面視角切換）。
 import * as THREE from 'three';
 
 const $ = (s) => document.querySelector(s);
+const FADE_MS = 200;   // 與 index.html 的 #view transition 相同
 
 export function start(sc, { camera, renderer, initialFrame }) {
   let frame = initialFrame;
@@ -23,6 +24,34 @@ export function start(sc, { camera, renderer, initialFrame }) {
     if (cin) player.disable();
     else player.enable(camera);
   };
+  // 太空／地面視角：畫面淡出到黑、換場、再淡入；時間軸不動。太空視角期間凍結第一人稱，回地面時停在原處
+  const { view } = sc, viewBtn = $('#view-toggle'), canvas = $('#view');
+  let inSpace = view?.get() === 'space', target = inSpace, fade = 0;
+  const applyView = () => {
+    inSpace = target;
+    if (view.get() !== (inSpace ? 'space' : 'ground')) view.set(inSpace ? 'space' : 'ground');
+    document.body.classList.toggle('space', inSpace);
+    if (player && !cinematic) {
+      player.enabled = !inSpace;
+      if (inSpace) { player.keys.clear(); player.jumpQueued = false; player.controls.unlock(); }
+    }
+    canvas.style.opacity = 1;
+  };
+  const labelView = () => { viewBtn.textContent = target ? '回到地面 (V)' : '從太空看 (V)'; };
+  const toggleView = () => {
+    if (!view) return;
+    target = !target;
+    labelView();
+    clearTimeout(fade);
+    canvas.style.opacity = 0;
+    fade = setTimeout(applyView, FADE_MS);
+  };
+  if (view) {
+    document.body.classList.add('has-view');
+    labelView();
+    viewBtn.onclick = () => { viewBtn.blur(); toggleView(); };   // 不留焦點：否則自由視角按 Space 跳躍會再觸發按鈕
+  }
+
   const setPlaying = (p) => { playing = p; playBtn.textContent = p ? '暫停' : '播放'; };
 
   playBtn.onclick = () => setPlaying(!playing);
@@ -31,13 +60,14 @@ export function start(sc, { camera, renderer, initialFrame }) {
   speedSel.onchange = () => { speed = +speedSel.value; };
   slider.oninput = () => { frame = +slider.value; };
   if (player) {
-    $('#view').addEventListener('click', () => { if (!cinematic) player.controls.lock(); });
+    $('#view').addEventListener('click', () => { if (!cinematic && !inSpace) player.controls.lock(); });
     player.controls.addEventListener('lock', () => help.classList.add('dim'));
     player.controls.addEventListener('unlock', () => help.classList.remove('dim'));
   }
   addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;   // 場景面板的輸入框
-    if (e.code === 'KeyC') setMode(!cinematic);
+    if (e.code === 'KeyC') { if (!inSpace && !target) setMode(!cinematic); }
+    else if (e.code === 'KeyV') { if (!e.repeat) toggleView(); }
     else if (e.code === 'KeyP') setPlaying(!playing);
     else if (e.code === 'BracketRight') { speedSel.selectedIndex = Math.min(speedSel.length - 1, speedSel.selectedIndex + 1); speedSel.onchange(); }
     else if (e.code === 'BracketLeft') { speedSel.selectedIndex = Math.max(0, speedSel.selectedIndex - 1); speedSel.onchange(); }
@@ -58,7 +88,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
       frame += dt * sc.fps * speed;
       if (frame > sc.frames) frame = 1;
     }
-    player?.update(dt);
+    if (!inSpace) player?.update(dt);
     sc.update(frame, cinematic, dt);
     slider.value = frame;
     const h = sc.hud(frame);
@@ -69,6 +99,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     requestAnimationFrame(tick);
   };
   setMode(true);
+  if (view) applyView();
   setPlaying(true);
   sc.onShell?.({ setMode, isCinematic: () => cinematic });   // 讓場景面板能切換模式（例如點選鏡頭預設時改成自由視角）
   requestAnimationFrame(tick);

@@ -8,6 +8,7 @@ import { Timeline, loadBin, newState, hudText } from './timeline.js';
 import { Sky, sunHaze } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
 import { temp, dust, contact, groundMaterial, terrainMaps, MAPS_BYTES, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
+import { createSpace } from './space.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain, chunkInstances } from '../../engine/chunks.js';
@@ -80,10 +81,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   say('載入場景…');
   const gltf = new GLTFLoader();
-  const [sceneGlb, rockGlb, rockBuf, mapBuf] = await Promise.all([
+  const [sceneGlb, rockGlb, rockBuf, mapBuf, space] = await Promise.all([
     gltf.loadAsync(DIR + 'scene.glb'), gltf.loadAsync(DIR + 'rocks.glb'), 
     loadBin(DIR + 'rocks.bin', 64 * tl.meta.rock_counts.reduce((a, b) => a + b, 0)),   // 每顆一個 4×4 float32
     loadBin(DIR + 'terrain_maps.bin', MAPS_BYTES),
+    createSpace({ dir: DIR, tl, renderer, canvas, W, H }).catch((e) => { say(e.message); throw e; }),
   ]);
   const mats = {
     ground: groundMaterial(csm, aniso, terrainMaps(mapBuf, Math.min(8, aniso)), tl.meta.terrain_maps),
@@ -206,7 +208,17 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     u.uFar.value = camera.far;
   }
 
-  function update(frame, cinematic) {
+  // 太空視角（space.js）與地面視角共用 frame；?view=space 為起始視角（錄影也適用），預設地面
+  let view = 'ground', stale = false;
+  const setView = (v) => {
+    view = v;
+    space.setActive(v === 'space');
+    stale = v === 'ground';   // 太空視角期間時間可能已改變：回地面的第一幀就重算環境光
+  };
+  setView(params.get('view') === 'space' ? 'space' : 'ground');
+
+  function update(frame, cinematic, dt = 0) {
+    if (view === 'space') { space.update(frame, dt); return; }
     if (cinematic && MB > 1) {
       // 快門窗整個留在所屬鏡頭內，切鏡不混入上一鏡；環境光每幀只算一次（子幀間天空變化極小）
       const [s0, s1] = tl.shotAt(frame), h = SHUTTER / 2;
@@ -214,7 +226,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       prepare(c, true, true);
       renderAccum(MB, (k) => prepare(c + ((k + 0.5) / MB - 0.5) * SHUTTER, true, false, frame), () => prepare(frame, true, false));
     } else {
-      prepare(frame, cinematic, envCounter++ % (RECORD ? 1 : opts.envEvery) === 0 || !envRT);
+      prepare(frame, cinematic, envCounter++ % (RECORD ? 1 : opts.envEvery) === 0 || !envRT || stale);
+      stale = false;
       composer.render();
     }
   }
@@ -302,9 +315,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const hudState = newState();
   return {
     title: '三體遊戲・亂紀元', frames: tl.F, fps: tl.meta.fps, update, player, composer,
-    onResize: () => csm.updateFrustums(),
-    hud: (frame) => hudText(tl, frame, hudState),
+    onResize: () => { csm.updateFrustums(); space.resize(innerWidth, innerHeight); },
+    hud: (frame) => { const h = hudText(tl, frame, hudState); return view === 'space' ? space.hud(frame, h) : h; },
+    view: { get: () => view, set: setView },
+    onShell: () => space.bindUI(),
     // 給 scripts/bench.mjs 做 A/B 剖析用
-    debug: { scene, csm, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER },
+    debug: { scene, csm, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, setView, state },
   };
 }
