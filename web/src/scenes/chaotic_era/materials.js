@@ -42,6 +42,7 @@ const hook = (mat, csm, fn, key) => baseHook(mat, csm, fn, key, TEMP);
 // ---------------------------------------------------------------- 地表
 // 三層材質依坡度與地形貼圖混合：岩壁（cliff_side，側向投影、水平層理）、龜裂地殼（rock_boulder_cracked）、積沙（sandy_gravel_02）。
 // maps：export_web.py 的 terrain_maps.bin（第 0、1 層 = 俯視法線 xy／積沙／凹處，第 2 層 = 可重複的龜裂網），meta 見 timeline
+export const MAPS_BYTES = 2048 * 2048 * 3 * 4;
 export function terrainMaps(buf, aniso) {
   const t = new THREE.DataArrayTexture(new Uint8Array(buf), 2048, 2048, 3);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -72,6 +73,15 @@ export function groundMaterial(csm, aniso, maps, meta) {
 uniform sampler2D uContact; uniform float uContactHalf, uContactOn;
 uniform sampler2D sandD, sandN, crustD, crustN, cliffD, cliffN;
 uniform highp sampler2DArray tMaps; uniform vec3 uMapSize;
+// 取樣一層貼圖（顏色＋法線）並依權重 w 累加，w = 0 不取樣。p 為世界公尺、px / py 為其螢幕導數；貼圖轉 ang、一張 size 公尺。
+// 尺度必須是常數：把 size 寫成隨相機距離變化的話，鏡頭一動貼圖就在地面上滑動。法線轉回世界軸向後才能混合
+void layer(sampler2D tD, sampler2D tN, vec2 p, vec2 px, vec2 py, float ang, float size, vec2 off, float w, inout vec3 c, inout vec3 n) {
+  if (w <= 0.0) return;
+  mat2 R = rot2(ang); vec2 uv = R * p / size + off, dx = R * px / size, dy = R * py / size;
+  c += w * textureGrad(tD, uv, dx, dy).rgb;
+  vec3 t = textureGrad(tN, uv, dx, dy).rgb * 2.0 - 1.0;
+  n += w * vec3(rot2(-ang) * t.xy, t.z);
+}
 // 風紋（Blender Wave：bands X、scale 0.9、distortion 6）高度沿 x 的斜率；扭曲項變化慢，斜率只取主波
 float rippleSlope(vec3 p) { return 9.0 * cos(p.x * 18.0 + 6.0 * (fbm(p * 0.9, 3) * 2.0 - 1.0)); }`)
       .replace('#include <map_fragment>', `
@@ -89,34 +99,36 @@ float rippleSlope(vec3 p) { return 9.0 * cos(p.x * 18.0 + 6.0 * (fbm(p * 0.9, 3)
   float slope = 1.0 - Ng.y;
   float rock = smoothstep(0.035, 0.16, slope + (n1 - 0.5) * 0.10 + (relief - 0.5) * 0.12);
   float sand = mapr(tm.z * inMid + (n1 - 0.5) * 1.1 + (n2 - 0.5) * 1.3, 0.06, 0.42) * (1.0 - rock);
-  float farT = smoothstep(25.0, 160.0, dist);          // 遠處改取放大的同一張圖：細節尺度跟著像素走，不露重複
+  float farT = smoothstep(25.0, 160.0, dist);          // 遠處淡到放大的同一張圖，不露重複；兩個尺度都固定
   // --- 沙
-  vec2 uvS = P.xy / 2.53, uvS2 = rot2(0.9) * (P.xy / 7.84) + vec2(0.37, 0.71);
   float vari = mapr(n1, 0.35, 0.65);
-  // 該層權重為 0 就不取樣（分支內用 textureGrad，導數在分支外先算）
-  vec3 cSand = vec3(0.0), nSand = vec3(0.0, 0.0, 1.0), cRock = vec3(0.0), tRock = vec3(0.0);
-  vec2 sx = dFdx(uvS), sy = dFdy(uvS), sx2 = dFdx(uvS2), sy2 = dFdy(uvS2);
+  vec2 dPx = dFdx(P.xy), dPy = dFdy(P.xy);
+  vec3 cSand = vec3(0.0), nSand = vec3(0.0), cCrust = vec3(0.0), nCrust = vec3(0.0), cRock = vec3(0.0), tRock = vec3(0.0);
   if (sand > 0.0) {
-    cSand = mix(textureGrad(sandD, uvS, sx, sy).rgb, textureGrad(sandD, uvS2, sx2, sy2).rgb, vari) * vec3(1.42, 1.16, 0.90);
-    nSand = mix(textureGrad(sandN, uvS, sx, sy).rgb, textureGrad(sandN, uvS2, sx2, sy2).rgb, vari) * 2.0 - 1.0;
+    layer(sandD, sandN, P.xy, dPx, dPy, 0.0, 2.53, vec2(0.0), 1.0 - vari, cSand, nSand);
+    layer(sandD, sandN, P.xy, dPx, dPy, 0.9, 7.84, vec2(0.37, 0.71), vari, cSand, nSand);
+    cSand *= vec3(1.42, 1.16, 0.90);
   }
   // --- 地殼
-  vec2 uvK = rot2(0.4) * P.xy / 2.6, uvK2 = rot2(2.0) * P.xy / mix(8.7, 41.0, farT);
-  float kMix = max(farT, 0.25 + 0.5 * vari);
-  vec3 cCrust = mix(texture2D(crustD, uvK).rgb, texture2D(crustD, uvK2).rgb, kMix) * vec3(0.62, 0.58, 0.55);
-  vec3 nCrust = mix(texture2D(crustN, uvK).rgb, texture2D(crustN, uvK2).rgb, kMix) * 2.0 - 1.0;
+  float kMix = 0.25 + 0.5 * vari;
+  layer(crustD, crustN, P.xy, dPx, dPy, 0.4, 2.6, vec2(0.0), (1.0 - farT) * (1.0 - kMix), cCrust, nCrust);
+  layer(crustD, crustN, P.xy, dPx, dPy, 2.0, 8.7, vec2(0.0), (1.0 - farT) * kMix, cCrust, nCrust);
+  layer(crustD, crustN, P.xy, dPx, dPy, 2.0, 41.0, vec2(0.0), farT, cCrust, nCrust);
+  cCrust *= vec3(0.62, 0.58, 0.55);
   // --- 岩壁：沿較陡的水平軸側投影，v = 高度，層理保持水平
   vec2 sw = pow(abs(Ng.zx) + 1e-3, vec2(4.0)); sw /= sw.x + sw.y;       // x：法線朝北南（投影到 x-z）、y：朝東西
-  float cs = mix(3.4, 27.0, farT);
-  vec2 uvX = vec2(P.x, P.z + 0.35 * n1) / cs, uvY = vec2(P.y, P.z + 0.35 * n1) / cs + 0.31;
-  vec2 xx = dFdx(uvX), xy = dFdy(uvX), yx = dFdx(uvY), yy = dFdy(uvY);
+  vec2 pX = vec2(P.x, P.z + 0.35 * n1), pY = vec2(P.y, pX.y), xx = dFdx(pX), xy = dFdy(pX), yx = dFdx(pY), yy = dFdy(pY);
   if (rock > 0.0) {
-  cRock = textureGrad(cliffD, uvX, xx, xy).rgb * sw.x + textureGrad(cliffD, uvY, yx, yy).rgb * sw.y;
-  cRock = mix(vec3(lum3(cRock)), cRock, 0.55) * vec3(1.02, 0.88, 0.76);  // 原圖偏橘紅，收斂成赭褐
-  tRock = (textureGrad(cliffN, uvX, xx, xy).rgb * sw.x + textureGrad(cliffN, uvY, yx, yy).rgb * sw.y) * 2.0 - 1.0;
-  // 大尺度岩層：整座山同一高度同一色帶，隨距離放大
-  float strata = fbm(vec3(P.xy * 0.004, (P.z + 6.0 * n2) * mix(0.55, 0.07, smoothstep(300.0, 2500.0, dist))), 4);
-  cRock *= mix(vec3(0.60, 0.55, 0.52), vec3(1.30, 1.20, 1.06), mapr(strata, 0.33, 0.67));
+    layer(cliffD, cliffN, pX, xx, xy, 0.0, 3.4, vec2(0.0), sw.x * (1.0 - farT), cRock, tRock);
+    layer(cliffD, cliffN, pY, yx, yy, 0.0, 3.4, vec2(0.31), sw.y * (1.0 - farT), cRock, tRock);
+    layer(cliffD, cliffN, pX, xx, xy, 0.0, 27.0, vec2(0.0), sw.x * farT, cRock, tRock);
+    layer(cliffD, cliffN, pY, yx, yy, 0.0, 27.0, vec2(0.31), sw.y * farT, cRock, tRock);
+    cRock = mix(vec3(lum3(cRock)), cRock, 0.55) * vec3(1.02, 0.88, 0.76);  // 原圖偏橘紅，收斂成赭褐
+    // 大尺度岩層：整座山同一高度同一色帶；遠處淡到較寬的一組
+    float farS = smoothstep(300.0, 2500.0, dist), zS = P.z + 6.0 * n2;
+    float strata = farS < 1.0 ? fbm(vec3(P.xy * 0.004, zS * 0.55), 4) : 0.0;
+    if (farS > 0.0) strata = mix(strata, fbm(vec3(P.xy * 0.004, zS * 0.07), 4), farS);
+    cRock *= mix(vec3(0.60, 0.55, 0.52), vec3(1.30, 1.20, 1.06), mapr(strata, 0.33, 0.67));
   }
   // --- 龜裂網：板塊深淺不一、縫裡暗。寬度下限取像素大小並等比例變淡，遠處不閃
   vec4 ck = texture(tMaps, vec3(P.xy / uMapSize.z, 2.0));

@@ -4,10 +4,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
-import { Timeline, newState, hudText } from './timeline.js';
+import { Timeline, loadBin, newState, hudText } from './timeline.js';
 import { Sky } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
-import { temp, dust, contact, groundMaterial, terrainMaps, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
+import { temp, dust, contact, groundMaterial, terrainMaps, MAPS_BYTES, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain, chunkInstances } from '../../engine/chunks.js';
@@ -81,8 +81,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   say('載入場景…');
   const gltf = new GLTFLoader();
   const [sceneGlb, rockGlb, rockBuf, mapBuf] = await Promise.all([
-    gltf.loadAsync(DIR + 'scene.glb'), gltf.loadAsync(DIR + 'rocks.glb'), fetch(DIR + 'rocks.bin').then((r) => r.arrayBuffer()),
-    fetch(DIR + 'terrain_maps.bin').then((r) => r.arrayBuffer()),
+    gltf.loadAsync(DIR + 'scene.glb'), gltf.loadAsync(DIR + 'rocks.glb'), 
+    loadBin(DIR + 'rocks.bin', 64 * tl.meta.rock_counts.reduce((a, b) => a + b, 0)),   // 每顆一個 4×4 float32
+    loadBin(DIR + 'terrain_maps.bin', MAPS_BYTES),
   ]);
   const mats = {
     ground: groundMaterial(csm, aniso, terrainMaps(mapBuf, Math.min(8, aniso)), tl.meta.terrain_maps),

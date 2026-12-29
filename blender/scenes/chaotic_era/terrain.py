@@ -15,7 +15,8 @@ SEED = 20
 HALF = 1536.0  # 侵蝕方格涵蓋 ±HALF 公尺
 N = 2048
 CELL = 2 * HALF / N
-R_IN, R_OUT = 0.6, 11000.0  # 地形網格的內外半徑
+R_IN, R_OUT = 0.6, 11000.0  # 放射狀網格半徑數列的首尾
+R_EDGE = 9800.0  # 實際只留到這裡：最遠視距（直徑）要小於最近的太陽球面 19718 m（engine/sky.js；test_ce_sky 核對）
 # 地標座落處（方位角 deg、距離 m、整平半徑 m）：與 build.py 的 build_pyramid / build_pendulums 對應，main 會核對
 PADS = {"pyramid": (220.0, 750.0, 150.0), "pendulums": (120.0, 380.0, 190.0)}
 LOW_SUN = (283.0, 26.0, 2.6)  # 日落鏡頭（f1062，太陽仰角 5.4°）的方位、半寬、天際線上限 [deg]
@@ -297,6 +298,8 @@ def polar_mesh(terrain, n_ang=900, n_rad=700):
     """放射狀網格：相鄰頂點的張角固定（0.4° × 徑向 1.4%），螢幕上的密度由近到遠大致相同。
     回傳 (頂點, 四邊形, 中心三角形扇)。"""
     r = np.geomspace(R_IN, R_OUT, n_rad)
+    r = r[r <= R_EDGE]
+    n_rad = len(r)
     a = np.arange(n_ang) * 2 * np.pi / n_ang
     Rr, A = np.meshgrid(r, a, indexing="ij")
     x, y = (Rr * np.sin(A)).ravel(), (Rr * np.cos(A)).ravel()
@@ -384,7 +387,7 @@ if __name__ == "__main__":  # 預覽：uv run --with pillow python terrain.py OU
         )
         Image.fromarray((im * 255).astype(np.uint8)).save(f"{sys.argv[1]}/map_{nm}.jpg")
     v, q, fan = polar_mesh(T)
-    el = np.degrees(np.arctan2(v[:-1, 2] - 1.7, np.hypot(v[:-1, 0], v[:-1, 1]))).reshape(700, 900)
+    el = np.degrees(np.arctan2(v[:-1, 2] - 1.7, np.hypot(v[:-1, 0], v[:-1, 1]))).reshape(-1, 900)
     print("skyline elevation deg per 15 az:", el[60:].max(0).reshape(60, 15).max(1).round(1)[:].tolist())
     r = np.hypot(v[:, 0], v[:, 1])
     print("z r<4:", v[r < 4, 2].min(), v[r < 4, 2].max(), "total", round(time.time() - t0, 1), "s")

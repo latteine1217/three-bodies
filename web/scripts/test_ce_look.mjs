@@ -7,12 +7,14 @@
 //   lava     酷熱時有熔岩、平時沒有；裂縫有熱有冷
 //   heat     熱浪只在酷熱時啟用、只動地平線附近
 //   terrain  天際線有山（不是平線）、近景有岩脊與明暗；機位在地面以上、太陽不被地形擋住
+//   slide    鏡頭平移時地面貼圖不滑動；素材缺檔時不會啟動
 //   record   景深、運動模糊只在錄影；子幀不跨越切鏡；同一幀重算逐像素相同
 // 用法：HC_URL=http://localhost:5173 node scripts/test_ce_look.mjs
 import { chromium } from 'playwright';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173').replace(/\/$/, '');
 const W = 960, H = 540;
+const SLIDE_MIN = 0.95;   // 每一處山坡都要高於此值（尺度隨距離變化的舊寫法：最差 0.76、8 處有 5 處以上不到 0.95）
 const REL_MIN = 0.05;   // f420 近地面局部對比下限
 let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
@@ -183,6 +185,55 @@ console.log('=== terrain ===');
     const m = (v[k - 1] + v[k + 1] + v[k - bw] + v[k + bw]) / 4; d.push(Math.abs(v[k] - m) / m); }
   const rel = d.sort((x, y) => x - y)[d.length >> 1];
   check(rel > REL_MIN, `f420 近地面局部對比 ${rel.toFixed(3)} > ${REL_MIN}`);
+}
+
+console.log('=== slide ===');
+{
+  // 離原點 500~900 m 的陡坡，鏡頭在 85 m 與 82 m 外（近／遠貼圖的過渡帶）各拍一張，比對同一批頂點投影處的亮度。
+  // 貼圖尺度若隨相機距離變化，UV 位移與離原點距離成正比，同一點的亮度會對不上
+  const cor = await page.evaluate(() => {
+    const d = window.trisolaris.debug, T = d.THREE, V = T.Vector3, ray = new T.Raycaster(), ground = [], pts = [];
+    ray.firstHitOnly = true;
+    window.trisolaris.renderFrame(420);
+    d.scene.traverse((o) => { if (o.name === 'GroundChunk') ground.push(o); });
+    for (const g of ground) { const p = g.geometry.attributes.position.array, n = g.geometry.attributes.normal.array;
+      for (let i = 0; i < p.length; i += 3) { const r = Math.hypot(p[i], p[i + 2]); if (r > 450 && r < 950) pts.push([new V(p[i], p[i + 1], p[i + 2]), new V(n[i], n[i + 1], n[i + 2])]); } }
+    const U = d.lens.uniforms, keep = [U.uGrain.value, U.uVignette.value, U.uDispersion.value, d.camera.fov, d.dof?.enabled];
+    U.uGrain.value = U.uVignette.value = U.uDispersion.value = 0; if (d.dof) d.dof.enabled = false;
+    d.camera.fov = 40; d.camera.updateProjectionMatrix();
+    const c = document.createElement('canvas'); c.width = d.renderer.domElement.width; c.height = d.renderer.domElement.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const view = (at, dir, dist) => { d.camera.position.copy(at).addScaledVector(dir, dist); d.camera.lookAt(at); d.camera.updateMatrixWorld(); d.composer.render();
+      g.drawImage(d.renderer.domElement, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
+    const vis = (p) => { const q = p.clone().sub(d.camera.position), L = q.length(); ray.set(d.camera.position, q.normalize()); ray.far = L + 5; const h = ray.intersectObjects(ground, false)[0]; return h && h.distance > L - 0.5; };
+    const lum = (a, p) => { const q = p.clone().project(d.camera), x = Math.round((q.x + 1) / 2 * c.width), y = Math.round((1 - q.y) / 2 * c.height);
+      if (x < 2 || y < 2 || x > c.width - 3 || y > c.height - 3) return null; let s = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const k = ((y + j) * c.width + x + i) * 4; s += (0.2126 * a[k] + 0.7152 * a[k + 1] + 0.0722 * a[k + 2]) / 9; } return s; };
+    const out = [], used = [];
+    for (const [at, n] of pts) {
+      if (out.length >= 8) break;
+      if (n.y > 0.8 || used.some((u) => u.distanceTo(at) < 120)) continue;   // 坡度 > 37°
+      const dir = new V(n.x, 0, n.z).normalize().setY(0.25).normalize();
+      d.camera.position.copy(at).addScaledVector(dir, 85); if (!vis(at)) continue;
+      const near = pts.filter(([p, m]) => p.distanceTo(at) < 25 && m.y < 0.9).map(([p]) => p); if (near.length < 25) continue;
+      used.push(at);
+      const a = view(at, dir, 85), ok = near.filter(vis), A = ok.map((p) => lum(a, p)), b = view(at, dir, 82), B = ok.map((p) => lum(b, p));
+      const z = A.map((v, i) => [v, B[i]]).filter(([v, w]) => v !== null && w !== null); if (z.length < 20) continue;
+      const m = [0, 1].map((k) => z.reduce((s, v) => s + v[k], 0) / z.length), cv = (i, j) => z.reduce((s, v) => s + (v[i] - m[i]) * (v[j] - m[j]), 0);
+      out.push(cv(0, 1) / Math.sqrt(cv(0, 0) * cv(1, 1)));
+    }
+    [U.uGrain.value, U.uVignette.value, U.uDispersion.value, d.camera.fov] = keep; if (d.dof) d.dof.enabled = keep[4]; d.camera.updateProjectionMatrix();
+    return out.sort((x, y) => x - y);
+  });
+  check(cor.length >= 5 && cor[0] > SLIDE_MIN, `鏡頭前進 3 m，${cor.length} 處山坡同一點亮度的相關係數最低 ${cor[0]?.toFixed(3)} > ${SLIDE_MIN}（${cor.map((v) => v.toFixed(2)).join(' ')}）`);
+  // 素材缺檔：不可帶著壞貼圖進入場景
+  const p = await browser.newPage(); let msg = '';
+  p.on('pageerror', (e) => { msg += e.message; }); p.on('console', (m) => { if (m.type() === 'error') msg += m.text(); });
+  await p.route('**/terrain_maps.bin', (r) => r.fulfill({ status: 404, body: 'x' }));
+  await p.goto(`${URL0}/?scene=chaotic_era&frame=420`);
+  const ready = await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 15000 }).then(() => true, () => false);
+  check(!ready && msg.includes('載入失敗'), `terrain_maps.bin 缺檔時停在載入並說明原因：ready ${ready}`);
+  await p.close();
 }
 
 console.log('=== record ===');
