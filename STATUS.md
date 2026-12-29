@@ -336,6 +336,8 @@
   飛星距離 1.0~1.6 平滑縮成 0.09° 亮核、星星照度 2%~12% 淡出、太陽 24/36/48 km、錄影景深只作用 3 m 內且子幀鏡頭不動。
   gitignored 素材已換新（scene.glb、timeline.json、frames_sky.npz、renders/pov_frames.blend；舊 blend 改名 pov_frames_pre_ce.blend）。
   夜景試錄 renders/ce_night_test.mp4（幀 430~729，mb 8，567 ms/幀）：星星呈短星軌，不閃。待辦：運鏡（朝金字塔的鏡頭被前景岩塊擋住）與整段錄影。
+  使用者（2026-12-29）：「貼圖太糟了，參考 ref_tv_human_computer 裡面的地形」（renders/ref_tv_human_computer/，使用者提供的參考圖，只取地形整體特徵）。
+  派 w-ce-terrain：侵蝕丘陵與台地、岩脊與溝、遠山多層剪影、依坡度混合岩面／龜裂地殼／積沙；前後對照 renders/ce_preview/terrain/。運鏡等地形定案後再派。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；
