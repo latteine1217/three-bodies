@@ -13,6 +13,7 @@ import { BUS, CLOCK } from './components.js';
 import { hook } from '../../engine/shaderlib.js';
 import { fixHaze } from './army.js';
 import { FIGTEX } from './figtex.js';
+import { DUST_GLSL, dustUniforms } from './sky_hc.js';
 import { weathering, setAnisotropy } from './weathering.js';
 
 const COATS = [[0.28, 0.13, 0.06], [0.38, 0.17, 0.07], [0.10, 0.06, 0.035], [0.46, 0.42, 0.37]];   // 騮、栗、黑、青
@@ -185,12 +186,11 @@ vec3 cavTex(vec3 p, vec3 n, int part, vec3 dpx, vec3 dpy, inout vec3 alb, inout 
 // 揚塵（hc-look-color）：奔馳中的近處騎兵（< DUST_DIST、奔馳程度 > 0.25）在馬後拖一串塵團，遠處省略。
 // 塵團錨在地面：每 DUST_STEP 公尺路程放出一團（位置是騎兵經過該處時的路徑點，後退半個馬身、左右散開），
 // 年齡 u = (里程 − 放出處) / (DUST_N · DUST_STEP)，越老越大、越高、越淡。全部由里程決定，錄影可重現。
-// 面片朝向鏡頭，片段著色器以兩層雜訊打散輪廓；受黃昏斜光照亮（朝太陽看時前向散射更亮）。
-// 太陽方向與顏色每幀讀自場景實際的平行光（createCavalry 的 sun，index.js 的 DirectionalLight：方向 = position − target，
-// 顏色 = color × intensity），光線另行調整（sky_hc.js 的 SUN）後不必再改這裡；沒給 sun 時用 meta.sun
-const DUST_DIST = 160, DUST_N = 8, DUST_STEP = 1.8, DUST_RIDERS = 256;
-const DUST_COLOR = [0.36, 0.28, 0.19];   // 黃土塵（同 weathering.js DUST）
-function createDust({ meta, sunDir }) {
+// 面片朝向鏡頭，片段著色器以兩層雜訊打散輪廓。顏色與場景的沙塵霧相同（sky_hc.js dustScatter：同一個塵色、
+// 天光與 HG 前向散射），只是局部較濃：塵團是霧裡濃一點的地方，不是另外打光的白色實體（舊版比霧亮 2~4 倍，
+// 繞鼓樓鏡整片像棉花團）。鏡頭越高越淡：高處俯看時塵團疊在大片地面上，同樣的不透明度顯得過多
+const DUST_DIST = 160, DUST_N = 5, DUST_STEP = 1.8, DUST_RIDERS = 256;   // 每騎 5 團（拖尾 ~9 m；舊版 8 團 ~14 m）
+function createDust() {
   const cap = DUST_RIDERS * DUST_N;
   const geo = new THREE.InstancedBufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
@@ -200,10 +200,9 @@ function createDust({ meta, sunDir }) {
   iPos.setUsage(THREE.DynamicDrawUsage); iDat.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('iPos', iPos); geo.setAttribute('iDat', iDat);
   geo.instanceCount = 0;
-  const sun = new THREE.Color(...meta.sun.color).multiplyScalar(meta.sun.light);   // 初值；update 時改讀場景的平行光
   const mat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false,
-    uniforms: { uSunDir: { value: sunDir.clone().normalize() }, uSun: { value: sun }, uDust: { value: new THREE.Color(...DUST_COLOR) } },
+    uniforms: { ...dustUniforms },
     vertexShader: /* glsl */ `
       attribute vec4 iPos; attribute vec2 iDat;
       varying vec2 vUv; varying vec2 vDat; varying vec3 vW;
@@ -214,8 +213,8 @@ function createDust({ meta, sunDir }) {
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 uSunDir, uSun, uDust;
       varying vec2 vUv; varying vec2 vDat; varying vec3 vW;
+      ${DUST_GLSL}
       float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
@@ -225,10 +224,9 @@ function createDust({ meta, sunDir }) {
         vec2 q = vUv * 2.2 + vDat.y * 17.0;
         float n = 0.65 * vn(q) + 0.35 * vn(q * 2.3 + 3.1);
         float a = vDat.x * exp(-3.0 * r2) * smoothstep(0.25, 0.75, n + 0.25 * (1.0 - r2));
-        // 光照：環境（天空）＋斜光；朝太陽看時的前向散射（HG 的近似）
-        vec3 v = normalize(vW - cameraPosition);
-        float fwd = pow(max(dot(v, uSunDir), 0.0), 6.0);
-        vec3 col = uDust * (0.55 + uSun * (0.18 + 0.12 * (1.0 - vUv.y) + 0.9 * fwd));
+        a *= mix(1.0, 0.35, smoothstep(10.0, 60.0, cameraPosition.y));   // 鏡頭 10 m 以下全量，60 m 以上 35%
+        // 與沙塵霧同色（下緣略暗：塵團底部背光）
+        vec3 col = dustScatter(normalize(vW - cameraPosition)) * (0.85 + 0.15 * vUv.y);
         gl_FragColor = vec4(col, a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -237,15 +235,10 @@ function createDust({ meta, sunDir }) {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
-  // 讀取點：場景的平行光（DirectionalLight）→ 塵團的太陽方向與顏色
-  const setSun = (light) => {
-    mat.uniforms.uSunDir.value.subVectors(light.position, light.target.position).normalize();
-    mat.uniforms.uSun.value.copy(light.color).multiplyScalar(light.intensity);
-  };
-  return { mesh, iPos, iDat, cap, setSun };
+  return { mesh, iPos, iDat, cap };
 }
 
-export function createCavalry({ meta, glb, sunDir, figTex, sun = null }) {
+export function createCavalry({ meta, glb, figTex }) {
   const S = meta.spacing, HALF = meta.half;
   const loops = busLoops(S, HALF);
   // 騎兵：每個迴圈依長度平均分配，起點 s0 加 ±10% 抖動
@@ -341,7 +334,7 @@ export function createCavalry({ meta, glb, sunDir, figTex, sun = null }) {
   };
   const near = makeMesh(l0.geometry, MAX_NEAR, true, mat);
   const far = makeMesh(l1.geometry, N, false, farMat);
-  const dust = createDust({ meta, sunDir });
+  const dust = createDust();
   const group = new THREE.Group();
   group.add(near, far, dust.mesh);
 
@@ -408,8 +401,8 @@ export function createCavalry({ meta, glb, sunDir, figTex, sun = null }) {
             if (e - 1.1 < base[k]) break;
             sample(L, r.s0 + e - 1.1);
             const h = hash(k * 31 + top - m, 5), side = (h - 0.5) * 1.4 * (0.4 + u);
-            DP.set([PX - HZ * side, 0.35 + 0.9 * u, PZ + HX * side, 0.7 + 2.4 * u], nd * 4);
-            DD[nd * 2] = 0.5 * g * fadeG * THREE.MathUtils.smoothstep(u, 0, 0.1) * (1 - u) ** 1.5;
+            DP.set([PX - HZ * side, 0.35 + 0.9 * u, PZ + HX * side, 0.6 + 1.8 * u], nd * 4);
+            DD[nd * 2] = 0.3 * g * fadeG * THREE.MathUtils.smoothstep(u, 0, 0.1) * (1 - u) ** 1.5;
             DD[nd * 2 + 1] = h;
             nd++;
           }
@@ -429,7 +422,6 @@ export function createCavalry({ meta, glb, sunDir, figTex, sun = null }) {
       G[r] = state[o + 4]; G[r + 1] = state[o + 5]; G[r + 2] = 0; G[r + 3] = riders[k].coat;
     }
     dust.mesh.geometry.instanceCount = nd;
-    if (sun && nd > 0) dust.setSun(sun);
     for (const a of [dust.iPos, dust.iDat]) { a.clearUpdateRanges(); a.addUpdateRange(0, nd * a.itemSize); a.needsUpdate = true; }
     for (const [m, n] of [[near, nn], [far, nf]]) {
       m.count = n;

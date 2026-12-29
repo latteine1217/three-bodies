@@ -868,6 +868,8 @@ const TRACE = /* glsl */ `
 uniform vec3 uSunW;                // 指向太陽
 uniform float uPixAng;             // 每像素張角（rad）：距離 t 處的像素足跡 = t·uPixAng
 uniform float uLod;                // 剖析用：< 0 依距離自動；0..1 強制幾何／體積的比例
+uniform vec3 uArmour;              // 漆甲帶（0.8~1.43 m）側面的平均色，不含戰袍的部分（見 createArmy 的 uArmour）
+const float ARMOUR_TUNIC = 0.258;  // 漆甲帶側面看得到戰袍（甲片間、袖子）的比例
 uniform vec3 uPal[8];              // 遠景代理用色（戰袍見 uTunics、旗色見 cellLook）：腿、漆甲、腰帶、頸（代理不用）、臉、頭髮、白旗、黑旗
 uniform vec4 uFlagLo, uFlagHi;     // 旗面（前移 z, 下緣 y, 上緣 y, 寬）放下／舉起
 uniform vec4 uFlagLoB, uFlagHiB;   // 顯示陣列的大旗
@@ -891,7 +893,8 @@ vec3 torsoAlbedo(ivec2 c, float y, Look L) {
   bool belt = y > 0.99 && y <= 1.04;
   if (L.kind == 2) return belt ? C_CORD : robeColor(c) * (y < 0.8 ? 1.0 : 0.85);
   if (y < 0.8) return uTunics[tunicIdx(c, L.type)];
-  return belt ? uPal[2] : uPal[1];
+  if (belt) return uPal[2];
+  return y > 1.43 ? uPal[1] : uArmour + ARMOUR_TUNIC * uTunics[tunicIdx(c, L.type)];
 }
 // 體積模式的身體顏色。舊版以「這一格內射線段的中點高度」取色：斜看時射線一兩格就穿過整個身體高度帶，中點落在戰袍
 // （0.5~0.8 m）還是漆甲由格線切在射線的哪裡決定，是格陣相位的週期函數，650 m 空拍在待命（旗放下）的方陣上拍出同心圓
@@ -911,7 +914,8 @@ vec3 torsoVolColor(vec3 ro, vec3 rd, float rho, float fT, Look L) {   // rho：v
   float w = (1.0 - fT) / max(1.0 - E.z, 1e-6);
   float legs = (dn ? E.y - E.z : 1.0 - E.y) * w, tun = abs(E.x - E.y) * w, lac = 1.0 - legs - tun;   // 漆甲含頂面與腰帶
   if (L.kind == 2) return legs * uPal[0] + (tun + 0.85 * lac) * vec3(0.49, 0.435, 0.33);
-  return legs * uPal[0] + tun * uTunicMean[L.type] + lac * uPal[1];
+  vec3 tm = uTunicMean[L.type];
+  return legs * uPal[0] + tun * tm + fT * uPal[1] + (lac - fT) * (uArmour + ARMOUR_TUNIC * tm);
 }
 // 第 s 面旗（0 左、1 右）的代理矩形：F =（前移 z, 下緣 y, 上緣 y, 寬），x0 = 左緣的世界 x；沒有這面旗時回傳 false。
 // 大旗的代理置中在格內（網格的大旗跨到東鄰格、與東鄰的大旗相接成一整面；代理不可跨格，DDA 一次只看一格）
@@ -924,6 +928,7 @@ bool flagProxy(Look L, int s, vec3 C, out vec4 F, out float x0) {
   return true;
 }
 
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 struct Prim { float t; float a; vec3 c; vec3 n; float r; };
 const Prim NONE = Prim(0.0, 0.0, vec3(0.0), vec3(0.0, 1.0, 0.0), 1.0);
 
@@ -1038,20 +1043,21 @@ Prim mixPrim(Prim g, Prim v, float m) {
 }
 
 float sunShadowVol(float y0, float flags);
-// 體積模式在世界位置 p 的舉旗程度（旗帶陰影的權重），與 cellPattern 同一套時間：啟動波由中央以 400 m/s 擴散、
+// 體積模式第 c 格的舉旗程度（旗帶陰影的權重），與 cellPattern 同一套時間：啟動波由中央以 400 m/s 擴散、
 // 舉旗 0.6 s、停止後 0.8 s 放下（反應時間取平均 0.125 s）；警報只作用於顯示陣列（閃動約半數時間舉起）；
 // 磁碟、備用擴展槽不舉旗；電路區（uZoneRect）的旗子隨時可能舉起，取 1。
 // 原本一律當作舉起：黃昏 10° 時旗帶的影子 τ ≈ 1.8，待命的遠景比逐人幾何暗 16~25%（test_hc_render lod）
-float volFlagsAt(vec3 p) {
-  ivec2 c = cellAt(p);
+float volFlagsCell(ivec2 c, int type) {
   if (inRect(c, uZoneRect)) return 1.0;
-  int type = zoneType(c);
   if (type == Z_DISPLAY && uTime >= uAlarm) return 0.5;
   if (uTime <= uStart || type == Z_DISK || type == Z_SPARE) return 0.0;
-  float t = uTime - uStart - length(p.xz) / 400.0 - 0.125;
+  float t = uTime - uStart - length((vec2(c) - float(uN) * 0.5) * uSp) / 400.0 - 0.125;
   float up = smoothstep(0.0, 0.6, t) * (1.0 - smoothstep(0.0, 0.8, uTime - uStop - 0.125));
   return type == Z_DISPLAY ? 0.5 * up : up;
 }
+float volFlagsAt(vec3 p) { ivec2 c = cellAt(p); return inRect(c, uZoneRect) ? 1.0 : volFlagsCell(c, zoneType(c)); }
+// shadeCell 每格算一次（cellBase 已有部件類型），compPrim 直接讀：每個表面各查一次分區貼圖時遠景 DDA 多 ~1 ms
+float gCellFlags = 0.0;
 // 前到後合成一個表面；p.a ≤ 0.003 視為沒有
 // SH：以各表面自己的高度累積體積陰影（遠處一個像素混了旗子與身體，共用深度點的陰影會讓 3 m 高的旗子也被壓暗）。
 // x = Σ w·Lambert·陰影、y = Σ w·Lambert（Lambert = max(n·L, 0)，見 armyTrace 結尾）
@@ -1064,7 +1070,7 @@ void compPrim(Prim p, vec3 ro, vec3 rd, inout float T, inout vec3 A, inout vec3 
   AO += w * mix(0.45, 1.0, smoothstep(0.0, 2.2, y));   // 人群裡越低越暗（與網格士兵相同）
   float lam = max(dot(p.n, uSunW), 0.0);
   // 從格線空隙看進去的部分（gGapShare）是空隙兩側的身體，朝太陽的路徑橫越整排士兵（gapShadow），不是隨機介質
-  float sv = sunShadowVol(y, volFlagsAt(ro + rd * p.t));
+  float sv = sunShadowVol(y, gCellFlags);
   if (gGapShare > 0.0) sv = mix(sv, min(sv, gapShadow(gGapK, y)), gGapShare);
   SH += w * lam * vec2(sv, 1.0);
   T *= 1.0 - p.a;
@@ -1191,6 +1197,7 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
   // 體積模式取色（torsoVolColor）與旗面預過濾（flagMeanK）每格多出的運算
   vec3 C = m < 0.999 ? cellCenter(c) : vec3(0.0);
   Look L = cellBase(c);
+  gCellFlags = m > 0.001 ? volFlagsCell(c, L.type) : 0.0;
   // 硬碟文士沒有旗子；顯示陣列只有一面大旗
   fg = fg && (L.kind == 1 ? flagsGeo(uFlagLoB, uFlagHiB, C, ro, rd, true) : flagsGeo(uFlagLo, uFlagHi, C, ro, rd, true));
   if ((fv || fg) && L.kind != 2) cellPattern(c, L);
@@ -1306,8 +1313,10 @@ float sunShadowVol(float y0, float flags) {
   return exp(-tau);
 }
 
-// 朝太陽的陰影：沿格子走最多 24 格（3.6 m 高的旗子在 10° 黃昏太陽下影長 ~20 m、斜向走格 ~24 格；射線高過最高的
-// 遮擋物即提早結束，成本隨實際影長），遇到身體、頭或舉起的旗子即在陰影中
+// 朝太陽的陰影：沿格子走最多 12 格，遇到身體、頭或舉起的旗子即在陰影中；射線高過最高的遮擋物即提早結束。
+// 12 格涵蓋身體與頭（1.735 m 的頭在 10° 黃昏太陽下影長 ~10 m、斜向 ~12 格）；3.6 m 高的旗子影長 ~20 m（~24 格），
+// 走滿 12 格仍在旗帶以下時，剩下的路段改用體積模式的旗帶穿透率（sunShadowVol，依該處的舉旗程度）：
+// 旗影的近段清楚、遠段是平均的半影。逐格走滿 24 格時遠景 DDA 在 1080p 多 1.5~3 ms（result.md 效能一節）
 float sunShadow(vec3 p) {
   vec3 rd = uSunW;
   ivec2 c = cellAt(p);
@@ -1317,11 +1326,11 @@ float sunShadow(vec3 p) {
   float bx = -uHalf + float(c.x + (stp.x > 0 ? 1 : 0)) * uSp;
   float bz = uHalf - float(c.y + (stp.y > 0 ? 1 : 0)) * uSp;
   vec2 tMax = vec2(abs(rd.x) > 1e-6 ? (bx - p.x) / rd.x : 1e30, abs(rd.z) > 1e-6 ? (bz - p.z) / rd.z : 1e30);
-  // 待命時旗子全部放下（電路區除外，射線最多走 24 格）：射線高過頭頂後就碰不到任何東西
-  bool flagsUp = uTime > uStart || uTime >= uAlarm || inRect(c, ivec4(uZoneRect.xy - 24, uZoneRect.zw + 48));
+  // 待命時旗子全部放下（電路區除外，射線最多走 12 格）：射線高過頭頂後就碰不到任何東西
+  bool flagsUp = uTime > uStart || uTime >= uAlarm || inRect(c, ivec4(uZoneRect.xy - 12, uZoneRect.zw + 24));
   float yCap = flagsUp ? uFlagBand.y : 1.735;
   float tIn = 0.0;   // 射線進入目前這一格的 t
-  for (int it = 0; it < 24; it++) {
+  for (int it = 0; it < 12; it++) {
     float tOut = min(tMax.x, tMax.y);
     // 身體、頭、旗面代理都在自己的格子內，擋到的話交點在 [tIn, tOut]：依射線在這一格的高度決定要檢查哪些
     // （cellPattern 佔每格成本的大半）
@@ -1358,11 +1367,12 @@ float sunShadow(vec3 p) {
         }
       }
     }
-    if (yOut > yCap) break;   // 之後的格子更高（太陽在地平線以上）
+    if (yOut > yCap) return 1.0;   // 之後的格子更高（太陽在地平線以上）
     tIn = tOut;
     if (tMax.x < tMax.y) { tMax.x += tDelta.x; c.x += stp.x; } else { tMax.y += tDelta.y; c.y += stp.y; }
   }
-  return 1.0;
+  vec3 q = p + rd * tIn;
+  return sunShadowVol(q.y, flagsUp ? volFlagsAt(q) : 0.0);
 }
 
 // 視線方向對螢幕 x、y 的導數（farMat 在呼叫 armyTrace 前、分支外以 dFdx 求得），給地面的像素足跡
@@ -1410,6 +1420,7 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
   }
   // 地面：近景窗口內交給地面網格（它有網格士兵投下的陰影貼圖）
   float wG = 0.0;
+  vec3 gAlb = vec3(0.0);   // 地面反照率（陰影的反照率加權用）
   vec3 gP = ro + rd * tGround;
   float sG = 1.0;
   vec3 gn = vec3(0.0, 1.0, 0.0);
@@ -1420,7 +1431,7 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
     vec2 gdx = (-ro.y * (gRdDx * rd.y - rd * gRdDx.y) / (rd.y * rd.y)).xz;
     vec2 gdy = (-ro.y * (gRdDy * rd.y - rd * gRdDy.y) / (rd.y * rd.y)).xz;
     groundSurf(gP.xz, gdx, gdy, ga, gn, gr);
-    wG = T;
+    wG = T; gAlb = ga;
     A += wG * ga; N += wG * gn; R += wG * gr;
     bool gOcc = occupied(cellAt(gP));
     AO += wG * (gOcc ? 0.55 : 1.0);
@@ -1460,13 +1471,20 @@ bool armyTrace(vec3 ro, vec3 rd, out vec3 alb, out vec3 nW, out float rough, out
     sB = mix(mB < 0.999 ? sunShadow(hp + nN * 0.03) : 0.0, SH.y > 1e-5 ? SH.x / SH.y : 1.0, mB);
     gEnvSpec = 1.0 + (ENV_SPEC_VOL - 1.0) * mB * wB / wsum;
   }
-  // 一個像素混了身體、頭、旗子與地面，管線只能以一條法線、一個陰影值打光：平均法線再取 max(n·L, 0) 會錯
-  // （逆光時背光的身體與受光的地面平均成「半受光」，整片比幾何模式亮 25%）。改為讓 n·L 等於各表面 Lambert 的加權平均
-  // lam，陰影取 Lambert 加權的平均，兩者相乘即為 Σ w·Lambert·陰影。只有一個表面（近處的幾何模式）時 nW 不變
+  // 一個像素混了身體、頭、旗子與地面，管線只能以一個反照率、一條法線、一個陰影值打光，直射光 = 平均反照率 × n·L × 陰影。
+  // 平均法線再取 max(n·L, 0) 會錯（逆光時背光的身體與受光的地面平均成「半受光」，整片比幾何模式亮 25%）：n·L 取各表面
+  // Lambert 的加權平均 lam。陰影也不能只取 Lambert 加權的平均：地面與人群的反照率不同又各有各的陰影時（黃昏順著行列看：
+  // 較亮的地面在影子裡、較暗的人群受光），三個平均相乘偏亮（test_hc_render lod phi 0° 由 19.4% 降到 18.3%）。陰影改以「反照率亮度 ×
+  // Lambert」在地面與人群兩組間加權，直射光的亮度即為 Σ 組 w·反照率·Lambert·陰影（受光的一組比平均亮時可略大於 1）。
+  // 人群內部（旗、甲、戰袍）仍用組內平均反照率：逐面加權在體積模式的旗面預過濾（flagMeanK）前後不連續（moire 的 uLod 接縫）。
+  // 只有一組時與舊式相同
   float lamG = max(dot(gn, uSunW), 0.0);
   float lam = (wB * lamB + wG * lamG) / wsum;
   nW = abs(lam - max(dot(nN, uSunW), 0.0)) > 1e-3 ? lambertNormal(nN, lam) : nN;
-  shadow = lam > 1e-5 ? (wB * lamB * sB + wG * lamG * sG) / (wsum * lam) : (wB * sB + wG * sG) / wsum;
+  float aB = wB > 1e-4 ? dot(A - wG * gAlb, LUMA) / wB : 0.0, aG = dot(gAlb, LUMA);
+  float den = (wB * aB + wG * aG) * lam;
+  shadow = den > 1e-6 ? min((wB * aB * lamB * sB + wG * aG * lamG * sG) / den, 4.0)
+         : lam > 1e-5 ? (wB * lamB * sB + wG * lamG * sG) / (wsum * lam) : (wB * sB + wG * sG) / wsum;
   return true;
 }
 `;
@@ -1494,12 +1512,12 @@ vec3 hazeDir(vec3 v) { v = normalize(v); v.y = max(v.y, 0.03); return normalize(
 const HAZE_MIX = 'gl_FragColor.rgb = mix(gl_FragColor.rgb, textureLod(uSkyCube, hazeDir(toFrag), 0.0).rgb, fogF);';
 export function fixHaze(shader) {
   shader.fragmentShader = shader.fragmentShader
-    .replace('void main() {', HAZE + DUST_GLSL + SHADOW_EDGE + 'void main() {')
+    .replace('void main() {', HAZE + DUST_GLSL + SHADOW_EDGE + 'uniform vec4 uHcLocal[2];\nvoid main() {')
     .replace('textureLod(uSkyCube, normalize(toFrag), 0.0)', 'textureLod(uSkyCube, hazeDir(toFrag), 0.0)')
     .replace('#include <lights_fragment_begin>', LIGHTS_SHADOW_EDGE);
   if (!shader.fragmentShader.includes(HAZE_MIX)) throw new Error('shaderlib.js 的 FOG 改了：沙塵接不上');
   shader.fragmentShader = shader.fragmentShader.replace(HAZE_MIX, HAZE_MIX + '\n  gl_FragColor.rgb = dustApply(gl_FragColor.rgb, cameraPosition, vWPos);');
-  Object.assign(shader.uniforms, SHADOW_U, dustUniforms);
+  Object.assign(shader.uniforms, SHADOW_U, dustUniforms, LOCAL_LIGHTS_U);
 }
 
 // 陰影貼圖邊緣淡出（每個人列計算機材質都經過 fixHaze，所以掛在這裡）。陰影貼圖只涵蓋鏡頭前方 160 m × 80 m（光空間，
@@ -1529,7 +1547,23 @@ float hcShadowEdge(float s, vec4 sc) {
 const DIR_SHADOW = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, '
   + 'directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
 if (!THREE.ShaderChunk.lights_fragment_begin.includes(DIR_SHADOW)) throw new Error('three 的 lights_fragment_begin 改了：陰影邊緣淡出需要更新');
-const LIGHTS_SHADOW_EDGE = THREE.ShaderChunk.lights_fragment_begin.replace(DIR_SHADOW, `hcShadowEdge(${DIR_SHADOW}, vDirectionalShadowCoord[ i ])`);
+// 局部光源（鼓樓燈火的點光、開場側逆光的聚光）的迴圈只在影響範圍內執行：範圍外三者的距離衰減本來就是 0
+// （cutoff 距離外為 0），略過不改變結果。每個片段都跑 5 盞燈的迴圈時，1080p 多 1.5~4 ms（主要在遠景 DDA）。
+// 範圍內每盞燈也只在衰減不為 0（directLight.visible）時算 BRDF。
+// uHcLocal[0]：點光（xyz 中心、w 半徑），[1]：聚光；w < 0 表示不限（index.js 設定）
+export const LOCAL_LIGHTS_U = { uHcLocal: { value: [new THREE.Vector4(0, 0, 0, -1), new THREE.Vector4(0, 0, 0, -1)] } };
+function guardLoop(src, n) {
+  const start = `\t#pragma unroll_loop_start\n\tfor ( int i = 0; i < ${n}; i ++ ) {`;
+  const i = src.indexOf(start);
+  if (i < 0) throw new Error(`three 的 lights_fragment_begin 改了：找不到 ${n} 的迴圈`);
+  const j = src.indexOf('#pragma unroll_loop_end', i) + '#pragma unroll_loop_end'.length;
+  const k = n === 'NUM_POINT_LIGHTS' ? 0 : 1;
+  return src.slice(0, i) + `\tif (uHcLocal[${k}].w < 0.0 || distance(vWPos, uHcLocal[${k}].xyz) < uHcLocal[${k}].w) {\n`
+    + src.slice(i, j).replace('RE_Direct( directLight', 'if ( directLight.visible ) RE_Direct( directLight') + '\n\t}' + src.slice(j);
+}
+const LIGHTS_SHADOW_EDGE = guardLoop(guardLoop(
+  THREE.ShaderChunk.lights_fragment_begin.replace(DIR_SHADOW, `hcShadowEdge(${DIR_SHADOW}, vDirectionalShadowCoord[ i ])`),
+  'NUM_POINT_LIGHTS'), 'NUM_SPOT_LIGHTS');
 
 // ---------------------------------------------------------------- 建構
 // 可無縫重複的 value-noise fBm：S × S，晶格週期 periods（權重逐個減半），回傳正規化到 ~[0, 1] 的高度（平均 ~0.5）
@@ -1633,6 +1667,12 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
     uTunicBias: { value: COMPONENTS.map((c) => (c ? TUNIC_BIAS[c.key] : -1)) },
     uTunicMean: { value: COMPONENTS.map(() => new THREE.Color()) },
     uPal: { value: [7, 2, 8, 0, 0, 6, 4, 5].map(pal) },
+    // 漆甲帶側面的平均色：網格士兵在 0.8~1.45 m 的各部位投影面積比例（soldier.glb，俯角 12°、方位平均；身體 80%、
+    // 舉旗的兩臂 20%）：身體是漆甲 57%、甲片繫帶 26%、甲片間的戰袍 17%，手臂是袖子（戰袍）61%、旗桿 37%。
+    // 合計漆甲 0.456、繫帶 0.208、旗桿木 0.074，戰袍 0.258（ARMOUR_TUNIC，逐人顏色）。
+    // 舊版整段塗漆甲色（亮度 0.031，網格是 0.085~0.107）：全陣啟動時遠景 DDA 比近景網格暗 6~9%（test_hc_render nearfar），
+    // 均勻環境光下暗 9.4%
+    uArmour: { value: pal(2).multiplyScalar(0.456).add(pal(8).multiplyScalar(0.208)).add(pal(3).multiplyScalar(0.074)) },
     uWhite: { value: pal(4) }, uBlack: { value: pal(5) },
     uFlagZ0: { value: arm.flag.z0 }, uFlagZ1: { value: arm.flag.z1 },
     // 大旗的旗桿：手以上的部分加長到旗面頂端（旗桿頂端比旗面高 4 cm，與 build.py 相同）

@@ -68,10 +68,10 @@ float dustTau(vec3 ro, vec3 p) {
   float y0 = max(ro.y, 0.0), y1 = max(p.y, 0.0), dy = (y1 - y0) / uDustH;
   float e0 = exp(-y0 / uDustH);
   float k = abs(dy) < 1e-3 ? e0 : (e0 - exp(-y1 / uDustH)) / dy;
-  // 雜訊：視線上 4 km 內三點的平均（遠處的雜訊在畫面上太細，平均後只剩整體濃淡）
+  // 雜訊：視線上 4 km 內的中點取一次（濃淡的尺度 350 m，一點已足夠；三點平均在 1080p 多花 ~1.5 ms，
+  // 每個片段都要算，見 result.md 效能一節）
   vec3 rd = (p - ro) / max(L, 1e-3);
-  float s = min(L, 4000.0);
-  float n = (dustNoise(ro.xz + rd.xz * s * 0.3) + dustNoise(ro.xz + rd.xz * s * 0.6) + dustNoise(ro.xz + rd.xz * s * 0.95)) / 3.0;
+  float n = dustNoise(ro.xz + rd.xz * min(L, 4000.0) * 0.5);
   return uDustSigma * L * k * mix(0.4, 1.6, n);
 }
 // Henyey-Greenstein，正規化成等向散射 = 1（球面平均為 1）
