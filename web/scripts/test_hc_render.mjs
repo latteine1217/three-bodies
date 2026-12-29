@@ -599,6 +599,13 @@ if (run('bwflags')) {
     d.dust.uDustCol.value.set(0.75, 0.75, 0.75);
     { const m = d.dust.uDustSun.value, a = (m.x + m.y + m.z) / 3; m.set(a, a, a); }
     Object.assign(d.look, { rim: false, drum: false });
+    // 天光同理改成均勻的灰（hc-tv-board：塵天的環境光是橘褐色，白旗會帶色；門檻不變）
+    {
+      const T = d.THREE, sc = new T.Scene(), pm = new T.PMREMGenerator(d.renderer);
+      sc.background = new T.Color(0.2, 0.2, 0.2);
+      d.scene.environment = pm.fromScene(sc).texture;
+      pm.dispose();
+    }
     // 騎兵的 uniform 在 createCavalry 內部：從已編譯材質的 renderer.properties 取得（與 U 是同一批物件）
     d.cavalry.group.traverse((o) => {
       if (!o.isMesh) return;
@@ -1106,7 +1113,7 @@ if (run('moire')) {
     //    中央區域的平均亮度應相同。運作中的部件隨時約四分之一的人在換旗（兩面都部分舉起）；舊版兩面旗的密度以
     //    step(0.02, 舉起程度) 計，另一面旗一離開 0.02 密度就翻倍，交界處 CACHE 亮 2.7%。375 m、俯角 ~36°、fov 40°，
     //    中央 360×240 像素都是方陣；全陣啟動 40 s
-    const seam = [];
+    const seam = [], T0 = d.live.t + 60;   // 兩次取樣共用的場景時鐘（40~40.3 s 亮度每秒變 ~7%，各隔幾個 animation frame 取樣的話，GPU 忙時差到 1%）
     for (const [name, x, z] of [['CACHE', -900, 900], ['ALU', -540, 540], ['RAM', -1260, 1260]]) {
       const Ys = [];
       for (const lod of [0.998, 1.0]) {
@@ -1115,7 +1122,8 @@ if (run('moire')) {
         c.fov = 40; c.updateProjectionMatrix();
         c.position.set(...pos); c.lookAt(x, 1, z); c.updateMatrixWorld();
         d.live.start = d.live.t - 40; d.live.stop = 1e9;
-        await raf();
+        await raf();   // 讓近景窗口、陰影跟上鏡頭；之後把時鐘固定在 T0（啟動後剛好 40 s）再算
+        d.army.U.uTime.value = T0; d.army.U.uStart.value = T0 - 40; d.dust.uDustOff.value.set(2.5 * T0, T0);
         d.composer.render();
         const bw = 360, bh = 240, a = new Uint8Array(bw * bh * 4);
         gl.readPixels((W - bw) >> 1, (H - bh) >> 1, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, a);

@@ -70,6 +70,9 @@ function height(x, z) {
     const gully = Math.pow(1 - Math.abs(2 * fbm(x / 4000 + 3, z / 4000, 3) - 1), 6);   // 溝壑：細長的谷
     h += tbl * (520 + 160 * fbm(x / 15000, z / 15000, 3)) * (1 - 0.75 * gully);
   }
+  // 北的第二、三層（hc-tv-board，電視劇劇照 1、12：遠方地形是一層淡過一層的剪影）：塬後的山嶺，高 900~2200 m
+  const ridge = sstep(58000, 68000, r) * sstep(-0.35, 0.25, north);
+  if (ridge > 0) h += ridge * (300 + 1500 * ridged(x / 17000 + 23, z / 17000, 5)) * (1 + 0.5 * sstep(82000, 95000, r));
   // 南：山脈（55~65 km 起），以山脊雜訊造峰，高 1500~3200 m
   const mtn = sstep(52000, 68000, r + 10000 * (fbm(x / 25000 + 5, z / 25000, 2) - 0.5)) * sstep(0.05, 0.45, south);
   if (mtn > 0) h += mtn * (500 + 2700 * ridged(x / 14000, z / 14000, 6));
@@ -151,6 +154,8 @@ void main() {
   vec3 loess = mix(vec3(0.30, 0.24, 0.16), vec3(0.24, 0.22, 0.13), fields);
   vec3 scrub = vec3(0.10, 0.11, 0.07);
   vec3 alb = mix(loess, scrub, clamp(slope * 4.0 + smoothstep(900.0, 2200.0, h) * 0.6, 0.0, 0.85));
+  // 起伏的地形退成剪影：越高（越露出霾層）越暗，山體的明暗細節只留一點，層次由霾的濃淡分開
+  alb *= mix(1.0, 0.35, smoothstep(60.0, 500.0, h));
   vec3 c = alb / 3.14159265 * (uSunCol * max(dot(n, uSunDir), 0.0) + uESky * (0.5 + 0.5 * n.y));
   vec3 v = vW - cameraPosition;
   float tau = length(v) / uHazeLength * exp(-max(h, 0.0) / uHazeH);

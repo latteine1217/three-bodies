@@ -4,9 +4,9 @@
 //   haze：空氣透視取色（shared.skyCube；地平線以下 = 地平線色）
 //   env ：環境光（PMREM；地平線以下 = 地面反光，sky_photo.json 的 ground）
 //
-// 黃昏（電影感升級，2026-12-29）：太陽仰角 SUN.elev（照片仍是 22° 的午後天空）。仰角非線性重映射，讓照片的太陽落在
-// 場景的太陽仰角（skyUV），再依仰角與太陽夾角調色（dusk：高處冷藍、地平線與太陽附近暖橘，整體壓暗）；三種模式共用，
-// 空氣透視、環境光與鏡頭看到的天空一致。
+// 太陽仰角 SUN.elev（照片是 22° 的午後天空）：仰角非線性重映射，讓照片的太陽落在場景的太陽仰角（skyUV）。
+// 塵天（hc-tv-board，電視劇劇照 1、7、11、12）：照片只提供明暗與淡淡的雲影，顏色由 dusk 給定（天頂褐、地平線與太陽附近
+// 橘黃）；三種模式共用，空氣透視、環境光（地面與軍陣的受光）、遠景地形與鏡頭看到的天空同一個色調。
 // 沙塵（DUST）：所有材質（army.js fixHaze）、遠景（horizon.js）與天空共用同一個解析霧：
 //   密度 σ(p) = σ0 · exp(−y / H) · 低頻雜訊（世界 xz、尺度 DUST.scale，0.4~1.6 倍，隨風緩慢平移）
 //   光學深度沿視線解析積分（指數高度霧），雜訊取視線上三點的平均；
@@ -16,8 +16,8 @@ import * as THREE from 'three';
 const DIR = 'scenes/human_computer/';
 
 // 太陽（Blender 預覽 render_look.py 的 LOOK：仰角 10°、方位 215°（自北順時針，西南偏南）、≈ 3200 K）。
-// 照度 3.4：低角度的大氣衰減（午後 meta.sun.light = 4.0；Blender 用 3.2，網頁無體積散射補光，略高）
-export const SUN = { elev: 10, azim: 215, color: [1.0, 0.66, 0.40], light: 3.4 };
+// 照度 4.6：高於午後的 meta.sun.light（4.0）是為了光比，不是物理值：環境補光壓低（ENV_GAIN）、斜照的受光面提亮，暗部才沉得下去
+export const SUN = { elev: 10, azim: 215, color: [1.0, 0.66, 0.40], light: 4.6 };
 export function sunDirection() {
   const e = THREE.MathUtils.degToRad(SUN.elev), a = THREE.MathUtils.degToRad(SUN.azim);
   // three：+X 東、−Z 北
@@ -29,7 +29,7 @@ export function sunDirection() {
 // 城樓（30 m）看 1 km 外 τ ≈ 0.3、6 km 外 τ ≈ 2（地平線融進霧）；650 m 高空俯看 2 km 外的地面 τ ≈ 0.1（模組圖樣清楚）
 export const DUST = {
   sigma: 0.0005, H: 70, scale: 350, wind: [2.5, 1.0],   // σ0 [1/m]、H [m]、雜訊尺度 [m]、風 [m/s]
-  color: [0.86, 0.72, 0.55], g: 0.6, amb: 0.14, sun: 0.08,
+  color: [0.95, 0.64, 0.39], g: 0.6, amb: 0.085, sun: 0.060,
 };
 export const dustUniforms = {
   uDustSigma: { value: DUST.sigma }, uDustH: { value: DUST.H }, uDustScale: { value: 1 / DUST.scale },
@@ -100,7 +100,7 @@ uniform vec3 uGround;
 uniform samplerCube uHaze;
 uniform vec2 uElev;          // 場景太陽仰角、照片太陽仰角（rad）
 uniform vec3 uSunD;          // 指向太陽
-uniform float uSkyGain;
+uniform float uSkyGain, uEnvGain;
 varying vec3 vDir;
 const float PI = 3.14159265;
 vec2 skyUV(vec3 d) {
@@ -110,11 +110,20 @@ vec2 skyUV(vec3 d) {
   float ep = e < uElev.x ? e * uElev.y / uElev.x : uElev.y + (e - uElev.x) * (0.5 * PI - uElev.y) / (0.5 * PI - uElev.x);
   return vec2(0.5 + az / (2.0 * PI), ep / (0.5 * PI));
 }
-// 黃昏調色：照片是午後藍天。高處保留冷藍（冷色天光），地平線與太陽附近轉暖橘
+// 塵天調色：照片的藍天白雲只留 12% 的彩度；天頂褐、地平線與太陽附近橘黃。彩度以高空鏡頭的門檻為限
+// （test_hc_look sat：sRGB max − min < 64）
 vec3 dusk(vec3 c, vec3 d) {
   float e = max(d.y, 0.0), cs = max(dot(d, uSunD), 0.0);
-  float w = clamp(0.8 * exp(-e / 0.22) + 0.6 * pow(cs, 6.0), 0.0, 1.0);
-  return c * uSkyGain * mix(vec3(0.80, 0.92, 1.12), vec3(1.30, 0.80, 0.50), w);
+  float w = clamp(0.8 * exp(-e / 0.30) + 0.6 * pow(cs, 6.0), 0.0, 1.0);
+  // 塵把天空的明暗拉平：深藍的天頂（亮度約 0.1）提到接近均勻的塵色 0.34，雲與太陽附近的亮處保留六成五
+  const float FLAT = 0.34;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float k = FLAT + (l - FLAT) * (l > FLAT ? 0.65 : 0.3);
+  // 太陽四周約 45°：照片的雲塊換成平滑的塵天光暈（劇照 1、7：逆光的天空是均勻的亮橘色）
+  float halo = FLAT + 0.30 * pow(cs, 8.0) + 0.25 * pow(cs, 60.0) + 0.3 * pow(cs, 700.0);
+  k = mix(k, halo, smoothstep(0.62, 0.86, cs));
+  c = mix(vec3(1.0), c / max(l, 1e-4), 0.12) * k;
+  return c * uSkyGain * mix(vec3(1.51, 0.87, 0.44), vec3(1.65, 0.92, 0.43), w);
 }
 vec3 decode(vec3 t) { t = min(t, vec3(0.998)); return t / (1.0 - t) * uScale; }
 ${DUST_GLSL}
@@ -132,7 +141,8 @@ void main() {
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     dx.x -= floor(dx.x + 0.5);
     dy.x -= floor(dy.x + 0.5);
-    c = dusk(decode(textureGrad(uSky, uv, dx, dy).rgb), d);
+    // 雲影六成取模糊版（第 5 層 mip，每格 1.4°）：塵後的雲只剩淡淡的明暗
+    c = dusk(mix(decode(textureGrad(uSky, uv, dx, dy).rgb), decode(textureLod(uSky, uv, 5.0).rgb), 0.6), d);
     // 地平線以下（高空鏡頭在遠景外緣與地平線之間看得到）：與遠方地面、遠景的空氣透視同色（army.js 的 hazeDir 取 1.7°）。
     // 沙塵在混合之後才加（haze cube 不含沙塵，與材質相同：先空氣透視、再即時的沙塵）
     vec3 hz = textureLod(uHaze, normalize(vec3(d.x, max(d.y, 0.03), d.z)), 0.0).rgb;
@@ -146,10 +156,13 @@ void main() {
     for (int i = -6; i <= 6; i++) s += decode(textureLod(uSky, uv + vec2(float(i) * 0.008, 0.0), 7.0).rgb);
     // 不含沙塵：材質（fixHaze、horizon.js）混向這個顏色之後才以即時的 uniform 加沙塵，烘進來的話會重複一次，
     // 且關掉沙塵（uDustSigma = 0）時仍殘留
-    c = dusk(s / 13.0, d);
+    // 比看得到的天空暗近四成：霾與天空一樣亮的話，1 km 外的暗部被抬成灰，方陣與城牆都沒了層次
+    c = dusk(s / 13.0, d) * 0.62;
   } else {
     // 環境光：64² cube 每格約 1.4°，照片 8192 寬每格 0.044°，取第 5 層 mip（256 寬）免得疊頻；PMREM 再做模糊
+    // 彩度取一半：全彩的橘色天光加上 3200 K 的太陽會把白旗、黃旗照成高飽和的橘（高空鏡頭 test_hc_look sat），黑白旗也分不出來
     c = d.y < 0.0 ? uGround * uSkyGain : skyDust(dusk(decode(textureLod(uSky, uv, 5.0).rgb), d), vec3(0.0), d);
+    c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 0.5) * uEnvGain;
   }
   gl_FragColor = vec4(c, 1.0);
 }`;
@@ -157,7 +170,9 @@ void main() {
 // 太陽圓盤穿過沙塵層的穿透率（地面看；雜訊取平均 1.0）：exp(−σ0 · H / sin(仰角))，讀 uniform 的現值
 const sunDiskT = (sunDir) => Math.exp(-dustUniforms.uDustSigma.value * dustUniforms.uDustH.value / Math.max(sunDir.y, 0.02));
 // 照片天空的整體亮度（照片是午後；黃昏的天光較弱，Blender 預覽的天空強度 0.022 / 0.04）
-const SKY_GAIN = 0.62;
+const SKY_GAIN = 0.74;
+const ENV_GAIN = 0.68;   // 環境光相對於看得到的天空：壓低補光讓背光面沉下去，光比交給斜照的太陽
+const E_SKY = 0.63;   // 照片天空照度的亮度（sky_photo.json 的 e_sky）；遠景地形的天光 = 它 × 塵天的平均色調（dusk）
 
 export async function createSky({ renderer, sunDir, sunColor }) {
   dustUniforms.uDustSunDir.value.copy(sunDir);
@@ -178,7 +193,7 @@ export async function createSky({ renderer, sunDir, sunColor }) {
       uSky: { value: img }, uScale: { value: info.scale }, uSunH: { value: sunH }, uSunR: { value: sunR },
       uMode: { value: mode }, uGround: { value: new THREE.Vector3(...info.ground) }, uHaze: { value: haze },
       uElev: { value: new THREE.Vector2(Math.asin(sunDir.y), THREE.MathUtils.degToRad(info.sun_elev_scene)) },
-      uSunD: { value: sunDir }, uSkyGain: { value: SKY_GAIN }, ...dustUniforms,
+      uSunD: { value: sunDir }, uSkyGain: { value: SKY_GAIN }, uEnvGain: { value: ENV_GAIN }, ...dustUniforms,
     },
   });
 
@@ -211,7 +226,7 @@ export async function createSky({ renderer, sunDir, sunColor }) {
   sun.frustumCulled = false;
 
   return {
-    hazeCube, environment, eSky: info.e_sky.map((v) => v * SKY_GAIN), objects: [dome, sun],
+    hazeCube, environment, eSky: [1.58, 0.895, 0.435].map((v) => v * E_SKY * SKY_GAIN * ENV_GAIN), objects: [dome, sun],
     update(camera) {
       dome.position.copy(camera.position);
       dome.scale.setScalar(camera.far * 0.9);

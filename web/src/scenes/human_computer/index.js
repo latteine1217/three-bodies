@@ -13,7 +13,9 @@ import { createArmy, gridHelpers, fixHaze, enableConservativeDepth, SHADOW_U, LO
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
+import { buildOccupancy } from './components.js';
 import { createSky, SUN, sunDirection, setDustTime, dustT, dustUniforms } from './sky_hc.js';
+import { createSmoke } from './smoke_hc.js';
 import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
 import { loadFigTex, figPlatformPatch } from './figtex.js';
@@ -83,6 +85,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   });
   zoneTex.needsUpdate = true;
   const zone = { tex: zoneTex, rect: [zi0, zj0, zw, zh], occ: zoneOcc };
+  zone.bits = buildOccupancy(zone);   // 全陣哪些格子有人（算圖、碰撞、點選共用）
   const grid = gridHelpers(meta, zone);
 
   // ---------------------------------------------------------------- 模型
@@ -118,7 +121,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   scene.add(platformGlb.scene);
   const cavalry = createCavalry({ meta, glb: cavalryGlb, figTex });
   const clock = createClock({ meta, glb: clockGlb, aniso });
-  scene.add(cavalry.group, clock.root);
+  const smoke = createSmoke();
+  scene.add(cavalry.group, clock.root, smoke.mesh);
   // 固定的繪製順序：GLTFLoader 等內嵌貼圖解碼完才建立材質，material.id（three 預設不透明排序的第一鍵）與網格 id
   // 的先後每次載入都可能不同；遠處 24 位元深度平手的像素（3.3 km 外鼓樓的屋頂與木作、188 m 外城樓的夯土與磚）
   // 誰後畫誰贏，錄影跨次載入就不一致（review Finding 1）。依（材質名, 網格名）排序給每個網格不同的 renderOrder，
@@ -146,7 +150,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // 色散：Blender Lens Distortion dispersion 0.004（LensShader 的 0.006 對應 Blender 0.012）
   lens.uniforms.uDispersion.value = 0.002;
   // 對比：近似 AgX Medium High Contrast（見 post.js）
-  lens.uniforms.uContrast.value = 1.12;
+  lens.uniforms.uContrast.value = 1.26;
   const MB = RECORD ? Math.max(1, Math.round(+(params.get('mb') || 1))) : 1;
 
   // ---------------------------------------------------------------- 開場的暖色側逆光、鼓樓燈火
@@ -555,6 +559,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     cavalry.update(camera, tNow, army.U.uStart.value, army.U.uStop.value, cinematic, army.U.uPixAng.value);
     clock.update(tNow, army.U.uStart.value, army.U.uStop.value);
     sky.update(camera);
+    smoke.update();
     updateLights(tNow, cinematic);
     if (cinematic) updateDof(tNow); else if (dof) dof.enabled = false;
   }
