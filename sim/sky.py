@@ -6,8 +6,10 @@
   flux   (F,3)    照度，以片中恆紀元段落的照度中位數為 1
   temp   (F,)     地表溫度指標 = log10(熱慣性平滑後的地面照度 / 恆紀元平均)
   t      (F,)     對應的模擬時間
+  spin   (2,)     自轉角速度 [rad/模擬單位] 與觀測者緯度 [rad]；網頁以此讓星空隨自轉轉動
+  stable_end      恆紀元結束的模擬時間
 
-時間窗：30 個模擬單位約含 85 個太陽日；要讓太陽每幀只移動 1~2°，90 秒只容得下約 10 天，
+時間窗：30 個模擬單位約含 56 個恆星日；要讓太陽每幀只移動約 2.6°，90 秒只容得下約 19 個恆星日，
 故只取 [--t-start, --t-end] 這段（預設涵蓋恆紀元尾聲 → 被甩出 → 飛星冰封 → 巨日回歸）。
 
 時間重映射：每幀推進的模擬時間，取決於天空中可見太陽的角速度（地平線下的太陽不計），
@@ -37,8 +39,8 @@ def main():
     ap.add_argument(
         "--spin",
         type=float,
-        default=1.3,
-        help="自轉角速度 / 恆紀元公轉角速度（越接近 1，恆紀元的太陽日越長）",
+        default=1.72,
+        help="自轉角速度 / 恆紀元公轉角速度。1.72：片頭恆紀元日出間隔最規律、幾乎不結霜，兩次巨日都在地平線上",
     )
     ap.add_argument("--t-start", type=float, default=9.0)
     ap.add_argument("--t-end", type=float, default=19.0)
@@ -106,13 +108,13 @@ def main():
         temp_lin[i] = temp_lin[i - 1] + k * (ground[i] - temp_lin[i - 1])
     temp = np.log10(np.maximum(temp_lin, 1e-4) / ground_ref)
 
-    # 時間重映射：密度 ∝ 可見太陽在天空中的最大角速度（含視直徑變化），下限防止夜裡空轉
+    # 時間重映射：密度 ∝ 可見太陽在天空中的最大角速度（含視直徑變化），下限 Ω 讓夜裡星空每幀的轉角不超過白天的太陽
     dloc = np.gradient(loc, dt, axis=0)
     ang_speed = np.linalg.norm(dloc, axis=2)  # rad / 模擬單位
     ang_r = np.arcsin(np.clip(R_SUN / dist, 0, 1))
     size_speed = np.abs(np.gradient(ang_r, dt, axis=0)) * 4  # 巨日逼近時也放慢
     vis = smoothstep(np.degrees(elev), -8, 2)
-    density = np.maximum((vis * np.maximum(ang_speed, size_speed)).max(1), 0.5 * omega)
+    density = np.maximum((vis * np.maximum(ang_speed, size_speed)).max(1), omega)
     density[st] /= a.stable_speedup
     s = np.concatenate([[0], np.cumsum(0.5 * (density[1:] + density[:-1]) * dt)])
     s0, s1 = np.interp([a.t_start, a.t_end], t, s)
@@ -139,7 +141,8 @@ def main():
 
     out = ROOT / "data" / f"{a.data}_sky.npz"
     np.savez(
-        out, dir=dir_f, ang_r=ang_r[idx], flux=flux[idx], temp=temp[idx], t=t_f, mass=m
+        out, dir=dir_f, ang_r=ang_r[idx], flux=flux[idx], temp=temp[idx], t=t_f, mass=m,
+        spin=np.array([omega, lat]), stable_end=a.stable_end,
     )
     print(f"=== Wrote {out} ===")
 

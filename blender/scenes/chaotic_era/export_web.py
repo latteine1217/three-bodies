@@ -73,6 +73,7 @@ def export_timeline(rock_counts, data="frames"):
             "ang": [round(float(a), 5) for a in sky["ang_r"][f - 1]],
             "flux": [round(float(x), 4) for x in flux[f - 1]],
             "energy": [round(lt.energy, 4) for lt in lights],  # 含地平線淡出
+            "t": round(float(sky["t"][f - 1]), 6),  # 幀與模擬時間不成線性（見 sky.py 時間重映射）
             "temp": round(float(sky["temp"][f - 1]), 4),
             "ev": round(scene.view_settings.exposure, 4),
             "night": round(float(night[f - 1]), 4),
@@ -81,6 +82,7 @@ def export_timeline(rock_counts, data="frames"):
         })
     meta = {
         "fps": bp.FPS, "frames": F, "t_sim": [float(sky["t"][0]), float(sky["t"][-1])],
+        "spin": {"omega": float(sky["spin"][0]), "lat": float(sky["spin"][1])}, "stable_end": float(sky["stable_end"]),
         "sun_colors": bp.SUN_COLORS, "sun_light_gain": bp.SUN_LIGHT_GAIN, "sky_gain": bp.SKY_GAIN,
         "night_glow": bp.NIGHT_GLOW, "haze_length": bp.HAZE_LENGTH, "sensor_width_mm": cam.data.sensor_width,
         "shot_len": bp.SEG_LEN, "rock_counts": rock_counts,
