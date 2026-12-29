@@ -12,6 +12,7 @@ uniform vec3 uSunTint[3];
 uniform float uSunGain[3];
 uniform float uGlow;
 uniform float uStars;
+uniform mat3 uStarRot;       // 地平座標 → 慣性座標（星空固定在慣性座標，隨行星自轉轉動）
 uniform float uCamView;      // 1 = 鏡頭直視（加星空、氣輝 ×0.4）；0 = 照明用 cube map
 uniform float uNElev, uEMin, uPow;
 varying vec3 vDir;
@@ -43,7 +44,7 @@ void main() {
   vec3 c = vec3(0.0);
   for (int i = 0; i < 3; i++) c += skyOne(d, uSunDir[i]) * uSunTint[i] * uSunGain[i];
   c += vec3(0.32, 0.42, 0.75) * uGlow * (1.0 - 0.6 * uCamView);
-  if (uCamView > 0.5) c += vec3(0.8, 0.85, 1.0) * stars(d) * uStars;
+  if (uCamView > 0.5) c += vec3(0.8, 0.85, 1.0) * stars(uStarRot * d) * uStars;
   gl_FragColor = vec4(c, 1.0);
 }`;
 
@@ -77,6 +78,16 @@ async function loadLut() {
   return { tex: t, meta };
 }
 
+// 太陽本體的擺放距離：須在地形（最遠 6.7 km）之外，否則落日會畫在遠山前面；三顆依真實遠近（視半徑大者近）
+// 分層，日食時近的才會整個遮住遠的
+const SUN_DISTANCES = [10000, 15000, 20000];
+
+// 地平座標（three.js：東 = +X、天頂 = +Y、北 = -Z）→ 慣性座標，與 sim/sky.py 的觀測者座標系相同
+export function starMatrix({ omega, lat }, t, out) {
+  const c = Math.cos(omega * t), s = Math.sin(omega * t), cl = Math.cos(lat), sl = Math.sin(lat);
+  return out.set(-s, c * cl, c * sl, c, s * cl, s * sl, 0, sl, -cl);
+}
+
 export class Sky {
   static async create(meta) {
     const s = new Sky();
@@ -92,7 +103,7 @@ export class Sky {
       uniforms: {
         uLut: { value: lut.tex }, uSunDir: { value: [0, 1, 2].map(() => new THREE.Vector3(0, 1, 0)) },
         uSunTint: { value: meta.sun_colors.map((c) => new THREE.Vector3(...c.map((x) => 0.4 + 0.6 * x))) },
-        uSunGain: { value: [0, 0, 0] }, uGlow: { value: 0 }, uStars: { value: 0 }, uCamView: { value: camView },
+        uSunGain: { value: [0, 0, 0] }, uGlow: { value: 0 }, uStars: { value: 0 }, uStarRot: { value: new THREE.Matrix3() }, uCamView: { value: camView },
         uNElev: { value: lut.meta.n_elev }, uEMin: { value: lut.meta.e_min }, uPow: { value: lut.meta.power },
       },
     });
@@ -108,7 +119,7 @@ export class Sky {
     this.cubeScene.add(new THREE.Mesh(geo, this.cubeMat));
     this.cubeRT = new THREE.WebGLCubeRenderTarget(64, { type: THREE.HalfFloatType, generateMipmaps: false });
     this.cubeCam = new THREE.CubeCamera(0.1, 10, this.cubeRT);
-    // 太陽本體：與 Blender 相同，放在 D_SKY = 3000 m，發光強度 40
+    // 太陽本體：發光強度 40（與 Blender 相同）
     this.suns = meta.sun_colors.map((c) => {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16),
         new THREE.MeshBasicMaterial({ color: new THREE.Color(...c).multiplyScalar(40), fog: false }));
@@ -123,10 +134,12 @@ export class Sky {
 
   update(state, camera) {
     const u = this.domeMat.uniforms;
+    starMatrix(this.meta.spin, state.t, u.uStarRot.value);
     for (let i = 0; i < 3; i++) {
       u.uSunDir.value[i].copy(state.sunDir[i]);
       u.uSunGain.value[i] = this.meta.sky_gain * Math.min(state.flux[i], 60);
-      const D = 3000, r = D * Math.tan(state.ang[i]);
+      const rank = state.ang.filter((a, k) => a > state.ang[i] || (a === state.ang[i] && k < i)).length;
+      const D = SUN_DISTANCES[rank], r = D * Math.sin(state.ang[i]);   // 球的視半徑 = asin(r / D)
       this.suns[i].position.copy(state.sunDir[i]).multiplyScalar(D).add(camera.position);
       this.suns[i].scale.setScalar(r);
     }

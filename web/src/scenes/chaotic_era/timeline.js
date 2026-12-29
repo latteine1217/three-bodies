@@ -5,6 +5,7 @@ export class Timeline {
   static async load(url) {
     const t = new Timeline();
     const data = await fetch(url).then((r) => r.json());
+    if (!data.meta.spin) throw new Error('timeline.json 是舊版（缺 spin、t）：請重跑 sim/sky.py 與 export_web.py');
     t.meta = data.meta;
     t.frames = data.frames;
     t.F = data.frames.length;
@@ -26,6 +27,7 @@ export class Timeline {
       out.flux[k] = lerp(a.flux[k], b.flux[k]);
       out.energy[k] = lerp(a.energy[k], b.energy[k]);
     }
+    out.t = lerp(a.t, b.t);
     out.temp = lerp(a.temp, b.temp);
     out.ev = lerp(a.ev, b.ev);
     out.night = lerp(a.night, b.night);
@@ -39,6 +41,17 @@ export class Timeline {
   }
 }
 
+// 介面上的紀元名稱。太陽中心與視半徑都在地平線下時看不見，不算巨日
+const BIG = THREE.MathUtils.degToRad(5);
+const FLYING = Math.asin(0.02 / 1.0);   // 飛星：距離 > 1 模擬單位（sky.py 的 R_SUN、simulate.py 的 R_FAR）
+export function era(s, stableEnd) {
+  if (s.t < stableEnd) return '恆紀元';
+  if (s.ang.some((a, i) => a > BIG && Math.asin(s.sunDir[i].y) + a > 0)) return '亂紀元・巨日';
+  if (s.temp < -1.0) return s.ang.every((a) => a < FLYING) ? '亂紀元・飛星，嚴寒' : '亂紀元・嚴寒';
+  if (s.temp > 0.35) return '亂紀元・酷熱';
+  return '亂紀元';
+}
+
 const _v = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 
@@ -46,6 +59,6 @@ export function newState() {
   return {
     sunDir: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()],
     ang: [0, 0, 0], flux: [0, 0, 0], energy: [0, 0, 0],
-    temp: 0, ev: 0, night: 0, camPos: new THREE.Vector3(), camQuat: new THREE.Quaternion(), lens: 14, frame: 1,
+    t: 0, temp: 0, ev: 0, night: 0, camPos: new THREE.Vector3(), camQuat: new THREE.Quaternion(), lens: 14, frame: 1,
   };
 }

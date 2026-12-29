@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
-import { Timeline, newState } from './timeline.js';
+import { Timeline, newState, era } from './timeline.js';
 import { Sky } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
 import { temp, groundMaterial, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
@@ -13,15 +13,6 @@ import { chunkTerrain, chunkInstances } from '../../engine/chunks.js';
 
 const DIR = 'scenes/chaotic_era/';
 const EXPOSURE_BIAS = -0.35;
-
-function era(f, s) {
-  if (f <= 600) return '恆紀元';
-  const big = Math.max(...s.ang) > THREE.MathUtils.degToRad(5);
-  if (big) return '亂紀元・巨日';
-  if (s.temp < -1.0) return '亂紀元・飛星不動，嚴寒';
-  if (s.temp > 0.35) return '亂紀元・酷熱';
-  return '亂紀元';
-}
 
 export default async function setup({ record: RECORD, W, H, canvas, renderer, scene, camera, say }) {
   say('載入時間軸與天空…');
@@ -204,8 +195,7 @@ export default async function setup({ record: RECORD, W, H, canvas, renderer, sc
     onResize: () => csm.updateFrustums(),
     hud(frame) {
       tl.state(frame, hudState);
-      const tSim = tl.meta.t_sim[0] + (tl.meta.t_sim[1] - tl.meta.t_sim[0]) * (frame - 1) / (tl.F - 1);
-      return { era: era(frame, hudState), clock: `${(frame / tl.meta.fps).toFixed(1)} s ・ 模擬時間 t = ${tSim.toFixed(2)}` };
+      return { era: era(hudState, tl.meta.stable_end), clock: `${(frame / tl.meta.fps).toFixed(1)} s ・ 模擬時間 t = ${hudState.t.toFixed(2)}` };
     },
     // 給 scripts/bench.mjs 做 A/B 剖析用
     debug: { scene, csm, renderer, camera, THREE, opts, composer },

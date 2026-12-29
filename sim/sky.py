@@ -6,8 +6,10 @@
   flux   (F,3)    照度，以片中恆紀元段落的照度中位數為 1
   temp   (F,)     地表溫度指標 = log10(熱慣性平滑後的地面照度 / 恆紀元平均)
   t      (F,)     對應的模擬時間
+  spin   (2,)     自轉角速度 [rad/模擬單位] 與觀測者緯度 [rad]；網頁以此讓星空隨自轉轉動
+  stable_end      恆紀元結束的模擬時間
 
-時間窗：30 個模擬單位約含 85 個太陽日；要讓太陽每幀只移動 1~2°，90 秒只容得下約 10 天，
+時間窗：30 個模擬單位約含 42 個恆星日（主星升起 35 次）；要讓太陽每幀只移動 1~2°，90 秒只容得下約 14 個恆星日，
 故只取 [--t-start, --t-end] 這段（預設涵蓋恆紀元尾聲 → 被甩出 → 飛星冰封 → 巨日回歸）。
 
 時間重映射：每幀推進的模擬時間，取決於天空中可見太陽的角速度（地平線下的太陽不計），
@@ -139,7 +141,8 @@ def main():
 
     out = ROOT / "data" / f"{a.data}_sky.npz"
     np.savez(
-        out, dir=dir_f, ang_r=ang_r[idx], flux=flux[idx], temp=temp[idx], t=t_f, mass=m
+        out, dir=dir_f, ang_r=ang_r[idx], flux=flux[idx], temp=temp[idx], t=t_f, mass=m,
+        spin=np.array([omega, lat]), stable_end=a.stable_end,
     )
     print(f"=== Wrote {out} ===")
 
