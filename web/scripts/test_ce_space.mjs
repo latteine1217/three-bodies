@@ -1,4 +1,4 @@
-// 亂紀元太空視角測試：切換來回地面畫面不變、天體位置與模擬資料一致、兩視角共用時間、缺檔報錯、主控台乾淨、效能。
+// 亂紀元太空視角測試：切換來回地面畫面不變、天體位置與模擬資料一致、兩視角共用時間、起始視角、快捷鍵、慣性清除、缺檔報錯、主控台乾淨、效能。
 // 用法：node scripts/test_ce_space.mjs [截圖輸出資料夾]（需 dev server 與 data/frames_dense.npz；HC_URL 可指定位址）
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,6 +29,13 @@ const FRAMES = [300, 896, 1700];   // 恆紀元、巨日、飛星
     return frames.map((f) => { d.setView('ground'); const a = shot(f); d.setView('space'); const s = shot(f); shot(f + 200); d.setView('ground'); return { same: shot(f) === a, differs: s !== a }; });
   }, FRAMES);
   check('切換來回地面畫面逐像素相同（錄影）', r.every((x) => x.same && x.differs), JSON.stringify(r));
+
+  // 1b. ?view=space 錄影：開頁即為太空，且與從地面切過去的畫面相同
+  const q = await open('&record&view=space&w=1280&h=720');
+  const shot = (page, view) => page.evaluate(([f, v]) => { if (v) window.trisolaris.debug.setView(v); window.trisolaris.renderFrame(f); return document.querySelector('#view').toDataURL(); }, [896, view]);
+  const direct = await shot(q), viaSwitch = await shot(p, 'space'), ground = await shot(p, 'ground');
+  check('?view=space 錄影起始視角', direct === viaSwitch && direct !== ground, `與切換到太空相同 ${direct === viaSwitch}，與地面不同 ${direct !== ground}`);
+  await q.close();
 
   // 2. 天體位置：以 Python 直接讀 npz（不經 orbits.bin），比世界座標與 1080p 投影
   const got = await p.evaluate((frames) => { const T = window.trisolaris, d = T.debug, S = d.space; d.setView('space');
@@ -112,6 +119,62 @@ print(json.dumps([[[np.interp(q,t,y[:,b*3+k]) for k in range(3)] for b in range(
   const ms = await p.evaluate(() => { const D = window.trisolaris.debug, gl = D.renderer.getContext(), px = new Uint8Array(4), sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     D.setView('space'); window.trisolaris.renderFrame(900); sync(); const t = performance.now(); for (let i = 0; i < 120; i++) window.trisolaris.renderFrame(900 + i); sync(); const r = (performance.now() - t) / 120; D.setView('ground'); return r; });
   check('太空視角 1080p ≥ 60 fps', ms < 1000 / 60, `${ms.toFixed(1)} ms/幀（${(1000 / ms).toFixed(0)} fps）`);
+  await p.close();
+}
+
+// 5b. 互動 ?view=space 開頁，之後測太空視角的快捷鍵、慣性、#mode 鎖定、回地面首幀的環境光
+{
+  const p = await open('&view=space&frame=300');
+  await p.waitForFunction(() => document.querySelector('#fps').textContent);
+  const settle = () => p.waitForTimeout(700);
+  const ui = () => p.evaluate(() => { const c = document.body.classList; return { space: c.contains('space'), free: c.contains('free'), btn: document.querySelector('#view-toggle').textContent,
+    orbit: window.trisolaris.debug.space.controls.enabled, trails: document.querySelector('#trails').textContent, speed: +document.querySelector('#speed').value }; });
+  const u0 = await ui();
+  await p.keyboard.press('KeyV'); await settle();
+  const u1 = await ui();
+  check('?view=space 互動起始視角', u0.space && u0.orbit && u0.btn.includes('回到地面') && !u1.space && !u1.orbit && u1.btn.includes('從太空看'), `開頁「${u0.btn}」→ 按 V「${u1.btn}」`);
+  await p.keyboard.press('KeyV'); await settle();
+
+  // T：按鈕文字與軌跡 shader 的 uFull 都要切換，再按一次還原
+  const full = () => p.evaluate(() => { const v = new Set(); for (const s of window.trisolaris.debug.space.composer.passes) s.scene?.traverse((o) => { const u = o.material?.uniforms?.uFull; if (u) v.add(u.value); }); return [...v].join(); });
+  const t = [];
+  for (let i = 0; i < 3; i++) { if (i) await p.keyboard.press('KeyT'); t.push(`${(await ui()).trails}=${await full()}`); }
+  check('T 鍵切換軌跡模式', t.join() === '整段軌跡 (T)=0,近期軌跡 (T)=1,整段軌跡 (T)=0', t.join(' → '));
+
+  // [ ]：選單與實際播放速率都要改變
+  const rate = async () => { const s = () => p.evaluate(() => [performance.now(), +document.querySelector('#time').value]);
+    const a = await s(); await p.waitForTimeout(800); const c = await s(); return (c[1] - a[1]) / (c[0] - a[0]) * 1000; };
+  const v0 = (await ui()).speed, r0 = await rate();
+  await p.keyboard.press('BracketRight'); const v1 = (await ui()).speed, r1 = await rate();
+  await p.keyboard.press('BracketLeft'); await p.keyboard.press('BracketLeft'); const v2 = (await ui()).speed, r2 = await rate();
+  const near = (r, v) => Math.abs(r / r0 / (v / v0) - 1) < 0.2;
+  check('太空視角 [ ] 變速', v1 > v0 && v2 < v0 && near(r1, v1) && near(r2, v2), `${v0}× ${r0.toFixed(1)}、${v1}× ${r1.toFixed(1)}、${v2}× ${r2.toFixed(1)} 幀/秒`);
+
+  // 拖曳放開後仍在滑行時離開太空：離開當下鏡頭不跳，切回後不再漂移。同一個 evaluate 內同步執行，不受動畫迴圈影響
+  await p.keyboard.press('KeyP');
+  await p.mouse.move(500, 300); await p.mouse.down(); await p.mouse.move(800, 340, { steps: 4 }); await p.mouse.up();
+  const m = await p.evaluate(() => { const T = window.trisolaris, D = T.debug, cam = D.space.camera.position, f = +document.querySelector('#time').value;
+    const a = cam.clone(); T.renderFrame(f); const glide = cam.distanceTo(a), c = cam.clone();
+    D.setView('ground'); T.renderFrame(f); const jump = cam.distanceTo(c);
+    D.setView('space'); for (let i = 0; i < 30; i++) T.renderFrame(f); return { glide, jump, drift: cam.distanceTo(c) }; });
+  check('離開太空視角清掉拖曳慣性', m.glide > 1e-3 && m.jump < 1e-9 && m.drift < 1e-6, `離開前每幀滑 ${m.glide.toExponential(1)}，離開時跳 ${m.jump.toExponential(1)}，切回後漂移 ${m.drift.toExponential(1)}`);
+
+  // #mode 按鈕：兩個方向的淡出期間與太空中都無效，回到地面後恢復
+  const click = (fading) => p.evaluate((v) => { if (v) dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' })); document.querySelector('#mode').click(); return document.body.classList.contains('free'); }, fading);
+  const locked = [await click(false), await click(true)]; await settle();
+  locked.push(await click(true)); await settle();
+  await p.keyboard.press('KeyV'); await settle();
+  const works = [await click(false), await click(false)];
+  check('太空與淡出期間 #mode 無效、地面有效', !locked.some(Boolean) && works[0] && !works[1], `自由視角：太空中 ${locked[0]}、淡出到地面 ${locked[1]}、淡出到太空 ${locked[2]}；地面按兩次 ${works}`);
+
+  // 回地面首幀就重算環境光：envEvery = 3，連試 3 次涵蓋計數器的每個相位；對照組不切換，3 幀只算 1 次
+  const env = await p.evaluate(() => { const T = window.trisolaris, D = T.debug, orig = D.sky.renderCube; let n = 0;
+    D.sky.renderCube = function (...a) { n++; return orig.apply(this, a); };
+    const count = (f) => { n = 0; T.renderFrame(f); return n; };
+    const first = [0, 1, 2].map(() => { D.setView('space'); T.renderFrame(896); D.setView('ground'); return count(896); });
+    const plain = [0, 1, 2].map(() => count(896));
+    D.sky.renderCube = orig; return { first, plain }; });
+  check('回地面首幀即重算環境光', env.first.join() === '1,1,1' && env.plain.reduce((a, c) => a + c) === 1, `切回首幀 ${env.first}；未切換連續 3 幀 ${env.plain}`);
   await p.close();
 }
 check('主控台無錯誤', errs.length === 0, errs.slice(0, 3).join('｜') || '0 則');

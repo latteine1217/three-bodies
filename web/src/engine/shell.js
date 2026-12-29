@@ -24,6 +24,8 @@ export function start(sc, { camera, renderer, initialFrame }) {
     if (cin) player.disable();
     else player.enable(camera);
   };
+  // C 鍵與 #mode 按鈕共用：太空視角與淡出期間鎖住，否則會在換場後凍結成自由視角、回地面時不是原本的電影鏡頭
+  const toggleMode = () => { if (!inSpace && !target) setMode(!cinematic); };
   // 太空／地面視角：畫面淡出到黑、換場、再淡入；時間軸不動。太空視角期間凍結第一人稱，回地面時停在原處
   const { view } = sc, viewBtn = $('#view-toggle'), canvas = $('#view');
   let inSpace = view?.get() === 'space', target = inSpace, fade = 0;
@@ -55,7 +57,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
   const setPlaying = (p) => { playing = p; playBtn.textContent = p ? '暫停' : '播放'; };
 
   playBtn.onclick = () => setPlaying(!playing);
-  modeBtn.onclick = () => setMode(!cinematic);
+  modeBtn.onclick = toggleMode;
   modeBtn.hidden = !player;
   speedSel.onchange = () => { speed = +speedSel.value; };
   slider.oninput = () => { frame = +slider.value; };
@@ -66,7 +68,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
   }
   addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;   // 場景面板的輸入框
-    if (e.code === 'KeyC') { if (!inSpace && !target) setMode(!cinematic); }
+    if (e.code === 'KeyC') toggleMode();
     else if (e.code === 'KeyV') { if (!e.repeat) toggleView(); }
     else if (e.code === 'KeyP') setPlaying(!playing);
     else if (e.code === 'BracketRight') { speedSel.selectedIndex = Math.min(speedSel.length - 1, speedSel.selectedIndex + 1); speedSel.onchange(); }
