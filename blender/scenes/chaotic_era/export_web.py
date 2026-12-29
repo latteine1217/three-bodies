@@ -7,6 +7,7 @@
   rocks.glb       12 種岩塊形狀（Rock<k>，6 種 × 遠景 subdiv 3／近景 subdiv 4）
   rocks.bin       各實例的 4x4 變換（float32、column-major、three.js 座標），依形狀排序；數量見 timeline meta
                   （GN 實例不會被 glTF 匯出器輸出，故從 depsgraph 取出）
+  terrain_maps.bin  2048² × 3 層 RGBA8：±1536 m 俯視圖、±64 m 俯視圖（法線 xy、積沙、凹處）、可重複的龜裂網（見 terrain.py）
   timeline.json   逐幀：太陽方向／視半徑／照度／光源強度、溫度、曝光 EV、星空與氣輝強度、相機
 座標一律轉成 three.js（Y 向上）：Blender (x, y, z) → (x, z, -y)。
 動畫資料直接從 .blend 逐幀取值，確保與 EEVEE 版（v4）同一幀完全對齊。
@@ -27,11 +28,20 @@ from common.web import C, copy_textures, export_instances, to3  # noqa: E402
 
 ROOT = bp.ROOT
 OUT = web_scene_dir("chaotic_era")
+MAP_HALF = (bp.terrain.HALF, 64.0)  # 俯視貼圖涵蓋的半寬［公尺］
 
 
 def export_rocks():
     """回傳各形狀的實例數。"""
     return export_instances("Ground", OUT, "rocks", "Rock")
+
+
+def export_maps():
+    """地形俯視貼圖與龜裂網。高度場是確定性的，重算即與 .blend 內的網格一致。"""
+    ter = bp.terrain.Terrain()
+    maps = [ter.maps(half, 2048) for half in MAP_HALF] + [bp.terrain.crack_map(2048)]
+    np.stack(maps).tofile(OUT / "terrain_maps.bin")
+    print(f"=== terrain_maps.bin {len(maps)} layers ===")
 
 
 def export_glb():
@@ -59,8 +69,7 @@ def export_timeline(rock_counts, data="frames"):
     F = len(sky["t"])
     dirs, flux = sky["dir"], sky["flux"]
     elev = np.arcsin(np.clip(dirs[..., 2], -1, 1))
-    daylight = (np.minimum(flux, 20) * bp.smoothstep(np.degrees(elev), -10, 3)).sum(1)
-    night = np.clip(1 - daylight / 0.3, 0, 1)
+    night = bp.night_amount(flux, np.degrees(elev))
     cam = scene.camera
     lights = [bpy.data.objects[f"SunLight{i + 1}"].data for i in range(3)]
     frames = []
@@ -73,6 +82,7 @@ def export_timeline(rock_counts, data="frames"):
             "ang": [round(float(a), 5) for a in sky["ang_r"][f - 1]],
             "flux": [round(float(x), 4) for x in flux[f - 1]],
             "energy": [round(lt.energy, 4) for lt in lights],  # 含地平線淡出
+            "t": round(float(sky["t"][f - 1]), 6),  # 幀與模擬時間不成線性（見 sky.py 時間重映射）
             "temp": round(float(sky["temp"][f - 1]), 4),
             "ev": round(scene.view_settings.exposure, 4),
             "night": round(float(night[f - 1]), 4),
@@ -81,9 +91,11 @@ def export_timeline(rock_counts, data="frames"):
         })
     meta = {
         "fps": bp.FPS, "frames": F, "t_sim": [float(sky["t"][0]), float(sky["t"][-1])],
+        "spin": {"omega": float(sky["spin"][0]), "lat": float(sky["spin"][1])}, "stable_end": float(sky["stable_end"]),
         "sun_colors": bp.SUN_COLORS, "sun_light_gain": bp.SUN_LIGHT_GAIN, "sky_gain": bp.SKY_GAIN,
         "night_glow": bp.NIGHT_GLOW, "haze_length": bp.HAZE_LENGTH, "sensor_width_mm": cam.data.sensor_width,
-        "shot_len": bp.SEG_LEN, "rock_counts": rock_counts,
+        "shots": bp.shot_ranges(F), "rock_counts": rock_counts,
+        "terrain_maps": {"half": MAP_HALF, "crack_tile": bp.terrain.CRACK_TILE, "crack_cells": bp.terrain.CRACK_CELLS},
         "pendulum": {"period_s": 4.0, "amp_deg": 32, "phase_step": 2.1},  # 與 build_pendulums 一致
     }
     path = OUT / "timeline.json"
@@ -96,6 +108,7 @@ def main():
     counts = export_rocks()
     export_timeline(counts)  # 先取動畫（export_glb 會清掉擺錘動畫）
     export_glb()
+    export_maps()
     copy_textures()
 
 

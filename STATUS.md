@@ -21,15 +21,17 @@
 4. 俯瞰（副產品）：`blender/scenes/orbit_overview/build.py`，同樣參數 → `renders/draft_figure8.mp4`
 5. 互動網頁（three.js，`web/`）：
    - 匯出（場景改了才需重跑）：`blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py`
-     → `web/public/scenes/chaotic_era/`（scene.glb、rocks.glb＋rocks.bin、timeline.json）與 `web/public/common/textures/`；
+     → `web/public/scenes/chaotic_era/`（scene.glb、rocks.glb＋rocks.bin、terrain_maps.bin、timeline.json）與 `web/public/common/textures/`；
      `blender --background --factory-startup --python blender/tools/export_sky_lut.py` → `web/public/common/sky_lut.*`
    - 貼圖：Poly Haven CC0 2k（diff / nor_gl / rough）放在 `assets/textures/<id>/`：sandy_gravel_02、dry_ground_01、
-     worn_rock_natural_01、sandstone_blocks_05、rock_face；人列計算機另用 dirt、excavated_soil_wall、dark_wood、
+     worn_rock_natural_01、sandstone_blocks_05、rock_face、
+     rock_boulder_cracked（龜裂地殼）、cliff_side（層理岩壁）、rock_face_03（岩塊）；人列計算機另用 dirt、excavated_soil_wall、dark_wood、
      clay_roof_tiles_02、concrete_layers（夯土）、brick_wall_08、pavement_01、grey_roof_tiles_02、oak_wood_planks、
      aerial_grass_rock、brown_mud_dry（不進 git）。
    - 開發：`cd web && npx -y pnpm@9 install && npx vite` → http://localhost:5173（場景選單；?scene=<id> 直接進入）
      （P 播放、C 切自由視角、[ ] 變速）。不可直接開 index.html（file:// 無法載入模組）。
-   - 錄影：`node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --out ../renders/web_frames`，再 ffmpeg 合成
+   - 錄影：`node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --mb 8 --out ../renders/web_frames`，再 ffmpeg 合成
+     （磁碟小：依鏡頭分段錄，每段壓成 mp4 後刪 PNG，最後 concat；RGB → yuv420p 指定 bt709）
    - 測試：`node scripts/walk_test.mjs DIR [scene]`（自由視角走/跑/跳）、`node scripts/bench.mjs [W H 幀]`（交錯 A/B 剖析）
    - 重構驗收：網頁算圖與 Blender 匯出都是確定性的（同輸入逐像素／逐位元組相同），重構後以 PSNR = inf 與 cmp 驗證。
 6. 人列計算機：
@@ -323,12 +325,43 @@
       1650 38.3、2160 35.0、2760 27.6、3000 36.8、3500 33.4 ms。lod phi 0° 仍 17.9%。
       v8 已錄：renders/web_human_computer_v8.mp4（122 s、3660 幀，分 5 段約 29 分鐘，騎兵段 mb 16）；剪輯點 2640/2641、2880/2881 乾淨，騎兵掠過無階梯重影。
       關鍵幀在 renders/v8_preview/final/。使用者看過 v8 表示「差不多了」，v7 已刪。
+    - 參考電視劇劇照（2026-12-29，使用者提供 13 張，存 renders/ref_tv_human_computer/）：構圖、佈景、人物與場景貼圖參考劇照，
+      敘述維持小說。因此不採用燈球（維持黑白旗、內存多色旗）與夜間大殿；金字塔依小說是觀看處，不放在中央 CPU。分三階段，每階段先給使用者看預覽：
+      (1) w-hc-tv-board（分支 agent/hc-tv-board，進行中）：橘褐沙塵、電路板式排列、軍陣配色，預覽 renders/tv_preview/board/；
+      (2) 建築：觀台擴成東方樣式大金字塔、垛口與紅毯等佈景；(3) 近景士兵與文士重做、依新場景重排構圖，錄 v9。
 - 亂紀元打磨（2026-12-29 使用者：回頭修三體運動的場景＝亂紀元；重點：畫面質感、運鏡與節奏、物理與天象正確性）：
   先派 w-ce-physics（稽核 sim／sky／timeline，明確錯誤直接修，內容取捨列選項給使用者）與 w-ce-look（網頁外觀，比照人列計算機，
   前後對照在 renders/ce_preview/）。運鏡等物理稽核的內容決定後再派。
   稽核修 7 項（星空改慣性座標隨自轉、太陽依遠近分層、每幀時間寫進 timeline 等）；外觀 9 項（太陽 shader、沙塵層、星點、霜、熔岩、風化、錄影 mb/景深）。
   使用者決定：恆紀元只調自轉速度（不重搜軌道）、飛星遠時只畫亮核、夜間星速減半（sky.py 夜間密度下限 Ω）、星星依總照度淡出；
-  三日凌空維持不做（8 字形做不到）、尺度與太陽顏色維持。兩分支在 agent/ce-physics 合併中，同一 worker 接續上述決定與審查 3 項。
+  三日凌空維持不做（8 字形做不到）、尺度與太陽顏色維持。已合併（審查 approve）：自轉 1.72（恆紀元結霜 137→6 幀、主星日出 2→3 次）、夜間星速 2.60°/幀（A 抵銷 D，只慢 20%）、
+  飛星距離 1.0~1.6 平滑縮成 0.09° 亮核、星星照度 2%~12% 淡出、太陽 24/36/48 km、錄影景深只作用 3 m 內且子幀鏡頭不動。
+  gitignored 素材已換新（scene.glb、timeline.json、frames_sky.npz、renders/pov_frames.blend；舊 blend 改名 pov_frames_pre_ce.blend）。
+  夜景試錄 renders/ce_night_test.mp4（幀 430~729，mb 8，567 ms/幀）：星星呈短星軌，不閃。待辦：運鏡（朝金字塔的鏡頭被前景岩塊擋住）與整段錄影。
+  使用者（2026-12-29）：「貼圖太糟了，參考 ref_tv_human_computer 裡面的地形」（renders/ref_tv_human_computer/，使用者提供的參考圖，只取地形整體特徵）。
+  派 w-ce-terrain：侵蝕丘陵與台地、岩脊與溝、遠山多層剪影、依坡度混合岩面／龜裂地殼／積沙；前後對照 renders/ce_preview/terrain/。運鏡等地形定案後再派。
+  地形完成（agent/ce-terrain 3fbe94b，審查中）；使用者：「新版非常棒，維持現在的藍天，但太陽很近應該不會是藍天」。
+  派 w-ce-giantsky：巨日時日暈隨視半徑擴大、天空依照度與溫度去飽和偏暖白、揚塵隨溫度；恆紀元白晝與日落維持。
+  地形重做（agent/ce-terrain，2026-12-29，參考 ref_tv_human_computer 的地形）：高度場改由 `blender/scenes/chaotic_era/terrain.py`（純 numpy，
+  確定性）產生：遠山三圈＋±1536 m 水滴侵蝕丘陵與台地＋近景岩脊；地標處整平並留視線走廊（terrain.PADS，地標換方位時 build 會報錯）。
+  網頁材質改為岩壁／龜裂地殼／積沙三層，溝與階的法線取自 terrain_maps.bin，熔岩沿同一張龜裂網。Blender 版材質未改（EEVEE 預覽仍是舊貼圖）。
+  前後對照 renders/ce_preview/terrain/。
+  地形（4 項審查修正）與巨日天空（3 項審查修正）已合併主線（40c94f4），npm test 與 test_ce_look 全過；新貼圖 rock_boulder_cracked、cliff_side、rock_face_03，
+  terrain_maps.bin（50 MB）已複製；舊 blend 改名 renders/pov_frames_pre_terrain.blend。
+  使用者（2026-12-30）：不要一直轉視角，焦距維持約 14mm 超廣角。派 w-ce-camera：6~10 個 15~30 s 長鏡、同鏡不甩、統一 14mm、修 night f868 跳變，
+  錄整段 renders/web_chaotic_era_v2.mp4。
+  運鏡重做（agent/ce-camera，2026-12-30，使用者：「不要一直轉視角」「維持超廣角 14mm 左右」）：18 個 5 s 鏡頭改為 6 個 14~16 s 長鏡，
+  焦距全片 14 mm、無手持晃動，只有緩推／橫移／升降／極緩搖攝（≤ 0.8°/s）。分鏡表在 build.py 的 SHOTS；東向鏡拍升起與巨擺、西向鏡拍落下與金字塔。
+  地標方位改取自 terrain.PADS（不再由鏡頭反推）。timeline.json 的 meta.shot_len 改為 meta.shots（[起, 訖] 幀），舊檔拒載。
+  night 改為各太陽照度先封頂再乘暮光權重（-18° 起算），夜間曝光 dark 移到 timeline.js 並做 ±4 幀平均（單幀最大跳變 2.0 → 0.2 EV）。
+  整段錄影 renders/web_chaotic_era_v2.mp4（取代「待辦：運鏡與整段錄影」），每鏡預覽 renders/ce_preview/camera/，關鍵幀 renders/ce_preview/final/。
+  已合併主線；舊 blend 改名 renders/pov_frames_pre_camera.blend。
+  運鏡因使用者趕時間先合併，事後審查（diff db33e3e..39de15e）approve，無可行動問題。
+  使用者看過 v2：「好非常多，我很滿意」。下一步：網頁加入太空視角／地面視角切換（共用時間軸，orbits.bin 由 frames_dense 匯出），派 w-ce-space。
+  太空視角已合併：V 鍵或右上角按鈕切換；太空視角可拖曳旋轉、滾輪縮放、F 跟隨行星、T 整段軌跡；太陽放大 2.5 倍、行星示意大小（畫面有標示）。
+  資料：`uv run python sim/orbits.py`（重跑 sky.py 後必須跟著重跑）→ web/public/scenes/chaotic_era/orbits.bin（gitignored）與 orbits.json。
+  測試：`node scripts/test_ce_space.mjs`（16 項）。錄太空版：`node scripts/shoot.mjs --view space ...`。事後審查 approve，3 項 Minor（離開時清慣性、淡出期間鎖自由視角按鈕、補測試）已修並合併，test_ce_space 23 項。
+  自轉數字（供解說）：Ω = 11.78 rad/模擬單位 = 1.72 × 恆紀元公轉角速度 6.85；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
       土襯散水；石踏步逐級（踏板挑出、垂帶石欄）；檐下望板、圓檐椽＋方飛椽、大連檐、瓦當，正脊與垂脊加鴟尾；

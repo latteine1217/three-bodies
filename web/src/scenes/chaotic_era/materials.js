@@ -5,73 +5,192 @@ import { tex, hook as baseHook } from '../../engine/shaderlib.js';
 
 // 地表溫度（結霜／焦黑／熔岩），本場景所有材質共用
 export const temp = { value: 0 };
+// 近地沙塵（與 engine/sky.js 的 uDust 同一組數值）、岩塊落地陰影（index.js 啟動時烘一次）
+export const dust = { value: new THREE.Vector4(0, 80, 0, 0) };
+export const contact = { map: { value: null }, half: { value: 64 }, on: { value: 1 } };
 const TEMP = {
-  uniforms: { uTemp: temp },
-  glsl: /* glsl */ `uniform float uTemp;
+  uniforms: { uTemp: temp, uDust: dust },
+  glsl: /* glsl */ `uniform float uTemp; uniform vec4 uDust;
 // 溫度 → 冰封程度、灼燒程度（與 temperature_bands 相同區間）
 float coldBand() { return mapr(uTemp, -0.3, -1.2); }
 float hotBand() { return mapr(uTemp, 0.25, 0.65); }
-vec3 weather(vec3 c, vec3 burnt) { c = mix(c, vec3(0.8, 0.88, 0.95), coldBand()); return mix(c, burnt, hotBand()); }
+// 霜：先積在朝上、凹處與雜訊較高的地方，完全冰封時仍露出約兩成原本的材質（全白一片會失去質感）
+// up = 朝上程度、cavity = 0~1 凹處；回傳覆蓋率
+float frostCover(vec3 P, float up, float cavity) {
+  float cold = coldBand(); if (cold <= 0.0) return 0.0;
+  float n = 0.55 * fbm(P * 0.35, 4) + 0.45 * fbm(P * 2.7 + 11.0, 3);
+  float v = 0.42 * n + 0.30 * cavity + 0.40 * up;
+  return smoothstep(1.02 - 0.62 * cold, 1.22 - 0.62 * cold, v + 0.12) * min(1.0, cold * 3.0);
+}
+vec3 frostCol(vec3 P) { return mix(vec3(0.50, 0.62, 0.74), vec3(0.84, 0.89, 0.93), fbm(P * 0.9 + 5.0, 4)); }
+float lum3(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 `,
+  // 空氣透視：整層薄霧（uHazeLength）＋近地沙塵（指數高度分布的解析積分，濃度隨大尺度雜訊起伏）。顏色取視線方向的天空，
+  // 地平線以下取地平線（y = 0）：與 sky.js 在地平線的沙塵色相同，遠景沒有切邊
+  fog: /* glsl */ `
+{
+  vec3 toFrag = vWPos - cameraPosition; float fd = length(toFrag); vec3 fdir = toFrag / fd;
+  float hx = toFrag.y / uDust.y;
+  float hInt = abs(hx) < 1e-3 ? 1.0 : (1.0 - exp(-hx)) / hx;
+  float tau = uDust.x * fd * exp(-max(cameraPosition.y, 0.0) / uDust.y) * hInt * (0.55 + 0.9 * vnoise(vec3(vWPos.xz * 0.006, uDust.z)));
+  vec3 fc = textureLod(uSkyCube, vec3(fdir.x, max(fdir.y, 0.0), fdir.z), 0.0).rgb;
+  gl_FragColor.rgb = mix(fc, gl_FragColor.rgb, exp(-fd / uHazeLength - tau));
+}`,
 };
 const hook = (mat, csm, fn, key) => baseHook(mat, csm, fn, key, TEMP);
 
 // ---------------------------------------------------------------- 地表
-export function groundMaterial(csm, aniso) {
+// 三層材質依坡度與地形貼圖混合：岩壁（cliff_side，側向投影、水平層理）、龜裂地殼（rock_boulder_cracked）、積沙（sandy_gravel_02）。
+// maps：export_web.py 的 terrain_maps.bin（第 0、1 層 = 俯視法線 xy／積沙／凹處，第 2 層 = 可重複的龜裂網），meta 見 timeline
+export const MAPS_BYTES = 2048 * 2048 * 3 * 4;
+export function terrainMaps(buf, aniso) {
+  const t = new THREE.DataArrayTexture(new Uint8Array(buf), 2048, 2048, 3);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = aniso;
+  t.needsUpdate = true;
+  return t;
+}
+
+export function groundMaterial(csm, aniso, maps, meta) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
+  // 各向異性 8：地面多為掠射角，16 與 8 在畫面上看不出差別
+  const a = Math.min(8, aniso);
   const u = {
-    sandD: { value: tex('sandy_gravel_02', 'diff', aniso) }, sandR: { value: tex('sandy_gravel_02', 'rough', aniso) },
-    sandN: { value: tex('sandy_gravel_02', 'nor_gl', aniso) },
-    dryD: { value: tex('dry_ground_01', 'diff', aniso) }, dryR: { value: tex('dry_ground_01', 'rough', aniso) },
-    dryN: { value: tex('dry_ground_01', 'nor_gl', aniso) },
+    sandD: { value: tex('sandy_gravel_02', 'diff', a) }, sandN: { value: tex('sandy_gravel_02', 'nor_gl', a) },
+    crustD: { value: tex('rock_boulder_cracked', 'diff', a) }, crustN: { value: tex('rock_boulder_cracked', 'nor_gl', a) },
+    cliffD: { value: tex('cliff_side', 'diff', a) }, cliffN: { value: tex('cliff_side', 'nor_gl', a) },
+    tMaps: { value: maps },
+    uMapSize: { value: new THREE.Vector3(2 * meta.half[0], 2 * meta.half[1], meta.crack_tile) },
   };
+  Object.assign(u, { uContact: contact.map, uContactHalf: contact.half, uContactOn: contact.on });
   return hook(mat, csm, (shader) => {
     Object.assign(shader.uniforms, u);
     shader.fragmentShader = shader.fragmentShader
       .replace('//__MAT_DECL__', `
-uniform sampler2D sandD, sandR, sandN, dryD, dryR, dryN;
-float rippleH(vec3 p, float zone) {   // Blender Wave（bands X, scale 0.9, distortion 6, detail 3）
-  float n = p.x * 0.9 * 20.0 + 6.0 * (fbm(p * 0.9, 3) * 2.0 - 1.0);
-  return (0.5 + 0.5 * sin(n)) * zone;
-}`)
+uniform sampler2D uContact; uniform float uContactHalf, uContactOn;
+uniform sampler2D sandD, sandN, crustD, crustN, cliffD, cliffN;
+uniform highp sampler2DArray tMaps; uniform vec3 uMapSize;
+// 取樣一層貼圖（顏色＋法線）並依權重 w 累加，w = 0 不取樣。p 為世界公尺、px / py 為其螢幕導數；貼圖轉 ang、一張 size 公尺。
+// 尺度必須是常數：把 size 寫成隨相機距離變化的話，鏡頭一動貼圖就在地面上滑動。法線轉回世界軸向後才能混合
+void layer(sampler2D tD, sampler2D tN, vec2 p, vec2 px, vec2 py, float ang, float size, vec2 off, float w, inout vec3 c, inout vec3 n) {
+  if (w <= 0.0) return;
+  mat2 R = rot2(ang); vec2 uv = R * p / size + off, dx = R * px / size, dy = R * py / size;
+  c += w * textureGrad(tD, uv, dx, dy).rgb;
+  vec3 t = textureGrad(tN, uv, dx, dy).rgb * 2.0 - 1.0;
+  n += w * vec3(rot2(-ang) * t.xy, t.z);
+}
+// 風紋（Blender Wave：bands X、scale 0.9、distortion 6）高度沿 x 的斜率；扭曲項變化慢，斜率只取主波
+float rippleSlope(vec3 p) { return 9.0 * cos(p.x * 18.0 + 6.0 * (fbm(p * 0.9, 3) * 2.0 - 1.0)); }`)
       .replace('#include <map_fragment>', `
   vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y);          // Blender 座標（Z 向上）
-  vec2 uv = P.xy;
-  vec2 uvA = uv / 2.53;
-  vec2 uvB = rot2(0.9) * (uv / (2.53 * 3.1)) + vec2(0.37, 0.71);   // 同圖大尺度旋轉再取樣，消除重複
-  vec2 uvC = rot2(0.4) * (uv / 4.0);
-  float vari = mapr(fbm(P * 0.12, 4), 0.35, 0.65);
-  float crackZone = mapr(fbm(P * 0.012, 4), 0.58, 0.63);   // 零星乾裂泥地
-  vec3 col = mix(texture2D(sandD, uvA).rgb, texture2D(sandD, uvB).rgb, vari);
-  col = mix(col, texture2D(dryD, uvC).rgb * vec3(1.05, 0.78, 0.6), crackZone);
-  float m = fbm(P * 0.004, 4);
-  col *= mix(vec3(1.05, 0.95, 0.9), vec3(0.72, 0.62, 0.58), mapr(m, 0.3, 0.7));   // 250 m 尺度色調起伏
-  float gRough = mix(mix(texture2D(sandR, uvA).r, texture2D(sandR, uvB).r, vari), texture2D(dryR, uvC).r, crackZone);
-  vec3 nTex = mix(mix(texture2D(sandN, uvA).rgb, texture2D(sandN, uvB).rgb, vari), texture2D(dryN, uvC).rgb, crackZone) * 2.0 - 1.0;
+  float dist = length(vWPos - cameraPosition), pxl = max(length(dFdx(P.xy)), length(dFdy(P.xy)));
+  // --- 俯視地形圖：近圖 6 cm、中圖 1.5 m 一格；網格頂點間的溝與階在這裡補回來
+  float ext = max(abs(P.x), abs(P.y));
+  float inNear = 1.0 - smoothstep(0.80, 0.97, ext * 2.0 / uMapSize.y), inMid = 1.0 - smoothstep(0.80, 0.97, ext * 2.0 / uMapSize.x);
+  vec4 tm = mix(texture(tMaps, vec3(P.xy / uMapSize.x + 0.5, 0.0)), texture(tMaps, vec3(P.xy / uMapSize.y + 0.5, 1.0)), inNear);
+  vec3 nMap = vec3(tm.x * 2.0 - 1.0, 0.0, -(tm.y * 2.0 - 1.0)); nMap.y = sqrt(max(1.0 - dot(nMap, nMap), 0.02));
+  vec3 Ng = normalize(mix(normalize(vWNormal), nMap, inMid));
+  float relief = mix(0.5, tm.w, inMid), openness = mapr(relief, 0.22, 0.62);
+  // --- 分層：坡度 → 岩壁；淤積與凹處 → 沙；其餘是地殼
+  float n1 = fbm(P * 0.11, 4), n2 = fbm(vec3(P.xy * 0.011, 3.0), 4);
+  float slope = 1.0 - Ng.y;
+  float rock = smoothstep(0.035, 0.16, slope + (n1 - 0.5) * 0.10 + (relief - 0.5) * 0.12);
+  float sand = mapr(tm.z * inMid + (n1 - 0.5) * 1.1 + (n2 - 0.5) * 1.3, 0.06, 0.42) * (1.0 - rock);
+  float farT = smoothstep(25.0, 160.0, dist);          // 遠處淡到放大的同一張圖，不露重複；兩個尺度都固定
+  // --- 沙
+  float vari = mapr(n1, 0.35, 0.65);
+  vec2 dPx = dFdx(P.xy), dPy = dFdy(P.xy);
+  vec3 cSand = vec3(0.0), nSand = vec3(0.0), cCrust = vec3(0.0), nCrust = vec3(0.0), cRock = vec3(0.0), tRock = vec3(0.0);
+  if (sand > 0.0) {
+    layer(sandD, sandN, P.xy, dPx, dPy, 0.0, 2.53, vec2(0.0), 1.0 - vari, cSand, nSand);
+    layer(sandD, sandN, P.xy, dPx, dPy, 0.9, 7.84, vec2(0.37, 0.71), vari, cSand, nSand);
+    cSand *= vec3(1.42, 1.16, 0.90);
+  }
+  // --- 地殼
+  float kMix = 0.25 + 0.5 * vari;
+  layer(crustD, crustN, P.xy, dPx, dPy, 0.4, 2.6, vec2(0.0), (1.0 - farT) * (1.0 - kMix), cCrust, nCrust);
+  layer(crustD, crustN, P.xy, dPx, dPy, 2.0, 8.7, vec2(0.0), (1.0 - farT) * kMix, cCrust, nCrust);
+  layer(crustD, crustN, P.xy, dPx, dPy, 2.0, 41.0, vec2(0.0), farT, cCrust, nCrust);
+  cCrust *= vec3(0.62, 0.58, 0.55);
+  // --- 岩壁：沿較陡的水平軸側投影，v = 高度，層理保持水平
+  vec2 sw = pow(abs(Ng.zx) + 1e-3, vec2(4.0)); sw /= sw.x + sw.y;       // x：法線朝北南（投影到 x-z）、y：朝東西
+  vec2 pX = vec2(P.x, P.z + 0.35 * n1), pY = vec2(P.y, pX.y), xx = dFdx(pX), xy = dFdy(pX), yx = dFdx(pY), yy = dFdy(pY);
+  if (rock > 0.0) {
+    layer(cliffD, cliffN, pX, xx, xy, 0.0, 3.4, vec2(0.0), sw.x * (1.0 - farT), cRock, tRock);
+    layer(cliffD, cliffN, pY, yx, yy, 0.0, 3.4, vec2(0.31), sw.y * (1.0 - farT), cRock, tRock);
+    layer(cliffD, cliffN, pX, xx, xy, 0.0, 27.0, vec2(0.0), sw.x * farT, cRock, tRock);
+    layer(cliffD, cliffN, pY, yx, yy, 0.0, 27.0, vec2(0.31), sw.y * farT, cRock, tRock);
+    cRock = mix(vec3(lum3(cRock)), cRock, 0.55) * vec3(1.02, 0.88, 0.76);  // 原圖偏橘紅，收斂成赭褐
+    // 大尺度岩層：整座山同一高度同一色帶；遠處淡到較寬的一組
+    float farS = smoothstep(300.0, 2500.0, dist), zS = P.z + 6.0 * n2;
+    float strata = farS < 1.0 ? fbm(vec3(P.xy * 0.004, zS * 0.55), 4) : 0.0;
+    if (farS > 0.0) strata = mix(strata, fbm(vec3(P.xy * 0.004, zS * 0.07), 4), farS);
+    cRock *= mix(vec3(0.60, 0.55, 0.52), vec3(1.30, 1.20, 1.06), mapr(strata, 0.33, 0.67));
+  }
+  // --- 龜裂網：板塊深淺不一、縫裡暗。寬度下限取像素大小並等比例變淡，遠處不閃
+  vec4 ck = texture(tMaps, vec3(P.xy / uMapSize.z, 2.0));
+  float cellPx = pxl * ${(16 / 48).toFixed(4)};
+  float e1 = ck.x * 0.25, e2 = ck.y * 0.25;
+  float crackZone = mapr(n2 + 0.35 * (n1 - 0.5), 0.36, 0.52) * (1.0 - rock);
+  float cw = 0.010 + 0.022 * n1;
+  float line1 = (1.0 - smoothstep(cw * 0.4, max(cw, cellPx), e1)) * min(1.0, cw / max(cellPx, 1e-4));
+  float line2 = (1.0 - smoothstep(0.02, max(0.06, cellPx * 4.0), e2)) * min(1.0, 0.06 / max(cellPx * 4.0, 1e-4));
+  float cracks = max(line1, 0.55 * line2 * mapr(n1, 0.45, 0.6)) * crackZone * (1.0 - 0.8 * sand);
+  cCrust *= mix(1.0, 0.80 + 0.40 * ck.z, crackZone) * mix(1.0, 0.92 + 0.16 * ck.w, crackZone);
+  // --- 混合：地殼與沙以貼圖明暗當高度，沙先填低處
+  sand = smoothstep(0.25, 0.75, sand + (0.5 - mapr(lum3(cCrust), 0.05, 0.30)) * 0.55 * sand * (1.0 - sand) * 4.0);
+  vec3 col = mix(cCrust, cSand, sand);
+  col = mix(col, cRock, rock);
+  col *= mix(vec3(1.10, 1.02, 0.94), vec3(0.72, 0.66, 0.62), mapr(fbm(P * 0.004, 4), 0.3, 0.7));   // 250 m 尺度色調起伏
+  float streak = fbm(vec3(rot2(0.35) * P.xy * vec2(0.09, 0.55), 2.0), 3);     // 風吹走細沙的長條
+  col *= mix(1.0, mix(0.80, 1.14, mapr(streak, 0.3, 0.7)), 1.0 - rock);
+  col *= mix(0.50, 1.18, openness) * (1.0 - 0.80 * cracks);                  // 稜線亮、溝與縫暗
   float cold = coldBand(), hot = hotBand();
-  diffuseColor.rgb = weather(col, vec3(0.03, 0.02, 0.02));
-  gRough = mix(gRough, 0.35, cold);
-  // 熔岩裂縫：扭曲座標上的 Voronoi 格邊
-  // uTemp 是 uniform，分支一致；不熱時省掉 2 組 fbm＋Voronoi（剖析：地面 shader 佔 1080p 每幀 ~9 ms）
+  // 岩塊落地陰影：俯視烘的岩塊投影（模糊後），岩塊邊的地面變暗，不再像浮在地上
+  vec2 cuv = vWPos.xz / (2.0 * uContactHalf) + 0.5;
+  float occ = 0.0;
+  if (all(greaterThan(cuv, vec2(0.0))) && all(lessThan(cuv, vec2(1.0)))) occ = texture2D(uContact, cuv).r * uContactOn;
+  float frost = 0.0;
+  if (cold > 0.0) {   // 霜：朝上的面與凹處先積，陡壁露出岩層
+    float cavity = 0.5 * (1.0 - openness) + 0.5 * (1.0 - mapr(lum3(col), 0.04, 0.28));
+    frost = frostCover(P, 0.88 * smoothstep(0.60, 0.97, Ng.y), cavity * 0.8 + 0.35 * fbm(vec3(rot2(0.35) * P.xy * vec2(0.25, 1.1), 7.0), 3)) * (1.0 - 0.85 * cracks);
+  }
+  col = mix(col, vec3(0.055, 0.042, 0.036) * (0.4 + 0.7 * lum3(col) / 0.2), hot);   // 焦黑但保留地面紋理
+  diffuseColor.rgb = mix(col, frostCol(P) * mix(0.75, 1.0, openness), frost) * (1.0 - 0.72 * occ);
+  float gRough = mix(mix(0.92, 0.97, sand), 0.86, rock);
+  // 冰面：多數是粉霜（粗糙），零星亮冰
+  if (frost > 0.0) gRough = mix(gRough, mix(0.85, 0.28, mapr(fbm(P * 0.45 + 40.0, 4), 0.56, 0.68)), frost);
+  gRough = max(gRough, 0.85 * smoothstep(30.0, 250.0, dist));   // 遠處法線細於像素，光滑面會閃成亮點
+  // 熔岩：沿同一張龜裂網（e1 主縫、e2 細縫）。寬度、亮度隨位置變化，部分區域已冷卻；中心橙黃、邊緣暗紅。
+  // 陡壁上少，寬度下限取像素大小並等比例降低亮度：遠處不閃爍、也不會變成滿地亮點
   vec3 gEmis = vec3(0.0);
   if (hot > 0.001) {
-    vec2 warp = vec2(fbm(P * 0.6, 4), fbm(P * 0.6 + 31.0, 4));
-    float crack = mapr(voronoiEdge((P.xy + warp) * 0.35), 0.02, 0.0);
-    gEmis = vec3(1.0, 0.16, 0.02) * crack * hot * 6.0;
+    float heatN = mapr(fbm(P * 0.045 + 3.0, 4), 0.38, 0.66);
+    float wd = 0.004 + 0.022 * fbm(P * 0.9 + 9.0, 3) * heatN;
+    float wm = max(cellPx, 0.014);   // 龜裂網一格像素 0.008：比這細的縫取樣時會斷成一點一點
+    float c1 = (1.0 - smoothstep(0.0, max(wd, wm), e1)) * min(1.0, 1.4 * wd / wm);
+    float px2 = cellPx * 4.0, c2 = (1.0 - smoothstep(0.0, max(0.02, px2), e2)) * min(1.0, 0.02 / max(px2, 1e-4));
+    float glow = exp(-e1 * 22.0) * 0.02 * step(e1, 0.249);                    // 裂縫旁被烤紅的岩殼
+    float I = (c1 + 0.22 * c2 * heatN + glow) * (0.12 + 0.88 * heatN) * hot * (1.0 - 0.75 * rock) * inMid;
+    gEmis = mix(vec3(0.9, 0.10, 0.006), vec3(1.0, 0.52, 0.07), smoothstep(0.15, 0.7, c1 * heatN)) * I * 12.0;
   }
-  // 法線：照片 normal map（切線 = Blender +X、副切線 = Blender +Y = three -Z），再疊沙紋凹凸
-  vec3 Ng = normalize(vWNormal);
-  vec3 T = normalize(vec3(1, 0, 0) - Ng * Ng.x);
-  vec3 B = cross(Ng, T);
-  vec3 nW = normalize(T * nTex.x + B * nTex.y + Ng * nTex.z);
-  // 這裡是 value noise、Blender 是 Perlin，圖樣本來就對不上；門檻（Blender 0.45–0.6）放寬到 0.3–0.5，
-  // 座標再平移，讓鏡頭集中的原點附近落在沙紋區，覆蓋率接近 v4（未平移時 f103 前景整片沒有沙紋）
-  float zone = mapr(fbm(P * 0.02 + vec3(3.7, 8.2, 0.0), 3), 0.3, 0.5) * (1.0 - crackZone) * (1.0 - cold);
-  if (zone > 0.001) {
-    float e = 0.02, h0 = rippleH(P, zone);
-    vec2 g = vec2(rippleH(P + vec3(e, 0, 0), zone) - h0, rippleH(P + vec3(0, e, 0), zone) - h0) / e;
-    nW = normalize(nW - 1.5 * 0.2 * 0.05 * (T * g.x + B * g.y));   // ×1.5：EEVEE 版的沙紋在同幀明顯較強
-  }`)
+  // --- 法線：俯視貼圖的切線 = 東、副切線 = 北；岩壁的切線 = 水平、副切線 = 朝上
+  vec3 T = normalize(vec3(1, 0, 0) - Ng * Ng.x), B = cross(Ng, T);
+  vec3 nTop = mix(nCrust, nSand, sand);
+  vec3 dTop = (T * nTop.x + B * nTop.y) * mix(mix(1.15, 1.0, sand), 0.7, frost) * (1.0 - 0.55 * smoothstep(8.0, 60.0, dist));   // 低角度太陽下太強會碎成黑白雜點
+  vec3 dSide = (vec3(sw.x, 0.0, -sw.y) * tRock.x + vec3(0, 1, 0) * tRock.y) * mix(2.2, 1.4, frost);
+  vec3 nW = normalize(Ng + mix(dTop, dSide, rock));
+  if (dist < 40.0 && crackZone > 0.0) {   // 板塊邊緣下彎：對龜裂網的高度取差分
+    vec2 e = vec2(max(0.03, pxl), 0.0);
+    vec2 g = vec2(textureLod(tMaps, vec3((P.xy + e.xy) / uMapSize.z, 2.0), 0.0).x - textureLod(tMaps, vec3((P.xy - e.xy) / uMapSize.z, 2.0), 0.0).x,
+                  textureLod(tMaps, vec3((P.xy + e.yx) / uMapSize.z, 2.0), 0.0).x - textureLod(tMaps, vec3((P.xy - e.yx) / uMapSize.z, 2.0), 0.0).x);
+    nW = normalize(nW - (T * g.x + B * g.y) * exp(-e1 * 38.0) * 2.4 * crackZone * (1.0 - 0.7 * sand) * (1.0 - smoothstep(20.0, 40.0, dist)));
+  }
+  float zone = sand * (1.0 - 0.45 * cold) * (1.0 - smoothstep(40.0, 90.0, dist));   // 風紋只在積沙上（冰封後仍在）
+  if (zone > 0.01) nW = normalize(nW - 0.010 * zone * rippleSlope(P) * T);`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);')
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gEmis;');
@@ -89,6 +208,7 @@ export function stoneMaterial(csm, aniso, id, size, tint, normalScale = 1.0, wea
   return hook(mat, csm, (shader) => {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <map_fragment>', `#include <map_fragment>
+  float sFrost = 0.0;
   {
     vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y);
     ${weathering ? `
@@ -96,29 +216,40 @@ export function stoneMaterial(csm, aniso, id, size, tint, normalScale = 1.0, wea
     diffuseColor.rgb *= mix(vec3(1.0), vec3(0.6, 0.55, 0.5), mapr(fbm(P * vec3(0.4, 0.4, 0.033), 4), 0.45, 0.7)); // 垂直流痕
     float sandLine = mapr(vWPos.y + fbm(P * 0.3, 4) * 2.0, 4.0, 0.5);                                    // 基部積沙
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.3, 0.17), sandLine);` : ''}
-    diffuseColor.rgb = weather(diffuseColor.rgb, vec3(0.05, 0.035, 0.03));
+    vec3 Nw = normalize(vWNormal);
+    ${weathering ? `
+    // 風化：階面與樑頂積沙（朝上的面）、一塊塊石材深淺不一、崩落的淺色斷面、棱邊下方的雨痕
+    float block = hash13(floor(vec3(P.xy / 3.0, P.z / 1.5) + 0.01));
+    diffuseColor.rgb *= 0.78 + 0.44 * block;
+    float chip = mapr(fbm(P * 1.3 + 50.0, 4), 0.60, 0.68);
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.55 + vec3(0.03, 0.02, 0.01), chip * 0.6);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.46, 0.30, 0.18), smoothstep(0.6, 0.95, Nw.y) * (0.45 + 0.55 * mapr(fbm(P * 0.8, 3), 0.35, 0.6)));` : ''}
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.055, 0.042, 0.036) * (0.5 + 2.0 * lum3(diffuseColor.rgb)), hotBand());
+    sFrost = frostCover(P, smoothstep(-0.1, 0.9, Nw.y), 1.0 - mapr(lum3(diffuseColor.rgb), 0.05, 0.4));
+    diffuseColor.rgb = mix(diffuseColor.rgb, frostCol(P), sFrost);
   }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-  roughnessFactor = mix(roughnessFactor, 0.35, coldBand());`);
+  roughnessFactor = mix(roughnessFactor, 0.6, sFrost);`);
   }, `stone-${id}-${weathering}`);
 }
 
 // ---------------------------------------------------------------- 散落岩塊（InstancedMesh，無 UV → 本地座標三向投影）
 export function rockMaterial(csm, aniso) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
-  const u = { rockD: { value: tex('worn_rock_natural_01', 'diff', aniso) },
-    rockR: { value: tex('worn_rock_natural_01', 'rough', aniso) } };
+  const u = { rockD: { value: tex('rock_face_03', 'diff', aniso) },
+    rockR: { value: tex('rock_face_03', 'rough', aniso) } };
   return hook(mat, csm, (shader) => {
     Object.assign(shader.uniforms, u);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLocal;\nvarying vec3 vLocalN;\nvarying float vRnd;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLocal;\nvarying vec3 vLocalN;\nvarying float vRnd;\nvarying float vBase;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vLocal = position; vLocalN = normal;
-        vRnd = fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);`);
+        vRnd = fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+        vBase = (mat3(instanceMatrix) * position).y;   // 相對岩塊落地點的高度（公尺）`);
     shader.fragmentShader = shader.fragmentShader
       .replace('//__MAT_DECL__', `
 uniform sampler2D rockD, rockR;
-varying vec3 vLocal; varying vec3 vLocalN; varying float vRnd;
+varying vec3 vLocal; varying vec3 vLocalN; varying float vRnd; varying float vBase;
 vec4 triplanar(sampler2D t, vec3 p, vec3 w) {
   return texture2D(t, p.yz) * w.x + texture2D(t, p.xz) * w.y + texture2D(t, p.xy) * w.z;
 }`)
@@ -126,9 +257,19 @@ vec4 triplanar(sampler2D t, vec3 p, vec3 w) {
   vec3 rp = (vLocal + vRnd * 37.0) / 1.2;
   vec3 tw = pow(abs(normalize(vLocalN)), vec3(4.0)); tw /= (tw.x + tw.y + tw.z);
   vec3 rc = triplanar(rockD, rp, tw).rgb * vec3(0.95, 0.72, 0.58);
-  float rLum = dot(rc, vec3(0.3, 0.59, 0.11)) + 0.5 * fbm(vLocal * 3.0, 6);
-  diffuseColor.rgb = weather(rc, vec3(0.05, 0.035, 0.03));
-  float gRough = mix(triplanar(rockR, rp, tw).r, 0.35, coldBand());`)
+  vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y), Nw = normalize(vWNormal);
+  // 層理（沉積岩水平紋）＋大小兩級凹凸；每塊岩石深淺與色相不同
+  float strata = fbm(vec3(vLocal.xy * 0.7, vLocal.z * 9.0 + vRnd * 20.0), 4);
+  float rLum = 0.8 * dot(rc, vec3(0.3, 0.59, 0.11)) + 0.7 * fbm(vLocal * 3.0, 6) + 0.6 * fbm(vLocal * 11.0 + 4.0, 4) + 0.5 * strata;
+  rc *= mix(vec3(0.72, 0.66, 0.64), vec3(1.18, 1.08, 0.98), vRnd) * mix(0.66, 1.22, mapr(strata, 0.3, 0.7));
+  rc *= mix(0.6, 1.0, mapr(fbm(vLocal * 5.0 + 8.0, 4), 0.32, 0.52));                                   // 凹處積垢
+  float sand = max(smoothstep(0.55, 0.95, Nw.y) * 0.75 * mapr(fbm(P * 1.6, 4), 0.35, 0.6),              // 頂面積沙
+                   mapr(vBase + 0.35 * fbm(P * 2.5, 3), 0.42, 0.12) * 0.85);                            // 落地處埋沙
+  rc = mix(rc, vec3(0.27, 0.17, 0.11), sand);
+  rc = mix(rc, vec3(0.055, 0.042, 0.036) * (0.5 + 2.0 * lum3(rc)), hotBand());
+  float rFrost = frostCover(P, smoothstep(-0.15, 0.85, Nw.y), 1.0 - mapr(rLum, 0.7, 1.4));
+  diffuseColor.rgb = mix(rc, frostCol(P), rFrost);
+  float gRough = mix(triplanar(rockR, rp, tw).r, 0.6, rFrost);`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
       .replace('#include <normal_fragment_maps>', `
   {  // 亮度凹凸（Blender：Bump strength 0.8、distance 0.03），以螢幕空間導數計算
@@ -136,7 +277,8 @@ vec4 triplanar(sampler2D t, vec3 p, vec3 w) {
     vec3 vN = normal;
     vec3 R1 = cross(vSigmaY, vN), R2 = cross(vN, vSigmaX);
     float fDet = dot(vSigmaX, R1) * faceDirection;
-    vec2 dH = vec2(dFdx(rLum), dFdy(rLum)) * (0.8 * 0.03);   // 高度單位為公尺：strength × distance
+    vec2 dH = vec2(dFdx(rLum), dFdy(rLum)) * 0.045 * (1.0 - smoothstep(0.03, 0.12, length(fwidth(vLocal))));   // 像素大於紋理時淡出，遠處小石不閃爍
+    // 高度單位為公尺（Blender 0.8 × 0.03；加強到 0.045，岩面原本像塑膠）
     vec3 vGrad = sign(fDet) * (dH.x * R1 + dH.y * R2);
     normal = normalize(abs(fDet) * vN - vGrad);
   }`);

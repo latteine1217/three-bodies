@@ -243,7 +243,7 @@ def evaluate(args):
 
 
 def remap_frames(t, Y, n_frames, slow_floor=0.25):
-    """接近時放慢：dt/ds ∝ clamp(d_min / R_CLOSE, slow_floor, 1)，d_min 為行星到最近太陽的距離。"""
+    """接近時放慢：dt/ds ∝ clamp(d_min / (2·R_CLOSE), slow_floor, 1)，d_min 為行星到最近太陽的距離。"""
     r = Y[:, :12].reshape(-1, 4, 3)
     d = np.linalg.norm(r[:, :3] - r[:, 3:4], axis=2).min(1)
     rate = np.clip(d / (2 * R_CLOSE), slow_floor, 1.0)  # 每單位動畫時間推進的模擬時間

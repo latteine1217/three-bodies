@@ -1,7 +1,8 @@
 // 以 Playwright 驅動本機 Chrome（GPU）逐幀算圖存檔，或量測每幀耗時。
 // 用法：node scripts/shoot.mjs [--scene chaotic_era] --frames 103 915 [--out DIR] [--w 1920 --h 1080] [--bench 120 --start 900]
 //       node scripts/shoot.mjs --range 1 2700 --out ../renders/web_frames   （錄整段）
-//       --mb N：運動模糊子幀數（快門 180°，見 human_computer/index.js）；人列計算機預設 8，其他場景預設 1（不模糊）
+//       --view space：錄太空視角（亂紀元），預設地面視角
+//       --mb N：運動模糊子幀數（快門 180°，見各場景的 index.js）；預設 8，1 = 不模糊
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,8 +13,8 @@ const list = (k) => { const i = argv.indexOf(`--${k}`); if (i < 0) return null;
   const out = []; for (let j = i + 1; j < argv.length && !argv[j].startsWith('--'); j++) out.push(+argv[j]); return out; };
 const W = +opt('w', 1920), H = +opt('h', 1080), OUT = opt('out', 'shots');
 const SCENE = opt('scene', 'chaotic_era');
-const MB = +opt('mb', SCENE === 'human_computer' ? 8 : 1);
-const url = `${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=${SCENE}&record&w=${W}&h=${H}&mb=${MB}`;
+const MB = +opt('mb', 8);
+const url = `${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=${SCENE}&record&w=${W}&h=${H}&mb=${MB}${opt('view', '') && `&view=${opt('view')}`}`;
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true,
   args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader=false'] });
