@@ -93,10 +93,28 @@ for (let f = 1; f < tl.F; f += 0.5) {
 }
 check('模擬時間取自資料', clock <= 0.0051, `最大誤差 ${clock.toFixed(4)}（顯示到小數 2 位）`);
 
-// 5. 舊版 timeline 拒載：四個新欄位缺任何一個都要丟錯
+// 4b. 分鏡：頭尾相接、每鏡夠長、焦距統一 14 mm、鏡內轉速 ≤ 1°/s；切鏡處不內插
+{
+  const S = tl.meta.shots, len = S.map(([a, b]) => b - a + 1);
+  check('分鏡涵蓋全片', S[0][0] === 1 && S.at(-1)[1] === tl.F && S.every(([a], i) => !i || a === S[i - 1][1] + 1) && S.length >= 6 && S.length <= 10 && Math.min(...len) >= 420,
+    `${S.length} 鏡，長度 ${len.join(' ')} 幀`);
+  const q = tl.frames.map((f) => new THREE.Quaternion(...f.cam.slice(3, 7)).normalize()), rate = S.map(([a, b]) => {   // 跨 15 幀量：四元數只存 5 位小數，逐幀差有捨入雜訊
+    let m = 0; for (let f = a; f + 15 <= b; f++) m = Math.max(m, deg(q[f - 1].angleTo(q[f + 14])) * tl.meta.fps / 15); return m; });
+  check('鏡內緩慢平穩', Math.max(...rate) <= 1 && tl.frames.every((f) => f.cam[7] === 14), `各鏡最大角速度 ${rate.map((v) => v.toFixed(2)).join(' ')} °/s，焦距 14 mm`);
+  const c = timeline.newState(); let mix = 0;
+  for (const [, b] of S.slice(0, -1)) { tl.state(b + 0.5, c); mix = Math.max(mix, c.camPos.distanceTo(new THREE.Vector3(...tl.frames[b - 1].cam))); }
+  check('切鏡不內插', mix < 1e-6, `切點半幀處鏡頭偏離前一鏡 ${mix.toFixed(6)} m`);
+}
+// 4c. 夜間程度逐幀平滑：氣輝用 night、夜間曝光用 dark（× 1.9 EV）。舊版 f868→869 的 night 由 1 直接到 0
+const step = (g) => { let m = 0, at = 0; for (let f = 1; f < tl.F; f++) { const v = Math.abs(g(f + 1) - g(f)); if (v > m) { m = v; at = f; } } return [m, at]; };
+const [nj, nf] = step((f) => tl.frames[f - 1].night), [dj, df] = step((f) => tl.state(f, hs).dark);
+check('夜間程度平滑', nj < 0.4 && dj < 0.15, `night 單幀最大變化 ${nj.toFixed(2)}（f${nf}）、dark ${dj.toFixed(2)}（f${df}）`);
+
+// 5. 舊版 timeline 拒載：新欄位缺任何一個都要丟錯
 const good = { meta: tl.meta, frames: tl.frames.slice(0, 2) }, realFetch = globalThis.fetch;
 for (const [name, bad] of [['spin', { ...good, meta: { ...tl.meta, spin: undefined } }], ['stable_end', { ...good, meta: { ...tl.meta, stable_end: undefined } }],
   ['terrain_maps', { ...good, meta: { ...tl.meta, terrain_maps: undefined } }],
+  ['shots', { ...good, meta: { ...tl.meta, shots: undefined } }],
   ['t', { ...good, frames: good.frames.map((f) => ({ ...f, t: undefined })) }]]) {
   globalThis.fetch = async () => ({ json: async () => bad });
   const err = await timeline.Timeline.load('x').then(() => null, (e) => e.message);
