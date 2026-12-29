@@ -8,9 +8,10 @@ import { makeComposer } from '../../engine/post.js';
 
 const N_BODY = 4, PLANET = 3;
 // 真實比例下太陽只有幾個像素，藝術化放大。行星最近掠過太陽 0.112，放大後（0.05 + 0.015）仍不相碰
-const SUN_SCALE = 2.5, R_PLANET = 0.015;
-const PLANET_COLOR = [0.45, 0.95, 0.8];
-const TRAIL = 1.6;           // 軌跡尾巴長度（模擬單位）；orbits.bin 在片頭之前多留 2 單位
+export const SUN_SCALE = 2.5;
+const R_PLANET = 0.015;
+export const PLANET_COLOR = [0.45, 0.95, 0.8];
+export const TRAIL = 1.6;           // 軌跡尾巴長度（模擬單位）；orbits.bin 在片頭之前多留 2 單位
 const TRAIL_PX = 2.4;        // 軌跡線寬（1080p 像素）
 const HOME = new THREE.Vector3(0.55, 0.62, 1).normalize().multiplyScalar(5.6);   // 預設視角：斜俯瞰，16:9 下整段時間四個天體都在畫面內
 const FOLLOW_DIST = 0.9, EASE = 0.8;   // 跟隨行星時的距離；切換對準目標的秒數
@@ -77,23 +78,28 @@ function makeStars(pxScale) {
   return p;
 }
 
-// 一個天體的整段軌跡：面向鏡頭的帶子，頂點只建一次；「過去 TRAIL 單位漸淡」由著色器依 uT 決定，切掉的位置剛好在天體上
-function makeTrail(orbits, body, color, shared) {
-  const { samples: N, t0, dt } = orbits.meta, pos = new Float32Array(N * 6), tan = new Float32Array(N * 6), info = new Float32Array(N * 4), idx = new Uint32Array((N - 1) * 6);
-  const p = (i, k) => orbits.data[(THREE.MathUtils.clamp(i, 0, N - 1) * N_BODY + body) * 3 + k];
-  for (let i = 0; i < N; i++) {
-    for (let s = 0; s < 2; s++) {
-      for (let k = 0; k < 3; k++) { pos[i * 6 + s * 3 + k] = p(i, k); tan[i * 6 + s * 3 + k] = (p(i + 1, k) - p(i - 1, k)) / dt; }
-      info[i * 4 + s * 2] = t0 + i * dt;
-      info[i * 4 + s * 2 + 1] = s * 2 - 1;
-    }
-    if (i < N - 1) idx.set([2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2], i * 6);
+// 把軌跡取樣 { meta: { samples, t0, dt }, data } 寫進帶子的頂點；推演沙盒每次取樣後重寫
+export function fillTrail(g, { meta: { samples: N, t0, dt }, data }, body) {
+  const pos = g.attributes.position, tan = g.attributes.tangent3, info = g.attributes.info;
+  const p = (i, k) => data[(Math.min(Math.max(i, 0), N - 1) * N_BODY + body) * 3 + k];
+  for (let i = 0; i < N; i++) for (let s = 0; s < 2; s++) {
+    for (let k = 0; k < 3; k++) { pos.array[i * 6 + s * 3 + k] = p(i, k); tan.array[i * 6 + s * 3 + k] = (p(i + 1, k) - p(i - 1, k)) / dt; }
+    info.array[i * 4 + s * 2] = t0 + i * dt;
+    info.array[i * 4 + s * 2 + 1] = s * 2 - 1;
   }
+  pos.needsUpdate = tan.needsUpdate = info.needsUpdate = true;
+}
+
+// 一個天體的整段軌跡：面向鏡頭的帶子，頂點只建一次；「過去 TRAIL 單位漸淡」由著色器依 uT 決定，切掉的位置剛好在天體上
+export function makeTrail(track, body, color, shared) {
+  const N = track.meta.samples, idx = new Uint32Array((N - 1) * 6);
+  for (let i = 0; i < N - 1; i++) idx.set([2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2], i * 6);
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('tangent3', new THREE.BufferAttribute(tan, 3));
-  g.setAttribute('info', new THREE.BufferAttribute(info, 2));
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3));
+  g.setAttribute('tangent3', new THREE.BufferAttribute(new Float32Array(N * 6), 3));
+  g.setAttribute('info', new THREE.BufferAttribute(new Float32Array(N * 4), 2));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
+  fillTrail(g, track, body);
   const m = new THREE.ShaderMaterial({
     uniforms: { ...shared, uColor: { value: new THREE.Color(...color) } }, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
     // 在視空間展開線寬：不做透視除法，跟隨行星時軌跡穿過鏡頭後方也不會翻面
@@ -109,17 +115,18 @@ function makeTrail(orbits, body, color, shared) {
   return mesh;
 }
 
-function makeSun(color, radius) {
+export function makeSun(color, radius) {
   const u = { uColor: { value: new THREE.Color(...color) }, uGain: { value: 1 }, uTime: { value: 0 } }, g = new THREE.Group();
-  g.add(new THREE.Mesh(new THREE.SphereGeometry(radius, 48, 32), new THREE.ShaderMaterial({ uniforms: u,
+  const uR = { value: radius * 7 }, core = new THREE.Mesh(new THREE.SphereGeometry(radius, 48, 32), new THREE.ShaderMaterial({ uniforms: u,
     vertexShader: 'varying vec3 vN, vV, vP; void main() { vP = normalize(position); vec4 v = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vV = -v.xyz; gl_Position = projectionMatrix * v; }',
     // 臨邊昏暗＋緩慢翻動的米粒組織
     fragmentShader: `uniform vec3 uColor; uniform float uGain, uTime; varying vec3 vN, vV, vP;
       void main() { float mu = max(dot(normalize(vN), normalize(vV)), 0.0); vec3 q = vP * 9.0; float n = 0.0, a = 0.5;
         for (int i = 0; i < 4; i++) { q += sin(q.yzx * 1.3 + uTime * 0.25); n += a * sin(q.x) * sin(q.y) * sin(q.z); q *= 1.9; a *= 0.6; }
-        gl_FragColor = vec4(mix(uColor * uColor, uColor, mu) * (0.45 + 0.55 * mu) * (1.0 + 0.45 * n) * uGain * 2.2, 1.0); }` })));
+        gl_FragColor = vec4(mix(uColor * uColor, uColor, mu) * (0.45 + 0.55 * mu) * (1.0 + 0.45 * n) * uGain * 2.2, 1.0); }` }));
+  g.add(core);
   // 光暈：面向鏡頭的加法圓盤，畫在本體之外
-  const halo = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms: { ...u, uR: { value: radius * 7 } },
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms: { ...u, uR },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: 'uniform float uR; varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * (modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0) + vec4(position.xy * uR, 0.0, 0.0)); }',
     fragmentShader: 'uniform vec3 uColor; uniform float uGain; varying vec2 vP; void main() { float r = length(vP), e = max(1.0 - r, 0.0); gl_FragColor = vec4(uColor * uGain * e * e * 0.05 / (r * r + 0.03), 1.0); }' }));
@@ -127,11 +134,13 @@ function makeSun(color, radius) {
   g.add(halo);
   g.userData.gain = u.uGain;
   g.userData.time = u.uTime;
+  g.userData.color = u.uColor;
+  g.userData.setScale = (k) => { core.scale.setScalar(k); uR.value = radius * 7 * k; };
   return g;
 }
 
 // 行星：受三顆太陽照明（照度取自時間軸）；附觀測者的天頂箭頭與地平面圓盤
-function makePlanet(colors) {
+export function makePlanet(colors) {
   const g = new THREE.Group();
   const u = { uDir: { value: [0, 1, 2].map(() => new THREE.Vector3()) }, uLit: { value: colors.map(() => new THREE.Vector3()) } };
   g.add(new THREE.Mesh(new THREE.SphereGeometry(R_PLANET, 40, 24), new THREE.ShaderMaterial({ uniforms: u,
@@ -151,7 +160,7 @@ function makePlanet(colors) {
 }
 
 // 文字標籤：固定像素大小，在後製之後直接畫到畫布（不受曝光與 bloom 影響，錄影也錄得到）。anchor：文字框上對準天體的點
-function makeLabel(text, color, px, anchor) {
+export function makeLabel(text, color, px, anchor) {
   const K = 2, c = document.createElement('canvas'), x = c.getContext('2d'), font = `500 ${px * K}px "PingFang TC", "Noto Sans TC", system-ui, sans-serif`;
   x.font = font;
   c.width = Math.ceil(x.measureText(text).width) + 8 * K;
@@ -182,11 +191,14 @@ export async function createSpace({ dir, tl, renderer, canvas, W, H }) {
   const uPx = { value: 1 }, trail = { uT: { value: 0 }, uFull: { value: 0 }, uStart: { value: range[0] }, uPixel: { value: 0 } };
   const colors = tl.meta.sun_colors, stars = makeStars(uPx);
   const suns = colors.map((c) => makeSun(c, meta.r_sun * SUN_SCALE)), planet = makePlanet(colors), bodies = [...suns, planet];
-  scene.add(stars, ...bodies, ...bodies.map((_, i) => makeTrail(orbits, i, colors[i] ?? PLANET_COLOR, trail)));
+  const data = new THREE.Group();   // 資料播放的物件；推演沙盒期間整組隱藏
+  data.add(...bodies, ...bodies.map((_, i) => makeTrail(orbits, i, colors[i] ?? PLANET_COLOR, trail)));
+  scene.add(stars, data);
   const css = (c) => `#${new THREE.Color(...c).lerp(new THREE.Color(1, 1, 1), 0.35).getHexString()}`;
   const labels = [...colors.map((c, i) => makeLabel(`太陽 ${'ABC'[i]}`, css(c), 14, [-0.25, -0.35])), makeLabel('三體星', css(PLANET_COLOR), 14, [1.35, 1.1])];
   const note = makeLabel(`太陽大小放大 ${SUN_SCALE} 倍，三體星為示意大小；綠色圓盤＝觀測者的地平面，箭頭＝天頂`, '#a9a49c', 12, [0, 0]);
   overlay.add(...labels, note);
+  let source = null;   // 推演沙盒：{ group, bodies, labels, center, update(dt) }，取代資料播放作為畫面來源
 
   const { composer, lens, bloom } = makeComposer(renderer, scene, camera, W * renderer.getPixelRatio(), H * renderer.getPixelRatio());
   lens.uniforms.uDispersion.value = 0;
@@ -214,13 +226,13 @@ export async function createSpace({ dir, tl, renderer, canvas, W, H }) {
     uPx.value = h / 1080 * renderer.getPixelRatio();
     trail.uPixel.value = TRAIL_PX * Math.max(h, 720) / 1080 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / h;   // 半寬在距離 1 的長度
     const s = Math.max(h / 1080, 0.85);
-    for (const l of [...labels, note]) l.scale.set(l.userData.size[0] * s, l.userData.size[1] * s, 1);
+    for (const l of [...labels, note, ...(source?.labels ?? [])]) l.scale.set(l.userData.size[0] * s, l.userData.size[1] * s, 1);
     note.position.set(20, 62, 0);
   }
   layout();
 
   const state = newState(), hudState = newState();
-  function update(frame, dt) {
+  function updateData(frame) {
     tl.state(frame, state);
     const t = state.t;
     trail.uT.value = t;
@@ -232,10 +244,14 @@ export async function createSpace({ dir, tl, renderer, canvas, W, H }) {
       planet.userData.u.uLit.value[i].set(...colors[i]).multiplyScalar(1.6 * Math.pow(state.flux[i], 0.6));
     });
     planet.userData.obs.quaternion.setFromUnitVectors(Y, orbits.zenith(t, up));
+  }
+  function update(frame, dt) {
+    if (source) source.update(dt); else updateData(frame);
+    const shown = source?.bodies ?? bodies, tags = source?.labels ?? labels;
 
     // 對準點移動多少，鏡頭就跟著平移多少：使用者轉好的角度與距離不變
     k = THREE.MathUtils.clamp(k + (follow ? dt : -dt) / EASE, 0, 1);
-    focus.copy(center).lerp(planet.position, k * k * (3 - 2 * k));
+    focus.copy(source?.center ?? center).lerp(shown[PLANET].position, k * k * (3 - 2 * k));
     camera.position.add(p.copy(focus).sub(controls.target));
     controls.target.copy(focus);
     if (zoom) {
@@ -251,10 +267,10 @@ export async function createSpace({ dir, tl, renderer, canvas, W, H }) {
     renderer.toneMappingExposure = 1;   // 地面視角每幀自行設定曝光，不受影響
     lens.uniforms.uTime.value = frame / tl.meta.fps;
     composer.render();
-    bodies.forEach((b, i) => {
+    shown.forEach((b, i) => {
       p.copy(b.position).project(camera);
-      labels[i].visible = p.z < 1 && Math.abs(p.x) < 1.1 && Math.abs(p.y) < 1.1;
-      labels[i].position.set(Math.round((p.x * 0.5 + 0.5) * w), Math.round((p.y * 0.5 + 0.5) * h), 0);
+      tags[i].visible = b.visible && p.z < 1 && Math.abs(p.x) < 1.1 && Math.abs(p.y) < 1.1;
+      tags[i].position.set(Math.round((p.x * 0.5 + 0.5) * w), Math.round((p.y * 0.5 + 0.5) * h), 0);
     });
     const { autoClear } = renderer;
     renderer.autoClear = false;
@@ -267,30 +283,50 @@ export async function createSpace({ dir, tl, renderer, canvas, W, H }) {
     follow = on;
     zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: on ? FOLLOW_DIST : HOME.length() };
   };
+  const syncFollow = () => { const b = document.querySelector('#follow'); if (b) b.textContent = follow ? '對準質心 (F)' : '跟隨行星 (F)'; };
+  // 丟棄拖曳的殘餘動量。OrbitControls 沒有公開的清除方法：關掉阻尼 update 一次會把動量一次用完並歸零，再把鏡頭放回原位（不跳到慣性終點）
+  const stopInertia = () => {
+    const at = camera.position.clone();
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    camera.position.copy(at);
+  };
+  // 換畫面來源；換回資料播放（null）時鏡頭與跟隨狀態回到換之前
+  let saved = null;
+  function setSource(src) {
+    stopInertia();
+    if (src && !source) saved = { follow, k, zoom, offset: camera.position.clone().sub(controls.target) };
+    if (source) { scene.remove(source.group); overlay.remove(...source.labels); }
+    source = src;
+    data.visible = note.visible = !src;
+    for (const l of labels) l.visible = false;   // 顯示中的標籤由 update 逐幀決定
+    if (src) { scene.add(src.group); overlay.add(...src.labels); }
+    else if (saved) {
+      ({ follow, k, zoom } = saved);
+      camera.position.copy(controls.target).add(saved.offset);
+      saved = null;
+      syncFollow();
+    }
+    layout();
+  }
   const setFull = (on) => { trail.uFull.value = on ? 1 : 0; };
   return {
-    update, setFollow, setFull, orbits, bodies, camera, controls, composer, state,
+    update, setFollow, setFull, setSource, trail, meta, orbits, bodies, camera, controls, composer, state,
     setActive(on) {
       controls.enabled = on;
-      if (on) return;
-      // 離開時丟棄拖曳的殘餘動量，否則會凍結到下次切回太空才繼續滑。OrbitControls 沒有公開的清除方法：
-      // 關掉阻尼 update 一次會把動量一次用完並歸零，再把鏡頭放回原位（不跳到慣性終點）
-      const at = camera.position.clone();
-      controls.enableDamping = false;
-      controls.update();
-      controls.enableDamping = true;
-      camera.position.copy(at);
+      if (!on) stopInertia();   // 否則慣性會凍結到下次切回太空才繼續滑
     },
     resize(nw, nh) { w = nw; h = nh; composer.setSize(w, h); layout(); },
     hud: (frame, base) => { tl.state(frame, hudState); return { ...base, era: eraSpace(hudState, tl.meta.stable_end, meta.r_sun) }; },
     // 播放列上的太空視角按鈕與快捷鍵（F 跟隨行星、T 整段軌跡）
     bindUI() {
       const fb = document.querySelector('#follow'), tb = document.querySelector('#trails');
-      const toggleF = () => { setFollow(!follow); fb.textContent = follow ? '對準質心 (F)' : '跟隨行星 (F)'; };
+      const toggleF = () => { setFollow(!follow); syncFollow(); };
       const toggleT = () => { setFull(!trail.uFull.value); tb.textContent = trail.uFull.value ? '近期軌跡 (T)' : '整段軌跡 (T)'; };
       fb.onclick = toggleF;
       tb.onclick = toggleT;
-      addEventListener('keydown', (e) => { if (!controls.enabled || e.repeat) return; if (e.code === 'KeyF') toggleF(); else if (e.code === 'KeyT') toggleT(); });
+      addEventListener('keydown', (e) => { if (!controls.enabled || e.repeat || e.target.matches?.('input:not([type=range])')) return; if (e.code === 'KeyF') toggleF(); else if (e.code === 'KeyT' && !source) toggleT(); });
     },
   };
 }

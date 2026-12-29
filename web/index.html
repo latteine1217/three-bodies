@@ -16,6 +16,44 @@
     #title { font-size: 13px; letter-spacing: 0.3em; opacity: 0.7; }
     #era { font-size: 22px; margin-top: 4px; letter-spacing: 0.05em; }
     #clock { font-size: 12px; opacity: 0.65; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    #readout { font-size: 13px; line-height: 1.7; margin-top: 6px; white-space: pre-line; opacity: 0.85; font-variant-numeric: tabular-nums; }
+    #notice { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); padding: 9px 18px; background: #000b; border: 1px solid #fff4;
+      border-radius: 6px; opacity: 0; pointer-events: none; transition: opacity 0.3s; }
+    #notice.show { opacity: 1; }
+    /* 推演沙盒（scenes/chaotic_era/sandbox.js） */
+    #sandbox-open, #sandbox { display: none; }
+    body.space #sandbox-open { display: block; position: fixed; top: 72px; right: 24px; padding: 9px 18px; cursor: pointer; background: #e9a45a;
+      color: #1a1108; border: 0; border-radius: 6px; font: inherit; font-size: 15px; }
+    body.space.sandbox #sandbox-open, body.space.sandbox #space-help, body.sandbox.has-view #view-toggle, body.sandbox #play, body.sandbox #time, body.sandbox #trails { display: none; }
+    body.sandbox #bar { justify-content: flex-end; left: auto; }
+    body.space.sandbox #sandbox { display: flex; flex-direction: column; position: fixed; top: 20px; right: 24px; width: 320px; max-height: calc(100vh - 100px);
+      background: #0b0d10e0; border: 1px solid #fff3; border-radius: 8px; font-size: 13px; }
+    #sandbox button { background: #fff1; color: inherit; border: 1px solid #fff3; border-radius: 5px; padding: 6px 10px; font: inherit; cursor: pointer; }
+    #sandbox button:hover:not(:disabled) { background: #fff3; }
+    #sandbox button:disabled { opacity: 0.4; cursor: default; }
+    #sandbox button.primary { background: #e9a45a; color: #1a1108; border-color: transparent; font-weight: 600; }
+    #sandbox header, #sandbox footer { display: flex; gap: 8px; align-items: center; padding: 10px 14px; }
+    #sandbox header b { flex: 1; font-size: 15px; font-weight: 500; }
+    #sandbox footer { border-top: 1px solid #fff2; flex-wrap: wrap; }
+    #sandbox footer button { flex: 1; padding: 9px 10px; }
+    #sandbox .body { overflow: auto; padding: 0 14px 10px; }
+    #sandbox.collapsed .body { display: none; }
+    #sandbox .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 6px; }
+    #sandbox .presets button[aria-pressed=true] { border-color: #e9a45a; color: #ffc98c; }
+    #sandbox fieldset { border: 0; border-top: 1px solid #fff2; margin: 0; padding: 8px 0; min-width: 0; }
+    #sandbox .name { display: flex; align-items: center; gap: 8px; font-weight: 500; margin-bottom: 4px; }
+    #sandbox .dot { width: 12px; height: 12px; border-radius: 50%; }
+    #sandbox .row { display: grid; grid-template-columns: 62px repeat(3, 1fr); gap: 5px; align-items: center; margin-top: 4px; }
+    #sandbox .row.two { grid-template-columns: 62px 1fr 62px 1fr; }
+    #sandbox .row > span { opacity: 0.7; }
+    #sandbox input:not([type=checkbox]) { width: 100%; box-sizing: border-box; min-width: 0; background: #0006; color: inherit; border: 1px solid #fff3; border-radius: 4px;
+      padding: 4px 5px; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
+    #sandbox input:disabled { opacity: 0.5; }
+    #sandbox input.bad { border-color: #ff6a5a; background: #ff6a5a22; }
+    #sandbox .error { flex-basis: 100%; color: #ff9a8c; }
+    #sandbox .error:empty { display: none; }
+    #sandbox details { border-top: 1px solid #fff2; padding: 8px 0 0; opacity: 0.8; }
+    #sandbox summary { cursor: pointer; }
     #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 12px; align-items: center;
       padding: 14px 24px; background: linear-gradient(transparent, #0009); opacity: 0.35; transition: opacity 0.3s; }
     #bar:hover { opacity: 1; }
@@ -37,11 +75,11 @@
     body.space #help, body.space #mode { display: none; }
     body.space #view { cursor: grab; }
     body.space #space-tools { display: flex; gap: 12px; }
-    body.space #space-help { display: block; position: fixed; top: 72px; right: 24px; text-align: right; font-size: 12px;
+    body.space #space-help { display: block; position: fixed; top: 124px; right: 24px; text-align: right; font-size: 12px;
       opacity: 0.6; text-shadow: 0 1px 3px #000a; pointer-events: none; }
     #menu { display: none; }
     body.menu #menu { display: block; position: fixed; inset: 0; padding: 12vh 10vw; background: #000; overflow: auto; }
-    body.menu #loading, body.menu #hud, body.menu #bar, body.menu #view-toggle { display: none; }
+    body.menu #loading, body.menu #hud, body.menu #bar, body.menu #view-toggle, body.menu #sandbox-open { display: none; }
     #menu h1 { font-weight: 400; letter-spacing: 0.4em; font-size: 28px; margin: 0 0 6px; }
     #menu p { opacity: 0.6; margin: 0 0 32px; }
     #menu ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; max-width: 720px; }
@@ -60,10 +98,14 @@
     <div id="title"></div>
     <div id="era"></div>
     <div id="clock"></div>
+    <div id="readout"></div>
   </div>
   <div id="help">點擊畫面鎖定滑鼠<br />WASD 移動・Shift 奔跑・Space 跳躍<br />Esc 釋放滑鼠・C 回到電影鏡頭</div>
   <button id="view-toggle"></button>
   <div id="space-help">拖曳旋轉・滾輪縮放<br />F 跟隨行星・T 整段軌跡</div>
+  <button id="sandbox-open">自訂三顆太陽</button>
+  <section id="sandbox" aria-label="推演沙盒"></section>
+  <div id="notice" role="status"></div>
   <div id="bar">
     <button id="play">暫停</button>
     <input id="time" type="range" min="1" max="2700" step="0.01" value="1" />
