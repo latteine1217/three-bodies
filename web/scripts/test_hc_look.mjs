@@ -4,7 +4,7 @@
 //   white    高空翻旗時白旗不過曝
 //   green    高空鏡（62~82 s、112~120 s）沒有綠色塊；警報的紅不是大面積平塗（hc-v8-assets）
 //   crisp    標註的銳利度：貼圖與畫布 1:1，record（mb 8、景深、bloom、色散、沙塵）下與關閉後製時逐像素相同（hc-v8-assets）
-//   persons  每人的身高 ±5%、朝向 ±8°（持旗者身體 ±4°）：分布、確定性、近景網格與遠景代理一致（hc-v8-assets）
+//   persons  每人的身高 ±5%、朝向 ±8°（顯示陣列的大旗身體 ±4°）：分布、確定性、近景網格與遠景代理一致（hc-v8-assets）
 //   jitter   軍陣微擾：同一格兩次結果相同、舉起程度有差異、不超出 1（旗面不出格）
 //   display  顯示陣列是點陣螢幕：沒有大面積實心圖形、內容隨時間變化
 //   labels   標註沒有實心底框、依場景時間淡入淡出
@@ -75,7 +75,8 @@ if (run('sat')) {
 if (run('green')) {
   console.log('=== 高空鏡沒有綠色塊、警報的紅不是大面積平塗（v7 1:14、1:56 的磷光綠；78 s 整片紅旗）===');
   // 綠：色相 70°~170°、HSV 飽和度 > 0.2 且明度 > 0.15（v7 的綠在沙塵與日光下 S 只有 0.35~0.45，用 S > 0.5 抓不到）；
-  // 另照驗收條件算 S > 0.5。紅：色相 < 20° 或 > 340°、S > 0.5、明度 > 0.45（待命軍陣的褐色更暗）
+  // 另照驗收條件算 S > 0.5。紅：色相 < 20° 或 > 340°、S > 0.5、明度 > 0.45（待命軍陣的褐色更暗）；
+  // 門檻 18%：v8 最多 11.5%（幀 2380），v7 整片紅旗 24~27.5%
   for (const f of [1861, 2011, 2101, 2221, 2380, 2461, 3361, 3421, 3481, 3571]) {
     const a = await frame(f);
     let g = 0, g5 = 0, r = 0;
@@ -88,7 +89,7 @@ if (run('green')) {
     }
     const pc = (n) => 100 * n / (a.length / 4);
     check(pc(g) < 0.1 && pc(g5) < 0.1, `幀 ${f}：綠色像素 ${pc(g).toFixed(3)}%、其中 S > 0.5 的 ${pc(g5).toFixed(3)}%（都 < 0.1%）`);
-    check(pc(r) < 30, `幀 ${f}：飽和紅 ${pc(r).toFixed(1)}%（< 30%）`);
+    check(pc(r) < 18, `幀 ${f}：飽和紅 ${pc(r).toFixed(1)}%（< 18%）`);
   }
 }
 
@@ -117,13 +118,14 @@ if (run('persons')) {
     return out;
   });
   const f2 = (s) => `${s.min.toFixed(3)}~${s.max.toFixed(3)}（標準差 ${s.sd.toFixed(3)}）`;
-  for (const [key, zh, lim] of [['disk', '文士', 8], ['alu', '運算器士兵', 4.02]]) {
+  for (const [key, zh, lim] of [['disk', '文士', 8], ['alu', '運算器士兵', 8]]) {
     const { scale, yaw, head, same } = r[key];
     // 均勻分布的標準差 = 半幅 / √3
     check(same && scale.min >= 0.95 && scale.max <= 1.05 && scale.sd > 0.025, `${zh}身高 ${f2(scale)}，在 0.95~1.05 內、兩次相同`);
     check(yaw.min >= -lim && yaw.max <= lim && yaw.sd > 0.5 * lim, `${zh}身體朝向 ${f2(yaw)}°，在 ±${lim.toFixed(0)}° 內`);
     check(head.min >= -8 && head.max <= 8 && head.sd > 4, `${zh}頭部朝向 ${f2(head)}°，在 ±8° 內`);
   }
+  check(r.display.yaw.min >= -4.02 && r.display.yaw.max <= 4.02, `顯示陣列身體朝向 ${f2(r.display.yaw)}°，在 ±4° 內（大旗要相接）`);
   check(r.display.scale.min === 1 && r.display.scale.max === 1, '顯示陣列（大旗）不縮放');
   // 近遠景一致：同一群文士（鏡頭前方窗口內）分別以近景網格與遠景代理畫，比每個人的肩高。做法：正對一排人、
   // 由深度取出這一排，量離每人中線 0.19 m 處最高的像素（避開頭；太靠畫面兩側時斜看會看到頭，只取中間 10 人）。網格的肩是斜的、代理是平頂圓柱，兩者差一個常數，看的是逐人的差
@@ -174,6 +176,36 @@ if (run('persons')) {
   check(h.occ && corr(h.a, h.s) > 0.95 && corr(h.b, h.s) > 0.95,
     `同一排 ${h.a.length} 名文士的肩高與身高倍率的相關係數：近景網格 ${corr(h.a, h.s).toFixed(3)}、遠景代理 ${corr(h.b, h.s).toFixed(3)}（> 0.95）`);
   check(worst < 0.03, `近景與遠景的逐人肩高差（扣除常數 ${(100 * mean).toFixed(1)} cm）最大 ${(100 * worst).toFixed(1)} cm（< 3 cm；身高差範圍 ±7 cm）`);
+}
+
+// ---------------------------------------------------------------- 遠景代理不自我遮蔽（review-hc-v8-assets Finding 1）
+if (run('persons')) {
+  console.log('=== 顯示陣列的遠景代理：頭頂、肩不落在自己的影子裡 ===');
+  // 最南一排（j = 10，南邊是空的通道，太陽在西南，沒有人能投影到它），待命、全 DDA 幾何模式，從南邊俯看。
+  // 陰影代理若用 personScale 而畫出來的人不縮放，倍率 > 1.02 的人頭頂與肩整個變黑
+  const r = await page.evaluate(() => {
+    const d = window.trisolaris.debug, U = d.army.U, S = 1.2, H = 3240, n = 24, row = 10, i0 = 1520;
+    const place = d.shots.place, zr = H - (row + 0.5) * S, xm = -H + (i0 + n / 2) * S;
+    d.shots.place = (c) => { c.position.set(xm, 8, zr + 18); c.fov = 45; c.updateProjectionMatrix(); c.lookAt(xm, 1.5, zr); };
+    window.trisolaris.renderFrame(100);
+    U.uWin.value.w = 0; U.uWinHi.value.w = 0; U.uLod.value = 0;
+    d.composer.render();
+    const gl = d.renderer.getContext(), sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), v = new d.THREE.Vector3(), px = new Uint8Array(4);
+    const lum = (x, y, z) => { v.set(x, y, z).project(d.camera);
+      gl.readPixels(Math.floor((v.x + 1) / 2 * sz.x), Math.floor((v.y + 1) / 2 * sz.y), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]; };
+    const cells = Array.from({ length: n }, (_, k) => [i0 + k, row]);
+    const out = cells.map(([i]) => { const x = -H + (i + 0.5) * S; return { head: lum(x, 1.70, zr + 0.06), sh: (lum(x - 0.17, 1.45, zr) + lum(x + 0.17, 1.45, zr)) / 2 }; });
+    U.uLod.value = -1; d.shots.place = place;
+    const pr = d.army.probe(d.renderer, cells);
+    return out.map((o, k) => ({ ...o, s: pr[k].rawScale, ok: pr[k].kind === 1 && pr[k].occ }));
+  });
+  const avg = (k, f) => { const v = r.filter((x) => f(x.s)).map((x) => x[k]); return { n: v.length, m: v.reduce((a, b) => a + b, 0) / v.length }; };
+  for (const [k, zh] of [['head', '頭頂'], ['sh', '肩頂']]) {
+    const hi = avg(k, (s) => s > 1.02), lo = avg(k, (s) => s < 1);
+    check(r.every((x) => x.ok) && hi.n >= 4 && lo.n >= 4 && hi.m > 0.7 * lo.m,
+      `${zh}亮度：倍率 > 1.02 的 ${hi.n} 人 ${hi.m.toFixed(1)}、倍率 < 1 的 ${lo.n} 人 ${lo.m.toFixed(1)}（前者應 > 後者的 70%）`);
+  }
 }
 
 // ---------------------------------------------------------------- 白旗不過曝
@@ -343,6 +375,44 @@ if (run('crisp')) {
     check(Math.abs(x.gf / x.gb - 1) < 0.05, `幀 ${x.f}：字緣梯度 後製全開 ${x.gf.toFixed(1)}、關閉 ${x.gb.toFixed(1)}（差 < 5%）`);
   }
   await p2.close();
+  // 非整數 devicePixelRatio、除不盡的視窗邊長（畫布 1603 × 903）：只畫標籤，字芯逐像素等於貼圖、
+  // 每個框的上緣細線的長度等於貼圖寬（偏離格線時最近點取樣會重複或漏掉一行）（review-hc-v8-assets Finding 4）
+  const p3 = await browser.newPage({ viewport: { width: 1283, height: 723 }, deviceScaleFactor: 1.25 });
+  p3.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
+  await p3.goto(`${URL0}?scene=human_computer&frame=3511`);
+  await p3.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 240000 });
+  const q = await p3.evaluate(() => {
+    const d = window.trisolaris.debug, gl = d.renderer.getContext(), sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    window.trisolaris.renderFrame(3511);
+    d.renderer.setRenderTarget(null); d.renderer.clear();
+    // 引出線與錨點不畫：別的標籤的引線可能緊貼框的右緣，會被算進框寬
+    for (const o of d.labels.items[0].mesh.parent.children) if (!o.isMesh) o.visible = false;
+    d.labels.setVisible(true, 1); d.labels.render(d.renderer, d.camera);
+    const a = new Uint8Array(sz.x * sz.y * 4); gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, a);
+    let core = 0, diff = 0, n = 0, wide = 0;
+    for (const it of d.labels.items) {
+      if (!it.mesh.visible) continue;
+      n++;
+      // 標籤左下角的畫布像素：由網格位置與標籤相機的範圍求得，與 labels.js 用什麼座標單位無關
+      const cv = it.mesh.material.map.image, im = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data, k0 = it.w / cv.width;
+      const x0 = Math.round(it.mesh.position.x / k0), y0 = Math.round(it.mesh.position.y / k0);
+      const lit = (x) => a[((y0 + cv.height - 1) * sz.x + x) * 4] > 40;
+      let e0 = x0 + (cv.width >> 1), e1 = e0;
+      while (lit(e0 - 1)) e0--;
+      while (lit(e1 + 1)) e1++;
+      if (e1 - e0 + 1 !== cv.width) wide++;
+      for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) {
+        const k = (y * cv.width + x) * 4, m = ((y0 + cv.height - 1 - y) * sz.x + x0 + x) * 4;
+        if (im[k + 3] !== 255 || im[k] < 220) continue;
+        core++;
+        if (Math.max(...[0, 1, 2].map((c) => Math.abs(a[m + c] - im[k + c]))) > 2) diff++;
+      }
+    }
+    return { w: sz.x, h: sz.y, n, core, diff, wide };
+  });
+  check(q.w === 1603 && q.h === 903 && q.n > 4 && q.core > 500 && q.diff === 0 && q.wide === 0,
+    `1283 × 723、devicePixelRatio 1.25（畫布 ${q.w} × ${q.h}）：${q.n} 個標籤、字芯 ${q.core} 像素與貼圖不同的 ${q.diff}（= 0）、框寬不等於貼圖寬的 ${q.wide} 個（= 0）`);
+  await p3.close();
 }
 
 // ---------------------------------------------------------------- 揚塵

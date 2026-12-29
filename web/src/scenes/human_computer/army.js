@@ -98,10 +98,11 @@ float personScale(ivec2 c) {
   uvec2 h = pcg2d(uvec2(c) + uvec2(11u * 2654435761u, 11u * 40503u));   // = hashc(c, 11) 的雜湊
   return 1.0 + H_VAR * (float(h.y) * (2.0 / 4294967296.0) - 1.0);
 }
-// 每人的朝向（rad；x 身體、y 頭，都相對正南）：頭 ±8°；身體在文士 ±8°，持旗的士兵 ±4°——旗面寬 0.55 m、前伸 0.5 m，
-// 轉到 8° 會跨出 1.2 m 的格子，遠景代理一次只看一格，交界處的旗會缺角
+// 每人的朝向（rad；x 身體、y 頭，都相對正南）：身體、頭各 ±8°。只用在近景網格（遠景代理是圓柱、球與朝 ±Z 的旗面，不轉）。
+// 舉顯示陣列大旗的人（kind 1）身體只轉 ±4°：大旗寬 1.16 m、與東鄰的大旗相接成一整面，轉到 8° 時旗緣前後錯開 16 cm，
+// 拼成的畫面會露縫
 vec2 personYaw(ivec2 c, int kind) {
-  return (vec2(hashc(c, 13), hashc(c, 14)) - 0.5) * vec2(kind == 2 ? 0.2792 : 0.14, 0.2792);
+  return (vec2(hashc(c, 13), hashc(c, 14)) - 0.5) * vec2(kind == 1 ? 0.14 : 0.2792, 0.2792);
 }
 vec3 cellCenter(ivec2 c) {
   return vec3(-uHalf + (float(c.x) + 0.5) * uSp + (hashc(c, 11) - 0.5) * 0.06, 0.0,
@@ -388,7 +389,7 @@ void cellPatternBase(ivec2 c, inout Look L) {
   }
 }
 // 軍陣微擾（hc-look-color）：35% 的人手臂舉不到頂（舉起程度 × 0.85；test_hc_interact 以 > 0.8 判定「舉旗」），打破複製感；其餘的微擾在別處：格心 ±3 cm、
-// 朝向 ±4°（文士與頭 ±8°，personYaw）、身高 ±5%（personScale）、揮旗相位（poseLocal 的 phase）、反應時間 0~0.25 s（cellPattern 的 lag）。
+// 朝向 ±8°（personYaw）、身高 ±5%（personScale）、揮旗相位（poseLocal 的 phase）、反應時間 0~0.25 s（cellPattern 的 lag）。
 // 只縮小舉起程度、依格雜湊決定：旗面仍在自己的格子內、圖樣的位元不變（舉旗與否不變），錄影可重現。
 // 電路區（模擬結果）與顯示陣列（點陣螢幕要齊）不變
 void cellPattern(ivec2 c, inout Look L) {
@@ -1361,7 +1362,9 @@ float sunShadow(vec3 p) {
     bool flags = flagsUp && abs(rd.z) >= 1e-5 && max(yIn, yOut) > uFlagBand.x && min(yIn, yOut) < uFlagBand.y;
     if ((bodyHead || flags) && occupied(c)) {
       vec3 C = cellCenter(c);
-      float sc = personScale(c);   // 顯示陣列的人不縮放，這裡不為此多查一次分區：身影最多差 5%
+      // 必須與 shadeCell 的身高相同：陰影代理比畫出來的人高時，頭頂與肩會落在自己的影子裡。顯示陣列（不縮放）只在
+      // 最南兩列部件，其餘格子不必查分區貼圖
+      float sc = (c.y < 2 * uPeriod && zoneType(c) == Z_DISPLAY) ? 1.0 : personScale(c);
       if (bodyHead) {
         vec2 o2 = p.xz - C.xz, d2 = rd.xz;
         float dd = max(dot(d2, d2), 1e-10);
@@ -1937,7 +1940,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
   const alarm = (t) => { U.uAlarm.value = t ?? 1e9; };
 
   // 測試用：在 GPU 上以與算圖相同的 GLSL 計算指定格子的 cellLook 與 occupied，回傳 [{ fl, c0, c1, kind, type, act, occ,
-  // scale, yaw, headYaw }]（身高倍率、身體與頭的朝向 rad）。
+  // scale, yaw, headYaw, rawScale }]（身高倍率、身體與頭的朝向 rad、顯示陣列歸 1 之前的倍率）。
   // at：暫時覆寫 { time, start, stop, alarm }（場景時間，秒）
   const PROBE_MAX = 256;
   const probeMat = new THREE.ShaderMaterial({
@@ -1951,7 +1954,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
         int row = int(gl_FragCoord.y);
         gl_FragColor = row == 0 ? vec4(L.fl, float(L.kind), occupied(c) ? 1.0 : 0.0)
                      : row == 1 ? vec4(L.c0, float(L.type)) : row == 2 ? vec4(L.c1, L.act)
-                     : vec4(L.kind == 1 ? 1.0 : personScale(c), personYaw(c, L.kind), 0.0);
+                     : vec4(L.kind == 1 ? 1.0 : personScale(c), personYaw(c, L.kind), personScale(c));
       }`,
   });
   const probeMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), probeMat);
@@ -1974,8 +1977,8 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
     for (const [k, v] of Object.entries(saved)) U[k].value = v;
     const at4 = (row, k) => [...px.slice((row * cells.length + k) * 4, (row * cells.length + k) * 4 + 4)];
     return cells.map((_, k) => {
-      const [f0, f1, kind, occ] = at4(0, k), [r0, g0, b0, type] = at4(1, k), [r1, g1, b1, act] = at4(2, k), [scale, yaw, headYaw] = at4(3, k);
-      return { fl: [f0, f1], c0: [r0, g0, b0], c1: [r1, g1, b1], kind, type, act, occ: occ > 0.5, scale, yaw, headYaw };
+      const [f0, f1, kind, occ] = at4(0, k), [r0, g0, b0, type] = at4(1, k), [r1, g1, b1, act] = at4(2, k), [scale, yaw, headYaw, rawScale] = at4(3, k);
+      return { fl: [f0, f1], c0: [r0, g0, b0], c1: [r1, g1, b1], kind, type, act, occ: occ > 0.5, scale, yaw, headYaw, rawScale };
     });
   }
 

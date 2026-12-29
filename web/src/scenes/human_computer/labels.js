@@ -22,10 +22,10 @@ const BUS_COLORS = { address: [0.80, 0.55, 0.06], data: [0.06, 0.28, 0.70], cont
 
 // 標籤貼圖（極簡標註）：極淡的半透明底（不透明度 0.15）＋上下各一條 1 像素的米白細線（亮的沙塵與暗的軍陣上都看得出框的
 // 範圍）＋米白中文＋淡灰的大寫英文。字以 1 像素的深色描邊取代模糊的暗影，邊緣才銳利。總線另加一塊小色塊。
-// k：css 尺寸的倍率（uiScale）、dpr：畫布像素／css 像素。回傳的 w、h 是 css 尺寸，乘 dpr 恰為貼圖的整數像素
+// u：設計尺寸 → 畫布像素的倍率（uiScale × pixelRatio）。回傳的 w、h 是畫布像素（整數）
 const BG_ALPHA = 0.15;
-function drawLabel(zh, en, color, k, dpr) {
-  const u = k * dpr, px = (v) => Math.round(v * u);   // 設計尺寸 → 畫布像素
+function drawLabel(zh, en, color, u) {
+  const px = (v) => Math.round(v * u);
   const ctx = document.createElement('canvas').getContext('2d');
   const zhFont = `600 ${px(18)}px ${FONT}`, enFont = `600 ${px(11.5)}px ${FONT}`;
   const EN = en.toUpperCase(), sz = `${px(2.5)}px`, se = `${px(1.5)}px`;
@@ -64,7 +64,7 @@ function drawLabel(zh, en, color, k, dpr) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = tex.magFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
-  return { tex, w: W / dpr, h: H / dpr };
+  return { tex, w: W, h: H };
 }
 
 export function createLabels({ meta }) {
@@ -94,19 +94,19 @@ export function createLabels({ meta }) {
     scene.add(it.mesh);
   }
   // 貼圖依畫面高度與 pixelRatio 畫，兩者改變（視窗縮放）時重畫
-  let ui = 0, dpr = 0;
-  function resize(k, pr) {
-    if (k === ui && pr === dpr) return;
-    ui = k; dpr = pr;
+  let ui = 0;
+  function resize(u, pr) {
+    if (u === ui) return;
+    ui = u;
     for (const it of items) {
-      const { tex, w, h } = drawLabel(it.zh, it.en, it.color, k, pr);
+      const { tex, w, h } = drawLabel(it.zh, it.en, it.color, u);
       const m = it.mesh.material, fresh = !m.map;
       m.map?.dispose();
       m.map = tex; if (fresh) m.needsUpdate = true;
       it.w = w; it.h = h;
       it.mesh.scale.set(w, h, 1);
     }
-    dots.material.size = 3 * Math.max(1, Math.round(k * 1.2));
+    dots.material.size = Math.round(3 * Math.max(1, u)) / pr;   // three 會再乘 pixelRatio
   }
   const lineGeo = new THREE.BufferGeometry();
   const MAX_SEG = items.length * 8;   // 引出線遇到別的標籤就斷開（見 layout），一條最多幾段
@@ -131,12 +131,13 @@ export function createLabels({ meta }) {
   resize(1, 1);
 
   let visible = false, shown = 0, fade = 1;
-  const v = new THREE.Vector3(), size = new THREE.Vector2();
+  const v = new THREE.Vector3(), vp = new THREE.Vector4();
   const placed = [];
   // 排版：回傳本幀畫出的標籤數
   function layout(camera, Wpx, Hpx) {
-    // 對齊畫布像素（css 座標的 1/dpr）：線與點對齊像素中心、框對齊像素邊界
-    const snap = (a) => Math.round(a * dpr) / dpr, mid = (a) => (Math.floor(a * dpr) + 0.5) / dpr;
+    // 座標就是畫布像素：線與點對齊像素中心、框對齊像素邊界。不用 css 尺寸 × pixelRatio 換算：非整數縮放時不是
+    // 整數，靠右、靠上的標籤會偏離格線。Wpx、Hpx 是 viewport 的邊長（見 render）
+    const mid = (a) => Math.floor(a) + 0.5;
     const lift = LIFT * ui, maxPush = MAX_PUSH * ui;
     cam.right = Wpx; cam.top = Hpx; cam.updateProjectionMatrix();
     const order = items.map((it) => {
@@ -154,14 +155,14 @@ export function createLabels({ meta }) {
       const { it } = o;
       const alpha = 1 - THREE.MathUtils.smoothstep(o.d, FADE[0], FADE[1]);
       if (alpha <= 0.01) continue;
-      const x0 = snap(THREE.MathUtils.clamp(o.x - it.w / 2, 2, Wpx - it.w - 2));   // 靠邊的標籤推回畫面內，引線不動
+      const x0 = Math.round(THREE.MathUtils.clamp(o.x - it.w / 2, 2, Wpx - it.w - 2));   // 靠邊的標籤推回畫面內，引線不動
       let y0 = o.y + lift;
       for (let guard = 0; guard < placed.length + 1; guard++) {
         const hit = placed.find((p) => x0 < p.x1 + PAD && x0 + it.w > p.x0 - PAD && y0 < p.y1 + PAD && y0 + it.h > p.y0 - PAD);
         if (!hit) break;
         y0 = hit.y1 + PAD;
       }
-      y0 = snap(y0);
+      y0 = Math.round(y0);
       if (y0 - o.y - lift > maxPush || y0 + it.h > Hpx) continue;
       if (placed.some((p) => x0 < p.x1 && x0 + it.w > p.x0 && y0 < p.y1 && y0 + it.h > p.y0)) continue;
       placed.push({ x0, x1: x0 + it.w, y0, y1: y0 + it.h });
@@ -207,12 +208,15 @@ export function createLabels({ meta }) {
     // 在主畫面（composer）畫完後呼叫：疊在畫面最上層
     render(renderer, camera) {
       if (!visible) return 0;
-      renderer.getSize(size);
-      resize(uiScale(size.y), renderer.getPixelRatio());
-      shown = layout(camera, size.x, size.y);
+      const pr = renderer.getPixelRatio();
+      // 取 viewport 而非畫布的邊長：1.25 倍縮放、1283 寬時 three 的 viewport 四捨五入為 1604、畫布捨去為 1603，
+      // 正交相機的範圍要等於 viewport，一個單位才恰為一個像素
+      renderer.setRenderTarget(null);
+      renderer.getCurrentViewport(vp);
+      resize(uiScale(vp.w / pr) * pr, pr);
+      shown = layout(camera, vp.z, vp.w);
       const auto = renderer.autoClear;
       renderer.autoClear = false;
-      renderer.setRenderTarget(null);
       renderer.render(scene, cam);
       renderer.autoClear = auto;
       return shown;
