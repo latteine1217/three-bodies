@@ -194,14 +194,9 @@ export function createSandbox({ space, tl }) {
     if (!broken) pose();
   }
 
-  // 地面的即時 state。推演以整步前進，會超過目標時間最多一步（天空 0.07° 以上，慢速時看得出一頓一頓）：退回目標時間再算
-  const back = new Float64Array(12);
+  // 地面的即時 state；沒有推進時重複呼叫，結果不變
   function ground(out) {
-    if (sim.crashed < 0 && !broken) {
-      const over = acc / live.density;   // ≤ 0
-      for (let k = 0; k < 12; k++) back[k] = sim.x[k] + sim.v[k] * over;
-      live.evaluate(back, sim.v, t0 + sim.t + over);
-    }
+    if (sim.crashed < 0 && !broken) live.settle(sim.x, sim.v, t0 + sim.t, acc);
     return live.fill(out);
   }
 

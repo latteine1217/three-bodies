@@ -355,6 +355,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     autoCamera: () => (sandbox?.active ? '對準太陽 (C)' : '電影鏡頭 (C)'),
     onShell: () => { space.bindUI(); sandbox.bindUI(); },
     // 給 scripts/bench.mjs 做 A/B 剖析用
-    debug: { scene, csm, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state },
+    debug: { scene, csm, sunLights, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state },
   };
 }

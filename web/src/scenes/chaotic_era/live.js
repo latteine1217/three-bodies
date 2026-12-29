@@ -36,7 +36,7 @@ function sceneLum(flux, el) {
 }
 
 // 觀測者在模擬時間 t 的地平座標軸（模擬座標）
-function horizon({ axis, e1, e2, omega, lat }, t) {
+export function horizon({ axis, e1, e2, omega, lat }, t) {
   const c = Math.cos(omega * t), s = Math.sin(omega * t), cl = Math.cos(lat), sl = Math.sin(lat);
   const eq = [0, 1, 2].map((k) => c * e1[k] + s * e2[k]), up = eq.map((v, k) => cl * v + sl * axis[k]), east = cross(axis, eq);
   return { east, up, north: cross(up, east) };
@@ -78,6 +78,7 @@ export class LiveSky {
       for (let k = 0, n = 48; k < n; k++) { const { up } = horizon(this.ref.observer, t + k / n * 2 * Math.PI / this.ref.observer.omega);
         for (let i = 0; i < 3; i++) this.heat += this.flux[i] * Math.max(dot(this.dir[i], up), 0) / n; }
     }
+    this.stepDensity = this.density;
     this.ev = seed?.ev ?? this.rawEv;
     this.dark = seed?.dark ?? this.rawDark;
   }
@@ -114,11 +115,19 @@ export class LiveSky {
   // 推進 h 模擬單位（位置已由 NBody 更新）；回傳天空這段時間轉過的弧度
   step(x, v, t, h) {
     this.evaluate(x, v, t);
+    this.stepDensity = this.density;
     const turn = this.density * h, n = turn / FRAME;
     this.heat += (this.ground - this.heat) * h / TAU;
     this.ev += (this.rawEv - this.ev) * (1 - Math.exp(-n / EV_TAU));
     this.dark += (this.rawDark - this.dark) * (1 - Math.exp(-n / DARK_TAU));
     return turn;
+  }
+
+  // 畫面要顯示的時刻：推演以整步前進，超過目標時間最多一步（天空 0.07° 以上，慢速時看得出一頓一頓），線性退回目標時間再算。
+  // excess ≤ 0：超出的弧度，以最近一步的 stepDensity 計。evaluate 會改寫 density，若用它換算，暫停時每幀都會再往回退
+  settle(x, v, t, excess) {
+    const over = excess / this.stepDensity;
+    this.evaluate(x.map((c, k) => c + v[k] * over), v, t + over);
   }
 
   // 寫進 Timeline 的 state（鏡頭欄位不動）

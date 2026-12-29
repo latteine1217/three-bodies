@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import { newState, Timeline } from '../src/scenes/chaotic_era/timeline.js';
 import { Orbits } from '../src/scenes/chaotic_era/space.js';
 import { stateAt } from '../src/scenes/chaotic_era/sandbox.js';
-import { NBody, STEP, figure8, randomBound, sunRadius, luminosity } from '../src/scenes/chaotic_era/nbody.js';
-import { LiveSky, AutoAim, REFRAME_GAP, RATE, filmReference } from '../src/scenes/chaotic_era/live.js';
+import { NBody, STEP, figure8, randomBound, sunRadius, luminosity, blackbody } from '../src/scenes/chaotic_era/nbody.js';
+import { LiveSky, AutoAim, REFRAME_GAP, RATE, filmReference, horizon } from '../src/scenes/chaotic_era/live.js';
 
 let failed = 0;
 const check = (name, ok, info) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); if (!ok) failed++; };
@@ -99,6 +99,27 @@ const finite = (s) => [s.t, s.temp, s.ev, s.night, s.dark, ...s.ang, ...s.flux, 
     cuts.forEach((c, i) => { if (i) gap = Math.min(gap, c - cuts[i - 1]); most = Math.max(most, cuts.filter((d) => d >= c && d < c + 10).length); }); total += cuts.length;
   }
   check('自動鏡頭：10 秒內方位變化次數', total > 0 && most <= 2 && gap >= REFRAME_GAP - 1e-6 && off < 1e-6 && pitch.size === 1, `${secs.toFixed(0)} 秒共 ${total} 次，任 10 秒最多 ${most} 次，最短間隔 ${gap.toFixed(2)} 秒，俯仰固定`);
+}
+
+// 2c. 顯示時刻：一步的天空轉角大於一幀時，畫面取步與步之間的時刻。暫停時不可漂移，慢速時不可倒退。
+// 三體星以 28 單位／秒在 0.05 外掠過太陽 A，太陽正由地平線下升起，density 逐步上升（用錯 density 換算時會一路往回退）
+function risingPass(t0) {
+  const q = figure8(), { east, up } = horizon(ref.observer, t0), el = -30 / DEG;
+  const u = east.map((e, k) => e * Math.cos(el) + up[k] * Math.sin(el)), rise = east.map((e, k) => -e * Math.sin(el) + up[k] * Math.cos(el));
+  q.pos[3] = q.pos[0].map((c, k) => c - 0.05 * u[k]); q.vel[3] = q.vel[0].map((c, k) => c - 28 * rise[k]);
+  return q;
+}
+const T885 = tl.state(885).t;
+{
+  const q = risingPass(T885), begin = () => { const sim = new NBody(q), live = new LiveSky(ref); live.reset(lit(q), sim.x, sim.v, T885); return { sim, live, acc: 0, s: newState() }; };
+  const frame = (o, turn) => { for (o.acc += turn; o.acc > 0;) o.acc -= tick(o.sim, o.live, T885); o.live.settle(o.sim.x, o.sim.v, T885 + o.sim.t, o.acc); return o.live.fill(o.s); };
+  const o = begin(), first = frame(o, RATE / 60), a = { t: first.t, d: first.sunDir[0].toArray() }, peak = o.live.stepDensity;
+  let dt = 0, move = 0;
+  for (let i = 0; i < 30; i++) { const s = frame(o, 0); dt = Math.max(dt, Math.abs(s.t - a.t)); move = Math.max(move, angle(s.sunDir[0].toArray(), a.d)); }
+  check('暫停時地面天象不動', peak > 100 && dt === 0 && move < 1e-9, `density ${peak.toFixed(0)}，30 幀：t 漂移 ${dt.toExponential(1)}、太陽移動 ${move.toFixed(3)}°`);
+  const r = begin(); let back = 0, prev = T885, held = 0;
+  for (let i = 0; i < 400; i++) { const n = r.sim.steps, s = frame(r, RATE / 60 / 4); if (r.sim.steps === n) held++; back = Math.max(back, prev - s.t); prev = s.t; }
+  check('0.25× 時地面時間不倒退', back <= 0 && held > 20 && prev > T885, `400 幀中 ${held} 幀沒有推進整步，最大倒退 ${back.toExponential(1)}`);
 }
 
 // 3. 極端情況：全程數值有限，時鐘不停住
@@ -195,6 +216,30 @@ check('地面 [ ] 變速', Math.abs(r2 / r1 - 2) < 0.3, `${r1.toFixed(2)} → ${
 await p.click('[data-act=close]'); await settle();
 const after = await grab();
 check('在地面離開沙盒：畫面逐像素還原', after.equals(before), show(await diff(before, after)));
+
+// 5b. 高密度近掠：實際畫面用的 state 在暫停時不動、0.25× 時不倒退（同步逐幀算，不受動畫迴圈影響）
+const fillIn = `const put = (q) => { for (const [k, v] of [...q.mass.map((v, i) => ['mass.' + i, v]), ...q.temp.map((v, i) => ['temp.' + i, v]), ...['pos', 'vel'].flatMap((f) => q[f].flatMap((r, i) => r.map((v, j) => [[f, i, j].join('.'), v])))]) document.querySelector('[data-key="' + k + '"]').value = v;
+  document.querySelector('#sandbox').dispatchEvent(new Event('input')); };`;
+await seek(885); await settle(300);
+const pass = await p.evaluate(([q, src]) => { const T = window.trisolaris, D = T.debug, S = D.sandbox, go = document.querySelector('[data-act=go]'), sp = document.querySelector('#speed'), snap = () => ({ t: D.state.t, d: D.state.sunDir[0].toArray() });
+  const put = new Function(`${src} return put;`)(), begin = (speed) => { S.open(); put(q); sp.value = speed; go.click(); };
+  begin('0.25'); T.renderFrame(885); const dens = S.live.stepDensity; go.click(); const mode = S.mode, paused = []; for (let i = 0; i < 30; i++) { T.renderFrame(885); paused.push(snap()); } S.close();
+  begin('0.25'); const slow = []; for (let i = 0; i < 60; i++) { T.renderFrame(885); slow.push(snap()); } S.close(); sp.value = '1';
+  return { mode, dens, paused, slow }; }, [risingPass(T885), fillIn]);
+const drift = Math.max(...pass.paused.map((s) => Math.abs(s.t - pass.paused[0].t))), sway = Math.max(...pass.paused.map((s) => angle(s.d, pass.paused[0].d))), rewind = Math.max(...pass.slow.slice(1).map((s, i) => pass.slow[i].t - s.t));
+check('畫面：暫停時天象不動', pass.mode === 'pause' && drift === 0 && sway < 1e-9, `30 幀：t 漂移 ${drift.toExponential(1)}、太陽移動 ${sway.toFixed(3)}°`);
+check('畫面：0.25× 時地面時間不倒退', rewind <= 0 && pass.slow.at(-1).t > pass.slow[0].t, `60 幀最大倒退 ${rewind.toExponential(1)}`);
+
+// 5c. 太陽顏色依溫度套用到天空、太陽本體與光源；在地面離開、經太空離開都還原
+const drawn = () => p.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); });   // 等畫面真的更新過，不靠固定時間
+const TINTS = [40000, 1000, 6000], tint = (cs) => cs.map((c) => ({ sun: [...c], sky: c.map((x) => 0.4 + 0.6 * x), light: [...c] }));
+const colors = () => p.evaluate(() => { const D = window.trisolaris.debug; return [0, 1, 2].map((i) => ({ sun: D.sky.suns[i].material.uniforms.uCol.value.toArray(), sky: D.sky.domeMat.uniforms.uSunTint.value[i].toArray(), light: D.sunLights[i].color.toArray() })); });
+const off = (a, c) => Math.max(...a.flatMap((x, i) => ['sun', 'sky', 'light'].flatMap((k) => x[k].map((v, j) => Math.abs(v - c[i][k][j])))));
+const paint = async () => { await p.evaluate(([q, src]) => { window.trisolaris.debug.sandbox.open(); new Function(`${src} return put;`)()(q); }, [{ ...figure8(), temp: TINTS }, fillIn]); await drawn(); return off(await colors(), tint(TINTS.map(blackbody))); };
+const leave = async () => { await p.evaluate(() => window.trisolaris.debug.sandbox.close()); await drawn(); };
+const base = off(await colors(), tint(tl.meta.sun_colors)), on1 = await paint(); await leave(); const off1 = off(await colors(), tint(tl.meta.sun_colors));
+const on2 = await paint(); await p.keyboard.press('KeyV'); await settle(); await leave(); await p.keyboard.press('KeyV'); await settle(); const off2 = off(await colors(), tint(tl.meta.sun_colors));
+check('地面太陽顏色依溫度套用並還原', Math.max(base, on1, off1, on2, off2) < 1e-6, `${TINTS.join('／')} K：與黑體色最大差 ${Math.max(on1, on2).toExponential(1)}；進入前 ${base.toExponential(1)}、在地面離開後與資料色差 ${off1.toExponential(1)}、經太空離開 ${off2.toExponential(1)}`);
 
 // 6. 極端情況的畫面：不黑屏、主控台乾淨（NaN 會讓整個畫面變黑）
 for (const [name, at] of Object.entries({ 墜入太陽: 5, 貼近太陽: 0.05, 被甩出: 1, 極熱: 0.3, 極冷: 0.3 })) {
