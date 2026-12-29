@@ -9,7 +9,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { shared, tex, texturesLoaded, hook } from '../../engine/shaderlib.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
-import { createArmy, gridHelpers, fixHaze, enableConservativeDepth, SHADOW_U } from './army.js';
+import { createArmy, gridHelpers, fixHaze, enableConservativeDepth, SHADOW_U, LOCAL_LIGHTS_U } from './army.js';
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
@@ -116,7 +116,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     platformMeshes.push(o);
   });
   scene.add(platformGlb.scene);
-  const cavalry = createCavalry({ meta, glb: cavalryGlb, sunDir, figTex, sun });   // sun：揚塵讀場景實際的太陽方向與顏色
+  const cavalry = createCavalry({ meta, glb: cavalryGlb, figTex });
   const clock = createClock({ meta, glb: clockGlb, aniso });
   scene.add(cavalry.group, clock.root);
   // 固定的繪製順序：GLTFLoader 等內嵌貼圖解碼完才建立材質，material.id（three 預設不透明排序的第一鍵）與網格 id
@@ -177,6 +177,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     l.position.set(DRUM.x + sx * 8.2, 3.6, DRUM.z + sz * 8.2);
     scene.add(l);
     drumLights.push(l);
+  }
+  // 局部光源的影響範圍（army.js LOCAL_LIGHTS_U）：範圍外的片段略過點光、聚光的迴圈。點光：以四盞的中心為球心，
+  // 半徑 = 中心到燈的距離 + cutoff 距離；聚光：燈的位置、cutoff 距離
+  {
+    const c = drumLights.reduce((a, l) => a.add(l.position), new THREE.Vector3()).multiplyScalar(1 / drumLights.length);
+    const r = Math.max(...drumLights.map((l) => l.position.distanceTo(c) + l.distance));
+    LOCAL_LIGHTS_U.uHcLocal.value[0].set(c.x, c.y, c.z, r);
+    LOCAL_LIGHTS_U.uHcLocal.value[1].set(rim.position.x, rim.position.y, rim.position.z, rim.distance);
   }
   const glowTex = (() => {
     const c = document.createElement('canvas');
