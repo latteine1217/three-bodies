@@ -6,6 +6,7 @@
 // 用法：node scripts/test_hc_shots.mjs
 import * as THREE from 'three';
 import * as shotsMod from '../src/scenes/human_computer/shots.js';
+import { createRiders } from '../src/scenes/human_computer/cavalry.js';
 
 let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
@@ -38,7 +39,8 @@ else {
 console.log('=== 各鏡速度曲線符合宣告的 ease ===');
 // 場景幾何只影響座標，不影響進度；取與 index.js 相同的公式
 const HALF = 3240, S = 1.2, zi0 = 2630, zoneX = (x) => (zi0 + 2 + x + 0.5) * S - HALF;
-const shots = shotsMod.createShots({ HALF, bitX: (k) => zoneX(16 + (7 - k) * 15 + 7), zoneZ: HALF - 17 * S, DRUM: V(6.6, 6, -6.6) });
+const riders = createRiders({ spacing: S, half: HALF });
+const shots = shotsMod.createShots({ riders, HALF, bitX: (k) => zoneX(16 + (7 - k) * 15 + 7), zoneZ: HALF - 17 * S, DRUM: V(6.6, 6, -6.6) });
 const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.2, 90000);
 for (const s of shots.SHOTS) {
   const ease = REF[s.ease ?? 'inout'];
@@ -113,6 +115,26 @@ for (const s of shots.SHOTS) {
     shots.place(cam, t); const q = cam.quaternion.clone(); shots.place(cam, t + 1 / 30); m = Math.max(m, q.angleTo(cam.quaternion)); } return m; };
   const quiet = jit(c.t0, c.t0 + 2), hit = Math.min(...c.quake.at.map((h) => jit(h - 0.2, h + 0.2)));
   check(hit > 2 * quiet, `cavalry 地面震動：每次掠過的逐幀轉動 ≥ ${hit.toFixed(4)} rad，起跑前 ${quiet.toFixed(4)}（> 2 倍）`);
+}
+{
+  // 錄影的子幀重影：1080p、16 子幀、180° 快門時，畫面內騎兵相鄰子幀的位移。鏡頭取 place 的實際姿態（含呼吸與震動）。
+  // 中心點（馬背高 1.4 m）≤ 4 px；身體外框的角點（長 ±1.2、寬 ±0.3、高 0.1~2.4 m）離鏡頭更近、在畫面角落，放寬到 5 px
+  const s = byName.cavalry, MBN = 16, h = 1 / 60 / MBN, { start, stop } = shotsMod.arrayAt(s.t0), v = new THREE.Vector3();
+  const near = Array.from({ length: riders.count }, (_, k) => k).filter((k) => {
+    const a = riders.riderAt(k, s.t0, start, stop); return Math.hypot(a.x - s.pos[0].x, a.z - s.pos[0].z) < 130; });
+  const box = [[0, 0, 1.4], ...[-1.2, 1.2].flatMap((l) => [-0.3, 0.3].flatMap((w) => [0.1, 1.4, 2.4].map((y) => [l, w, y])))];
+  const at = (t) => { shots.place(cam, t); cam.updateMatrixWorld(); return near.map((k) => { const a = riders.riderAt(k, t, start, stop);
+    return box.map(([l, w, y]) => { v.set(a.x + a.hx * l - a.hz * w, y, a.z + a.hz * l + a.hx * w).project(cam); return [v.x * 960, v.y * 540, v.z]; }); }); };
+  const seen = (p) => Math.abs(p[0]) <= 960 && Math.abs(p[1]) <= 540 && p[2] < 1;
+  let mid = 0, edge = 0, when = 0;
+  for (let t = s.t0 + 1 / 30; t < s.t1 - 1 / 30; t += 1 / 60) {
+    const A = at(t - h / 2), B = at(t + h / 2);
+    A.forEach((r, i) => r.forEach((a, j) => { const b = B[i][j]; if (!seen(a) || !seen(b)) return;
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (j === 0) { if (d > mid) { mid = d; when = t; } } else edge = Math.max(edge, d); }));
+  }
+  check(mid > 0.5 && mid <= 4 && edge <= 5, `cavalry 子幀步距（1080p、mb ${MBN}）：騎兵中心最大 ${mid.toFixed(2)} px（≤ 4，t = ${when.toFixed(2)} s）、外框角點最大 ${edge.toFixed(2)} px（≤ 5）`);
+  console.log(`      掠過時刻（由騎兵配置算出）：${s.quake.at.map((t) => t.toFixed(2)).join('、')}`);
 }
 const mm = (fov) => 12 / Math.tan(fov * Math.PI / 360);
 for (const [name, f] of [['cavalry', 24], ['emperor', 85], ['his-view', 85], ['verdict', 85]]) {

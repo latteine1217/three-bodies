@@ -4,6 +4,7 @@
 //   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire、look（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 //   look：電影感升級（黃昏斜光、開場側逆光、沙塵、鼓樓燈火、bloom 門檻與色散、錄影景深與運動模糊）各效果「沒開／開錯」
 import { chromium } from 'playwright';
+import { arrayAt } from '../src/scenes/human_computer/shots.js';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
 const only = process.argv.slice(2);
@@ -123,10 +124,11 @@ if (run('shadow')) {
 
 // ---------------------------------------------------------------- 陰影貼圖涵蓋範圍
 if (run('shadowedge')) {
-  console.log('=== 陰影貼圖涵蓋範圍：幀 1170、2760、1650 與 ±160 × ±60 m 的參考貼圖相同（review hc-r3-fix Finding 2）===');
-  // 1170：加法器升空（城樓長影落在電路區）、2760：主幹內跟拍騎兵（走道與主幹上的長影）、1650：斜俯鼓樓（鼓樓長影）。
-  // 把 index.js 退回修前（±40 × ±40 m、4096²）時三幀各差 1、35、19 px，現行為 1、0、0 px（2026-12-28 量）；
-  // 原本的 3000 繞鼓樓在修前只差 8 px，攔不住（review hc-cinematic Finding 4）。1170 只剩攔不到的 1 px，由另兩幀把關
+  console.log('=== 陰影貼圖涵蓋範圍：幀 1170、2850（固定機位）、1650 與 ±160 × ±60 m 的參考貼圖相同（review hc-r3-fix Finding 2）===');
+  // 1170：加法器升空（城樓長影落在電路區）、1650：斜俯鼓樓（鼓樓長影）、2850：主幹上的騎兵與軍陣長影。
+  // 2850 用固定機位、關沙塵：cavalry 鏡貼地 1 m，遠處長影壓成一線；沙塵又把遠處長影淡到門檻以下（v7 機位也只剩 5 px），
+  // 照分鏡取幀攔不到貼圖切斷（review hc-v8-camera Finding 1）。
+  // 2026-12-29 量：index.js 退回 ±40 × ±40 m、4096² 時 1170、2850、1650 各差 3、39、33 px，現行都是 0 px
   // 參考：光空間 ±160 m × ±60 m、texel 尺寸相同（16384 × 6144）的陰影貼圖，畫面內的陰影不會碰到它的邊界。
   // 受測：場景本身的貼圖，關閉方陣內的邊緣淡出（army.js 的 SHADOW_U，經 debug 取得），只看貼圖範圍；相差 > 15/255 的像素應 ≤ 10
   // （修前 ±40 m 時為 175、17、1300：走道與主幹上的長影、騎兵與鼓樓的影子在貼圖邊界切斷）
@@ -146,8 +148,16 @@ if (run('shadowedge')) {
       sun.shadow.map = null;
     };
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    const place = d.shots.place;
     const grab = (f) => {
+      const fixed = f === 2850, sigma = d.dust.uDustSigma.value;
+      if (fixed) {
+        d.shots.place = (c) => { c.position.set(0, 20, 315); c.fov = 50; c.updateProjectionMatrix(); c.lookAt(-30, 1, 375); };
+        d.dust.uDustSigma.value = 0;
+      }
       window.trisolaris.renderFrame(f);
+      d.shots.place = place;
+      d.dust.uDustSigma.value = sigma;
       const px = new Uint8Array(sz.x * sz.y * 4);
       gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);
       return px;
@@ -155,7 +165,7 @@ if (run('shadowedge')) {
     const half = SHADOW_U.uHcArmyHalf.value;
     SHADOW_U.uHcArmyHalf.value = 0;
     const out = [];
-    for (const f of [1170, 2760, 1650]) {
+    for (const f of [1170, 2850, 1650]) {
       const a = grab(f);
       setMap(160, 60);
       const ref = grab(f);
@@ -1218,20 +1228,22 @@ if (run('look')) {
 
   console.log('=== cavalry 地面震動的時刻對得上騎兵掠過（shots.js quake.at）===');
   {
-    const r = await page.evaluate(() => {
+    // 獨立於 shots.js 的推算：用 cavalry.compute（畫面用的那一份狀態）量每名奔馳騎兵離鏡頭最近的時刻
+    const start = arrayAt(88).start;
+    const r = await page.evaluate((start) => {
       const d = window.trisolaris.debug, s = d.shots.SHOTS.find((x) => x.name === 'cavalry'), c = d.camera.clone(), best = new Map();
-      for (let t = s.t0 + 0.5; t < s.t1; t += 1 / 30) {
+      for (let t = s.t0; t < s.t1; t += 1 / 30) {
         d.shots.place(c, t);
-        const st = d.cavalry.compute(t, s.t0, 1e9);
+        const st = d.cavalry.compute(t, start, 1e9);
         for (let k = 0; k < d.cavalry.count; k++) {
           const r = Math.hypot(st[k * 6] - c.position.x, st[k * 6 + 1] - c.position.z);
-          if (r < 2.5 && !(best.get(k)?.r <= r)) best.set(k, { r, t });
+          if (r < 4 && st[k * 6 + 5] > 0.2 && !(best.get(k)?.r <= r)) best.set(k, { r, t });
         }
       }
-      return { at: s.quake.at, pass: [...best.values()].sort((a, b) => a.t - b.t) };
-    });
-    check(r.pass.length === r.at.length && r.pass.every((p, k) => Math.abs(p.t - r.at[k]) < 0.1) && r.pass.every((p) => p.r > 1),
-      `騎兵 2.5 m 內掠過的時刻 ${r.pass.map((p) => `${p.t.toFixed(2)}（${p.r.toFixed(1)} m）`).join('、')}；quake.at ${r.at.join('、')}（差 < 0.1 s，且不穿過鏡頭）`);
+      return { at: s.quake.at, pass: [...best.values()].filter((p) => p.t < s.t1 - 0.05).sort((a, b) => a.t - b.t) };
+    }, start);
+    check(r.pass.length === r.at.length && r.pass.every((p, k) => Math.abs(p.t - r.at[k]) < 0.1) && r.pass.every((p) => p.r > 2),
+      `騎兵 4 m 內掠過的時刻 ${r.pass.map((p) => `${p.t.toFixed(2)}（${p.r.toFixed(1)} m）`).join('、')}；quake.at ${r.at.map((t) => t.toFixed(2)).join('、')}（差 < 0.1 s，且不穿過鏡頭）`);
   }
 
   console.log('=== 鼓樓燈火：幀 3001（fire）鼓樓四周變亮、燈火是畫面最亮處之一 ===');
@@ -1355,11 +1367,11 @@ if (run('look')) {
     const rimFree = await fp.page.evaluate(async () => {
       const d = window.trisolaris.debug, raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const out = [];
-      for (const t of [10, 22]) { d.live.t = t; await raf(); out.push([d.rim.intensity, d.rimHaze ? d.rimHaze.visible : null]); }
+      for (const t of [10, 22, 85]) { d.live.t = t; await raf(); out.push({ t: d.live.t, rim: d.rim.intensity, haze: d.rimHaze.visible, fill: d.fill.intensity }); }
       return out;
     });
-    check(rimFree[0][0] === rimFree[1][0] && rimFree[0][0] === 0,
-      `自由視角 t = 10 / 22 s 的側逆光強度 ${rimFree[0][0]} / ${rimFree[1][0]}（都應為 0，不隨時鐘跳切）`);
+    check(rimFree[2].t >= 85 && rimFree[2].t < 88 && rimFree.every((r) => r.rim === 0 && r.fill === 0 && !r.haze),
+      `自由視角 ${rimFree.map((r) => `t = ${r.t.toFixed(1)} s 側逆光 ${r.rim}、補光 ${r.fill}、光暈 ${r.haze ? '開' : '關'}`).join('；')}（含 verdict 時段，都應關閉）`);
     await fp.ctx.close();
   }
 

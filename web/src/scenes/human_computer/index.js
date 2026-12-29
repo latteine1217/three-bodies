@@ -313,7 +313,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
   // 城樓座標見 blender/scenes/human_computer/tower.py：台中心 Z ≈ HALF + 55、觀台面 28 m、秦始皇站在 (0, 28, HALF + 18.4)
   // 面向北方（−Z）。時鐘鼓樓在主幹交叉口 (6.6, 0, −6.6)
-  const shots = createShots({ HALF, bitX, zoneZ, DRUM: V(6.6, 6, -6.6) });
+  const shots = createShots({ HALF, bitX, zoneZ, DRUM: V(6.6, 6, -6.6), riders: cavalry });
 
   // ---------------------------------------------------------------- 自由視角：碰撞與點選
   // 移動線段（含 0.25 m 前瞻）與前方士兵中心的最短距離 < 0.38 m 時擋下。只取終點會在奔跑（每幀 ~0.8 m）時穿過士兵；

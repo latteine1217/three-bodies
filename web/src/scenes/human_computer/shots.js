@@ -73,7 +73,7 @@ export function noise(t, scale, seed) {
     + (3 * g * g * g - 6 * g * g + 4) * lattice(k + 1, seed) + f * f * f * lattice(k + 2, seed)) / 6;
 }
 // 相機的附加旋轉 [俯仰, 偏航, 滾轉]（rad）。呼吸：25~40 幀一格，三軸格距不同才不會同步；滾轉只有 0.4 倍（地平線歪斜最容易暈）。
-// 地面震動：3 幀一格的快速抖動，只在 quake.at 各時刻前後 ~0.4 s 出現
+// 地面震動：3 幀一格的快速抖動，只在 quake.at 各時刻（騎兵掠過，createShots 由騎兵配置與機位算出）前後 ~0.4 s 出現
 const BREATH = [[31, 1, 1], [37, 2, 1], [40, 3, 0.4]];
 export function sway(s, t) {
   const q = s.quake ? s.quake.amp * Math.max(...s.quake.at.map((h) => Math.exp(-(((t - h) / 0.22) ** 2)))) : 0;
@@ -83,10 +83,10 @@ export function sway(s, t) {
 const LOOK_LAG = 0.3, LAG_N = 12;
 const LAGS = Array.from({ length: LAG_N }, (_, k) => -LOOK_LAG * Math.log(1 - (k + 0.5) / LAG_N));
 
-// 鏡頭表。g：場景幾何（index.js 提供）{ HALF, bitX, zoneZ, DRUM }。城樓、人物座標見 index.js 的說明
+// 鏡頭表。g：場景幾何（index.js 提供）{ HALF, bitX, zoneZ, DRUM, riders }；riders 是 cavalry.js 的 createRiders（或 createCavalry）。城樓、人物座標見 index.js 的說明
 export function createShots(g) {
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
-  const { HALF, bitX, zoneZ, DRUM } = g;
+  const { HALF, bitX, zoneZ, DRUM, riders } = g;
   // 高台三鏡共用：85 mm、錄影景深對焦秦始皇（focus）。rim：暖色側逆光；fill：臉部的暖色弱補光（燈在 index.js）
   const F85 = lensFov(85), F24 = lensFov(24);
   const SHOTS = [
@@ -135,10 +135,10 @@ export function createShots(g) {
     { name: 'verdict', t0: 84, t1: 88, fov: F85, ease: 'inout', breath: 0.002, rim: true, fill: true, focus: true,
       pos: [V(2.1, 30.25, HALF + 13.3), V(1.9, 30.2, HALF + 13.75)], look: [V(0, 29.6, HALF + 18.4), V(0, 29.62, HALF + 18.4)] },
     // ---- 五、熱啟動與運算
-    // 熱啟動：24 mm 貼地（0.9 m）架在南北主幹的兩列騎兵之間：迎面的一列自 1.8 m 外掠過，地面震動。
-    // quake.at：騎兵離鏡頭最近（1.8 m）的時刻，由 cavalry.compute 量得；改了機位或騎兵的配置要重量（test_hc_render look 會抓）
-    { name: 'cavalry', t0: 88, t1: 96, fov: F24, ease: 'in', breath: 0.005, quake: { amp: 0.008, at: [91.07, 92.23, 93.5, 94.4, 95.67] },
-      pos: [V(7.2, 0.9, 300), V(7.2, 1.0, 314)], look: [V(5.5, 2.2, 330), V(5.5, 2.2, 344)] },
+    // 熱啟動：24 mm 貼地（0.9 m）架在數據總線的車道中線：迎面與順向兩列騎兵各自從 3 m 外掠過，地面震動。
+    // 機位幾乎不動（8 s 只進 4 m）且離兩列等遠：再靠近或再快，錄影 16 個子幀就分得出重影（test_hc_shots 檢查步距）
+    { name: 'cavalry', t0: 88, t1: 96, fov: F24, ease: 'in', breath: 0.005, quake: { amp: 0.006 },
+      pos: [V(6, 0.9, 300), V(6, 1.0, 304)], look: [V(6, 2.2, 330), V(6, 2.2, 334)] },
     // CPU 燃燒：繞鼓樓，運算器與各部件全速運轉
     { name: 'fire', t0: 96, t1: 104, fov: 48, ease: 'soft', breath: 0.002, orbit: { c: V(6.6, 0, -6.6), r: 75, h: [31, 27], a: [308, 332] } },
     // 硬碟：最北邊的三百萬文士埋首記錄。40° 俯拍：看隊列、簡牘與頭頂，不平視低模的臉
@@ -166,6 +166,27 @@ export function createShots(g) {
     out.set(0, 0, 0);
     for (const lag of LAGS) out.add(spline(s.look, uAt(s, t - lag), _q));
     return out.multiplyScalar(1 / LAG_N);
+  }
+  // 奔馳中的騎兵離鏡頭最近（≤ PASS_R 公尺）的時刻，由早到晚。只看鏡頭開始時在 PASS_REACH 公尺內的騎兵（一鏡 8 s 最多跑 ~100 m）
+  const PASS_R = 4, PASS_REACH = 130;
+  function passes(s) {
+    const { start, stop } = arrayAt(s.t0), h = 1 / 120, n = Math.round((s.t1 - s.t0) / h), out = [];
+    const cams = Array.from({ length: n + 1 }, (_, i) => spline(s.pos, uAt(s, s.t0 + i * h), new THREE.Vector3()));
+    for (let k = 0; k < riders.count; k++) {
+      const a = riders.riderAt(k, s.t0, start, stop);
+      if (Math.hypot(a.x - cams[0].x, a.z - cams[0].z) > PASS_REACH) continue;
+      let d0 = Infinity, d1 = Infinity;
+      for (let i = 0; i <= n; i++) {
+        const r = riders.riderAt(k, s.t0 + i * h, start, stop), d = Math.hypot(r.x - cams[i].x, r.z - cams[i].z);
+        if (d1 < d0 && d1 <= d && d1 <= PASS_R && r.gait > 0.2) out.push(s.t0 + (i - 1) * h);
+        d0 = d1; d1 = d;
+      }
+    }
+    return out.sort((x, y) => x - y);
+  }
+  for (const s of SHOTS) if (s.quake) {
+    s.quake.at = passes(s);
+    if (!s.quake.at.length) throw new Error(`鏡頭 ${s.name} 有地面震動，但沒有騎兵從 ${PASS_R} m 內掠過`);
   }
   // 把鏡頭擺到時間 t 的位置；回傳該鏡頭
   function place(camera, t) {
