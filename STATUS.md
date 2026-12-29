@@ -360,7 +360,7 @@
   使用者看過 v2：「好非常多，我很滿意」。下一步：網頁加入太空視角／地面視角切換（共用時間軸，orbits.bin 由 frames_dense 匯出），派 w-ce-space。
   太空視角已合併：V 鍵或右上角按鈕切換；太空視角可拖曳旋轉、滾輪縮放、F 跟隨行星、T 整段軌跡；太陽放大 2.5 倍、行星示意大小（畫面有標示）。
   資料：`uv run python sim/orbits.py`（重跑 sky.py 後必須跟著重跑）→ web/public/scenes/chaotic_era/orbits.bin（gitignored）與 orbits.json。
-  測試：`node scripts/test_ce_space.mjs`（16 項）。錄太空版：`node scripts/shoot.mjs --view space ...`。事後審查 rv-review-ce-space 進行中。
+  測試：`node scripts/test_ce_space.mjs`（16 項）。錄太空版：`node scripts/shoot.mjs --view space ...`。事後審查 approve，3 項 Minor（離開時清慣性、淡出期間鎖自由視角按鈕、補測試）已修並合併，test_ce_space 23 項。
   自轉數字（供解說）：Ω = 11.78 rad/模擬單位 = 1.72 × 恆紀元公轉角速度 6.85；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
     - w-hc-polish-arch（已合併）：城樓與鼓樓建築改寫實。夯土改為版築（每版 0.9 m × 3 m、上下錯半版，
       版塊幾何與 weathering.js 的版色、版縫在同一全域格網 WX_GRID 上，test_hc_figures 第 7 節核對）、磚砌台基與石條壓沿、
