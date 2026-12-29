@@ -212,7 +212,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // 太空視角（space.js）與地面視角共用 frame；?view=space 為起始視角（錄影也適用），預設地面
   const sandbox = RECORD ? null : createSandbox({ space, tl });
-  const speedSel = document.querySelector('#speed');
   let view = 'ground', stale = false;
   const setView = (v) => {
     view = v;
@@ -244,7 +243,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     if (live) {
       sandbox.update(dt);
       sandbox.ground(state);
-      aim.update(sandbox.live, Math.min(dt, 0.1) * Math.max(+speedSel.value, 1), stale);
+      aim.update(sandbox.live, sandbox.mode === 'run' ? dt : 0, stale);
       frame += sandbox.clock * tl.meta.fps;   // 時間軸凍結；巨擺、塵霧、熱浪跟著推演的時鐘動
     }
     if (cinematic && MB > 1) {

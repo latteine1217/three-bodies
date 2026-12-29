@@ -129,23 +129,23 @@ export class LiveSky {
   }
 }
 
-// 自動鏡頭：水平方向朝向天上最亮的太陽，地平線留在畫面內。太陽 1 秒轉 78°，緊跟會晃得看不清，所以平滑地追；
-// 太陽過天頂時方位會瞬間翻轉，仰角越高追得越慢。沒有太陽時朝東等日出（三顆都由東方升起）
-const AIM_TAU = 0.5, PITCH = [8, 30];   // 14 mm 鏡頭垂直視角 72°
+// 自動鏡頭：固定機位，朝向重新取景當下最亮太陽的方位，俯仰固定，兩次取景之間完全不動。太陽 1 秒轉 78°，跟著轉會讓人暈；
+// 只有最亮的太陽離開畫面中央 ±35° 或換了一顆時才硬切到新方位（同影片的分鏡，不搖鏡），且至少隔 6 秒。沒有太陽時朝東等日出（三顆都由東方升起）
+export const REFRAME_DEG = 35, REFRAME_GAP = 6;
+const PITCH = 18 * DEG;   // 14 mm 鏡頭垂直視角 72°：看得到仰角 -18°~54°
 export class AutoAim {
-  constructor() { this.best = -1; this.yaw = null; }
+  constructor() { this.best = -1; this.framed = -1; this.yaw = null; this.pitch = PITCH; this.age = 0; }
 
-  // dt：秒（已乘變速）；snap：直接對準。yaw = 方位角（0 = 北、90° = 東），弧度
+  // dt：實際秒數（暫停時為 0）；snap：立即取景。yaw = 方位角（0 = 北、90° = 東），弧度
   update(sky, dt, snap = false) {
     const score = (i) => (i < 0 ? 0 : Math.min(sky.flux[i], FLUX_CAP) * smoothstep(sky.el[i] + sky.ang[i] / DEG, -6, 0));
     let top = 0;
     for (let i = 1; i < 3; i++) if (score(i) > score(top)) top = i;
     if (!(score(this.best) > 0) || score(top) > 1.2 * score(this.best)) this.best = score(top) > 0 ? top : -1;   // 照度相近時不來回切換
-    const s = sky.sun[this.best], el = s ? sky.el[this.best] : 0;
-    const yaw = s ? Math.atan2(s[0], -s[2]) : Math.PI / 2, pitch = clamp(el * 0.7, ...PITCH) * DEG;
-    if (snap || this.yaw === null) { this.yaw = yaw; this.pitch = pitch; return; }
-    const k = 1 - Math.exp(-dt / AIM_TAU * Math.cos(el * DEG) ** 2), turn = yaw - this.yaw;
-    this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * k;
-    this.pitch += (pitch - this.pitch) * (1 - Math.exp(-dt / AIM_TAU));
+    const s = sky.sun[this.best], yaw = s ? Math.atan2(s[0], -s[2]) : Math.PI / 2;
+    this.age += dt;
+    const off = this.yaw === null ? Infinity : Math.abs(Math.atan2(Math.sin(yaw - this.yaw), Math.cos(yaw - this.yaw)));
+    if (!snap && off < Infinity && (this.age < REFRAME_GAP || (this.best === this.framed && off <= REFRAME_DEG * DEG))) return;
+    this.yaw = yaw; this.framed = this.best; this.age = 0;
   }
 }

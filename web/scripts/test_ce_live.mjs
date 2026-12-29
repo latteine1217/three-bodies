@@ -6,7 +6,7 @@ import { newState, Timeline } from '../src/scenes/chaotic_era/timeline.js';
 import { Orbits } from '../src/scenes/chaotic_era/space.js';
 import { stateAt } from '../src/scenes/chaotic_era/sandbox.js';
 import { NBody, STEP, figure8, randomBound, sunRadius, luminosity } from '../src/scenes/chaotic_era/nbody.js';
-import { LiveSky, AutoAim, RATE, filmReference } from '../src/scenes/chaotic_era/live.js';
+import { LiveSky, AutoAim, REFRAME_GAP, RATE, filmReference } from '../src/scenes/chaotic_era/live.js';
 
 let failed = 0;
 const check = (name, ok, info) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); if (!ok) failed++; };
@@ -81,6 +81,24 @@ const finite = (s) => [s.t, s.temp, s.ev, s.night, s.dark, ...s.ang, ...s.flux, 
   // 容差：地平線附近的太陽權重未滿（sky.py 的 -8°~2° 過渡，上緣 0° 時 0.896 → 2.9°）；另加整步的 0.1°
   check('調速：每幀可見角位移', worst <= 2.6 / 0.896 + 0.1 && star <= 2.6 + 0.1, `太陽最大 ${worst.toFixed(2)}°（${where}）、星空最大 ${star.toFixed(2)}°`);
   check('調速：巨日時放慢', giant.length > 30 && mean(giant) < 0.6 * mean(normal), `平常 ${mean(normal).toFixed(3)}、巨日 ${mean(giant).toFixed(3)}（最慢 ${Math.min(...giant).toFixed(4)}）單位／秒`);
+}
+
+// 2b. 自動鏡頭：正常速度 60 fps，每 10 秒內只切換 ≤ 2 次、間隔 ≥ 6 秒，其餘每一幀完全不動；取景當下對準最亮太陽或正東
+{
+  let seed = 5; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  let most = 0, gap = Infinity, off = 0, total = 0, pitch = new Set(), secs = 0;
+  for (const [q, t0] of [[stateAt(orbits, 9), 9], [stateAt(orbits, 11.8), 11.8], [stateAt(orbits, 14), 14], [figure8(), 0], [randomBound(rnd), 0], [randomBound(rnd), 0]]) {
+    const sim = new NBody(q), live = new LiveSky(ref), aim = new AutoAim(), cuts = []; live.reset(lit(q), sim.x, sim.v, t0); aim.update(live, 0, true);
+    for (let f = 1, acc = 0; f <= 1800 && sim.crashed < 0; f++, secs += 1 / 60) {
+      for (acc += RATE / 60; acc > 0 && sim.crashed < 0;) acc -= tick(sim, live, t0);
+      const old = aim.yaw; aim.update(live, 1 / 60); pitch.add(aim.pitch);
+      if (aim.yaw === old) continue;
+      cuts.push(f / 60);
+      const s = live.sun[aim.best], az = s ? Math.atan2(s[0], -s[2]) : Math.PI / 2; off = Math.max(off, Math.abs(az - aim.yaw) * DEG);
+    }
+    cuts.forEach((c, i) => { if (i) gap = Math.min(gap, c - cuts[i - 1]); most = Math.max(most, cuts.filter((d) => d >= c && d < c + 10).length); }); total += cuts.length;
+  }
+  check('自動鏡頭：10 秒內方位變化次數', total > 0 && most <= 2 && gap >= REFRAME_GAP - 1e-6 && off < 1e-6 && pitch.size === 1, `${secs.toFixed(0)} 秒共 ${total} 次，任 10 秒最多 ${most} 次，最短間隔 ${gap.toFixed(2)} 秒，俯仰固定`);
 }
 
 // 3. 極端情況：全程數值有限，時鐘不停住
@@ -165,6 +183,12 @@ await p.keyboard.press('KeyP'); const h1 = await ui(); await settle(300); const 
 check('地面暫停', h1.mode === 'pause' && h1.t === h2.t, `t = ${h1.t.toFixed(3)}`);
 await p.keyboard.press('KeyP'); await p.keyboard.press('KeyC'); await settle(200); const c1 = await ui(); await p.keyboard.press('KeyC'); await settle(200); const c2 = await ui();
 check('自由視角與對準太陽', c1.btn === '對準太陽 (C)' && c2.btn === '自由視角 (C)', `${c1.btn} → ${c2.btn}`);
+// 實際畫面的鏡頭：逐幀記錄 10 秒。硬切是單幀跳到新方位；切換以外的角速度應為 0
+const cam = await p.evaluate(async () => { const c = window.trisolaris.debug.camera, out = [], t = performance.now(), v = new window.trisolaris.debug.THREE.Vector3();
+  while (performance.now() - t < 10000) { await new Promise(requestAnimationFrame); c.getWorldDirection(v); out.push([performance.now(), v.x, v.y, v.z]); } return out; });
+const turns = cam.slice(1).map((x, i) => ({ t: x[0], dt: x[0] - cam[i][0], a: angle(x.slice(1), cam[i].slice(1)) })), cuts = turns.filter((x, i) => x.a > 1e-3 && !(turns[i - 1]?.a > 1e-3)), moving = turns.filter((x) => !cuts.includes(x));
+const spin = Math.max(...moving.map((x) => x.a / x.dt * 1000));
+check('自動鏡頭實測 10 秒：只硬切、不轉動', cuts.length >= 1 && cuts.length <= 2 && spin < 0.01, `方位變化 ${cuts.length} 次（${cuts.map((x) => `${x.a.toFixed(0)}°`).join('、')}），其餘 ${moving.length} 幀最大角速度 ${spin.toFixed(3)} °/s`);
 const rate = async () => { const a = await ui(); await settle(1000); const c = await ui(); return (c.clock - a.clock) / (c.now - a.now) * 1000; };
 const r1 = await rate(); await p.keyboard.press('BracketRight'); const r2 = await rate(); await p.keyboard.press('BracketLeft');
 check('地面 [ ] 變速', Math.abs(r2 / r1 - 2) < 0.3, `${r1.toFixed(2)} → ${r2.toFixed(2)} 倍`);
@@ -194,7 +218,7 @@ if (OUT) {
     await q.evaluate((f) => { const s = document.querySelector('#time'); s.value = f; s.dispatchEvent(new Event('input')); }, f); await q.waitForTimeout(300);
     const t = await q.evaluate((until) => { const S = window.trisolaris.debug.sandbox, x = S.live, ok = new Function('x', `return ${until}`); S.open(); document.querySelector('[data-act=go]').click(); document.querySelector('[data-act=go]').click();
       x.best = 0; for (let k = 0, y = 0; k < 20000; k++) { y = x.sun[2][1]; S.advance(0.0005); x.down = x.sun[2][1] < y; if (ok(x)) return S.sim.t; } return null; }, until);
-    await q.waitForTimeout(4000);
+    await q.evaluate(() => window.trisolaris.debug.setView('ground')); await q.waitForTimeout(500);   // 進入地面時立即取景
     await q.screenshot({ path: `${OUT}/${name}.png` });
     check(`預覽 ${name}`, t !== null, `f${f} 起推演 ${t?.toFixed(3)}`);
     await q.evaluate(() => window.trisolaris.debug.sandbox.close());
