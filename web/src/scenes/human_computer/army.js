@@ -63,14 +63,14 @@ uniform vec3 uTunics[4];
 ${ZONE_GLSL}
 // 旗色（線性 RGB）。原著（第十八章）：主板士兵以白旗、黑旗表示 0、1（uWhite、uBlack）；內存的士兵拿「多種顏色的旗幟」；
 // 顯示陣列有「由无数面绿色大旗构成的进度条」、鎖死時「闪动的红色」、運算時「各色标志此起彼伏地闪动」。
-// 只有內存與顯示陣列用以下彩色旗，其餘部件與騎兵一律黑白（原著無據）。
+// 內存用以下彩色旗；顯示陣列依使用者要求不用綠旗（見 C_PAPER），只有警報是紅的；其餘部件與騎兵一律黑白（原著無據）。
 // 電影感升級（hc-look-color）：彩旗改為染布的低飽和色（深朱、赭、靛、暗綠；sRGB 飽和度 ≤ ~0.7、紅不壓到發褐）：
 // 舊色（如綠 0.04, 0.30, 0.06）在空拍時整塊成了高飽和純色
 const vec3 C_RED = vec3(0.36, 0.06, 0.035), C_YELLOW = vec3(0.50, 0.37, 0.12), C_BLUE = vec3(0.07, 0.10, 0.26),
            C_GREEN = vec3(0.08, 0.20, 0.09),
-// 顯示陣列（點陣螢幕，見 displayLook）：磷光綠、暗綠（同色相、低亮度）、警示紅、米白。每名士兵是一個像素
-           C_PHOS = vec3(0.07, 0.26, 0.085), C_PHOS_DIM = vec3(0.03, 0.10, 0.04),
-           C_WARN = vec3(0.33, 0.055, 0.035), C_PAPER = vec3(0.60, 0.58, 0.50),
+// 顯示陣列（點陣螢幕，見 displayLook）：玄黑旗（uBlack）對米白、舊帛（同色相、較暗），警報另用暗朱。每名士兵是一個像素。
+// 原著是綠色大旗；使用者要求移除高空的亮綠（hc-v8-assets），改為玄黑對米白的旗陣對比
+           C_PAPER = vec3(0.60, 0.565, 0.48), C_LINEN = vec3(0.24, 0.215, 0.17), C_WARN = vec3(0.17, 0.038, 0.027),
 // 以下為非旗物件的顏色
            C_SLIPS = vec3(0.52, 0.42, 0.22),    // 文士的竹簡
            C_CORD = vec3(0.10, 0.07, 0.05);     // 文士的腰帶
@@ -90,6 +90,20 @@ float hashc(ivec2 c, int k) {
 bool inRect(ivec2 c, ivec4 r) { ivec2 d = c - r.xy; return d.x >= 0 && d.y >= 0 && d.x < r.z && d.y < r.w; }
 ivec2 cellAt(vec3 w) { return ivec2(floor((w.x + uHalf) / uSp), floor((uHalf - w.z) / uSp)); }
 // 格心（含 ±3 cm 抖動；遠景代理旗面的範圍依此留了餘裕，不會跨出格子）
+// 每人的身高倍率 1 ± H_VAR（hc-v8-assets，打破複製感）：近景網格與遠景代理的身體、頭、旗共用，LOD 交界不跳。
+// 取 cellCenter 第一次雜湊沒用到的另一個分量，遠景 DDA 每格不多算雜湊。顯示陣列的大旗頂端 3.53 m 已接近遠景盒子
+// 上緣（TOP），舉大旗的人（kind 1）不縮放
+const float H_VAR = 0.05;
+float personScale(ivec2 c) {
+  uvec2 h = pcg2d(uvec2(c) + uvec2(11u * 2654435761u, 11u * 40503u));   // = hashc(c, 11) 的雜湊
+  return 1.0 + H_VAR * (float(h.y) * (2.0 / 4294967296.0) - 1.0);
+}
+// 每人的朝向（rad；x 身體、y 頭，都相對正南）：身體、頭各 ±8°。只用在近景網格（遠景代理是圓柱、球與朝 ±Z 的旗面，不轉）。
+// 舉顯示陣列大旗的人（kind 1）身體只轉 ±4°：大旗寬 1.16 m、與東鄰的大旗相接成一整面，轉到 8° 時旗緣前後錯開 16 cm，
+// 拼成的畫面會露縫
+vec2 personYaw(ivec2 c, int kind) {
+  return (vec2(hashc(c, 13), hashc(c, 14)) - 0.5) * vec2(kind == 1 ? 0.14 : 0.2792, 0.2792);
+}
 vec3 cellCenter(ivec2 c) {
   return vec3(-uHalf + (float(c.x) + 0.5) * uSp + (hashc(c, 11) - 0.5) * 0.06, 0.0,
               uHalf - (float(c.y) + 0.5) * uSp + (hashc(c, 12) - 0.5) * 0.06);
@@ -113,7 +127,7 @@ int tunicIdx(ivec2 c, int type) {
 vec3 robeColor(ivec2 c) { return mix(vec3(0.40, 0.33, 0.22), vec3(0.58, 0.54, 0.44), hashc(c, 23)); }
 
 // 一名士兵此刻的外觀。fl：（左旗, 右旗）舉起程度 0..1；c0、c1：左、右旗的顏色（一般士兵固定左白右黑；內存多色；
-// 顯示陣列的大旗綠、紅或各色標誌）；
+// 顯示陣列的大旗米白、舊帛、玄黑或警報的暗朱）；
 // kind：0 一般（左白右黑兩面旗）、1 顯示陣列（只有左手一面大旗）、2 硬碟文士（不持旗，持竹簡與筆）；
 // type：部件 id；act：啟動波到達後的秒數（文士寫字用；未啟動或已停止為 −1）
 struct Look { vec2 fl; vec3 c0; vec3 c1; int kind; int type; float act; };
@@ -161,11 +175,11 @@ void colorFlags(ivec2 c, ivec2 key, float s, float sw, float up, inout Look L) {
 // 正式運算時「各色标志此起彼伏地闪动」。畫面內容是本專案的詮釋：
 //   螢幕座標 s = 格 (i, j)：x 0..5399 由西向東（從城樓看由左到右）、y 0..599 由南往北（由近到遠，字因此是正的）；
 //   上半屏 y 310..590、下半屏 y 10..290（中間是部件通道）；下半屏 x 2400..2999 是輸入輸出部件（加法器），不屬於螢幕。
-//   啟動後 2~12 s：左下角游標閃動（開機）；12~24 s：自檢，上半屏米白外框裡的綠色進度條由左向右填滿、下半屏「LOAD」與百分比，
-//   22.6~23.8 s 收旗；24 s 起運算：左上是三顆太陽的 8 字形軌道（三體問題已知的週期解；暗綠軌跡、亮綠尾跡、米白太陽）、
+//   啟動後 2~12 s：左下角游標閃動（開機）；12~24 s：自檢，上半屏米白外框裡一條玄黑旗底、由左向右翻成舊帛色的進度條、下半屏「LOAD」與百分比，
+//   22.6~23.8 s 收旗；24 s 起運算：左上是三顆太陽的 8 字形軌道（三體問題已知的週期解；玄黑軌跡、舊帛尾跡、米白太陽）、
 //   右上三列捲動的數字、左下示波器波形、右下步數計數器與此起彼伏的狀態燈；
-//   警報（uAlarm 起）：全屏紅色閃動，「ERROR」字樣以放下的旗挖空，優先於其他狀態。
-// 色盤只有磷光綠（亮、暗）、警示紅、米白；畫面只依場景時間與格座標，錄影可重現。
+//   警報（uAlarm 起）：全屏玄黑旗與暗朱色的「ERROR」字樣一起閃動（紅只在字上，不是整片紅），優先於其他狀態。
+// 色盤只有玄黑、舊帛、米白與警報的暗朱；畫面只依場景時間與格座標，錄影可重現。
 // 字型 3 × 5 點陣：每字 15 位元，第 py 列（由下往上）第 px 行（由左往右）在位元 py·3 + (2 − px)。
 // 字碼：0..9 數字、10 %、11 E、12 R、13 L、14 A、15 D（O 用 0）
 int glyphBits(int g) {
@@ -199,22 +213,22 @@ int glyphSlot(vec2 q, float P, int n, out vec2 qk) {
   qk = q - vec2(float(k) * 4.0 * P, 0.0);
   return (q.x < 0.0 || k >= n) ? -1 : k;
 }
-// 螢幕像素：0 暗、1 磷光綠、2 暗綠、4 米白（3 警示紅只用於警報，見 displayLook）。T = 全陣啟動後的秒數
+// 螢幕像素：0 旗放下、1 舊帛、2 玄黑、4 米白（警報的暗朱見 displayLook）。T = 全陣啟動後的秒數
 int screenPix(vec2 s, float T) {
   bool upper = s.y >= 300.0;
   vec2 qk;
   if (T < 12.0)   // 開機：游標閃動
     return (T > 2.0 && fract(T * 1.25) < 0.55 && s.x > 930.0 && s.x < 1002.0 && s.y > 60.0 && s.y < 240.0) ? 1 : 0;
   if (T < 24.0) {
-    // 自檢：上半屏米白外框（16 格）裡的綠色進度條（原著：由綠色大旗構成）由左向右填滿；下半屏「LOAD」與百分比。
-    // 只有上半屏中段一條是綠的，高空看不會再是一整塊綠
+    // 自檢：上半屏米白外框（16 格）裡的進度條（原著：由大旗構成）：未完成的一段舉玄黑旗，由左向右翻成舊帛色；
+    // 下半屏「LOAD」與百分比
     float f = clamp((T - 12.0) / 10.0, 0.0, 1.0);
     if (upper) {
       vec2 d2 = min(s - vec2(150.0, 370.0), vec2(5250.0, 530.0) - s);
       float d = min(d2.x, d2.y);
       if (d < 0.0) return 0;
       if (d < 16.0) return 4;
-      return (d > 30.0 && s.x < 180.0 + 5040.0 * f) ? 1 : 0;
+      return d > 30.0 ? (s.x < 180.0 + 5040.0 * f ? 1 : 2) : 0;
     }
     const float P = 36.0;
     int k = glyphSlot(s - vec2(930.0, 60.0), P, 4, qk);   // LOAD
@@ -260,7 +274,7 @@ int screenPix(vec2 s, float T) {
     return glyphAt(dg, vec2(xs - col * 4.0 * P, ly), P) > 0.5 ? (row == 1 ? 4 : 1) : 0;
   }
   if (s.x < 2400.0) {
-    // 示波器：虛線基準（暗綠）與兩個頻率疊加的波形（亮綠）
+    // 示波器：虛線基準（玄黑）與兩個頻率疊加的波形（舊帛）
     if (s.x < 20.0 || s.x > 2390.0) return 0;
     float y = 155.0 + 95.0 * (0.6 * sin(s.x / 170.0 - 2.1 * T) + 0.4 * sin(s.x / 63.0 + 3.3 * T));
     if (abs(s.y - y) < 9.0) return 1;
@@ -285,14 +299,15 @@ void displayLook(ivec2 c, float t, float lag, float up, inout Look L) {
     vec2 qk;
     int k = glyphSlot(vec2(mod(s.x + (upper ? 0.0 : 550.0), 1100.0) - 120.0, s.y - (upper ? 340.0 : 40.0)), 44.0, 5, qk);
     float cut = k < 0 ? 0.0 : glyphAt(k == 0 ? 11 : k == 3 ? 0 : 12, qk, 44.0);
-    L.c0 = C_WARN;
-    L.fl = vec2((1.0 - cut) * smoothstep(0.0, 0.12, ph) * (1.0 - smoothstep(0.5, 0.62, ph)), 0.0);
+    // 紅只在字上，字外舉玄黑旗：整片舉紅旗在高空是大面積高飽和的平塗
+    L.c0 = cut > 0.5 ? C_WARN : uBlack;
+    L.fl = vec2(smoothstep(0.0, 0.12, ph) * (1.0 - smoothstep(0.5, 0.62, ph)), 0.0);
     return;
   }
   if (t <= 0.0) return;
   float T = uTime - uStart;
   int px = screenPix(s, T);
-  L.c0 = px == 2 ? C_PHOS_DIM : px == 4 ? C_PAPER : C_PHOS;
+  L.c0 = px == 2 ? uBlack : px == 4 ? C_PAPER : C_LINEN;
   float fade = T < 24.0 ? 1.0 - smoothstep(22.6, 23.8, T) : smoothstep(24.0, 24.8, T);   // 自檢完收旗，再換運算畫面
   L.fl = vec2(px > 0 ? up * fade : 0.0, 0.0);
 }
@@ -374,7 +389,7 @@ void cellPatternBase(ivec2 c, inout Look L) {
   }
 }
 // 軍陣微擾（hc-look-color）：35% 的人手臂舉不到頂（舉起程度 × 0.85；test_hc_interact 以 > 0.8 判定「舉旗」），打破複製感；其餘的微擾在別處：格心 ±3 cm、
-// 朝向 ±4°（soldierWorld）、揮旗相位（poseLocal 的 phase）、反應時間 0~0.25 s（cellPattern 的 lag）。
+// 朝向 ±8°（personYaw）、身高 ±5%（personScale）、揮旗相位（poseLocal 的 phase）、反應時間 0~0.25 s（cellPattern 的 lag）。
 // 只縮小舉起程度、依格雜湊決定：旗面仍在自己的格子內、圖樣的位元不變（舉旗與否不變），錄影可重現。
 // 電路區（模擬結果）與顯示陣列（點陣螢幕要齊）不變
 void cellPattern(ivec2 c, inout Look L) {
@@ -406,7 +421,12 @@ mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1, 0, 0, 0, c, s,
 // 啟動後右臂小幅起落（寫字）。回傳 false = 這個頂點隱藏
 bool scribePose(inout vec3 p, inout vec3 n, Look L, float phase, vec3 pivot, vec3 hand) {
   float ang = -0.95;
-  if (aSide < 0.0 && L.act > 0.0) ang += 0.05 * sin(L.act * 9.0 + phase) + 0.03 * sin(L.act * 3.1 + 2.0 * phase);
+  if (aSide < 0.0) {
+    // 每人的起筆延遲（0~1.6 s）、運筆快慢（±15%）與停頓蘸墨（抬手 ~9°）的時刻各不相同
+    float a = max(L.act - 0.25 * phase, 0.0), on = smoothstep(0.0, 0.4, a), q = 0.85 + 0.3 * fract(phase * 2.7);
+    float wr = smoothstep(-0.75, -0.45, sin(a * 0.8 * q + 3.0 * phase));   // 1 = 在寫、0 = 停頓
+    ang += on * (wr * (0.05 * sin(a * 9.0 * q + phase) + 0.03 * sin(a * 3.1 * q + 2.0 * phase)) - 0.16 * (1.0 - wr));
+  }
   mat3 Ra = rotX(ang);
   if (_seg < 0.5) { p = pivot + Ra * (p - pivot); n = Ra * n; return true; }
   if (aSide > 0.0) {
@@ -510,9 +530,11 @@ vec3 soldierWorld(inout vec3 n, out ivec2 c, out Look L) {
   L = cellLook(c);
   vec3 p = position;
   bool vis = poseLocal(p, n, L, hashc(c, 5) * 6.283);
-  float yaw = (hashc(c, 13) - 0.5) * 0.14;
+  // 頭（身體網格 1.46 m 以上，頸部漸變）朝自己的方向，其餘隨身體轉；身高縮放以腳底為原點
+  vec2 yw = personYaw(c, L.kind);
+  float yaw = abs(aSide) < 0.5 ? mix(yw.x, yw.y, smoothstep(1.46, 1.53, position.y)) : yw.x;
   mat3 Ry = mat3(cos(yaw), 0, -sin(yaw), 0, 1, 0, sin(yaw), 0, cos(yaw));
-  p = Ry * p + cellCenter(c);
+  p = Ry * p * (L.kind == 1 ? 1.0 : personScale(c)) + cellCenter(c);
   n = Ry * n;
   if (uWin.w == 0 || skip || !occupied(c) || !vis) p = vec3(0.0, -1.0e4, 0.0);
   return p;
@@ -919,12 +941,12 @@ vec3 torsoVolColor(vec3 ro, vec3 rd, float rho, float fT, Look L) {   // rho：v
 }
 // 第 s 面旗（0 左、1 右）的代理矩形：F =（前移 z, 下緣 y, 上緣 y, 寬），x0 = 左緣的世界 x；沒有這面旗時回傳 false。
 // 大旗的代理置中在格內（網格的大旗跨到東鄰格、與東鄰的大旗相接成一整面；代理不可跨格，DDA 一次只看一格）
-bool flagProxy(Look L, int s, vec3 C, out vec4 F, out float x0) {
+bool flagProxy(Look L, int s, vec3 C, float sc, out vec4 F, out float x0) {   // sc：personScale（大旗不縮放）
   F = vec4(0.0); x0 = 0.0;
   if (L.kind == 2 || (L.kind == 1 && s == 1)) return false;
   float r = s == 0 ? L.fl.x : L.fl.y;
   if (L.kind == 1) { F = mix(uFlagLoB, uFlagHiB, r); x0 = C.x - 0.5 * F.w; }
-  else { F = mix(uFlagLo, uFlagHi, r); x0 = C.x + (s == 0 ? 0.0 : -0.55); }
+  else { F = mix(uFlagLo, uFlagHi, r); F.xyz *= sc; x0 = C.x + (s == 0 ? 0.0 : -0.55); }
   return true;
 }
 
@@ -1095,10 +1117,10 @@ float flagMeanK(float tLo, vec3 rd) {   // 呼叫端已確認 L.kind == 0
 }
 // 第 s 面旗（0 左、1 右）：垂直矩形（法線 ±Z），左旗在 x 0..w、右旗在 x −0.55..−0.55+w（大旗見 flagProxy）；
 // 寬度與高度依舉起程度內插
-Prim flagPrim(Look L, int s, vec3 C, vec3 ro, vec3 rd, float tLo, float tHi, float m) {
+Prim flagPrim(Look L, int s, vec3 C, float sc, vec3 ro, vec3 rd, float tLo, float tHi, float m) {
   float r = s == 0 ? L.fl.x : L.fl.y;
   vec4 F; float x0;
-  if (!flagProxy(L, s, C, F, x0) || r < 0.02 || abs(rd.z) < 1e-5) return NONE;
+  if (!flagProxy(L, s, C, sc, F, x0) || r < 0.02 || abs(rd.z) < 1e-5) return NONE;
   vec3 nn = vec3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
   Prim g = NONE;
   if (m < 0.999) {
@@ -1187,7 +1209,7 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
   float fwHi = uPixAng * max(tHi + 0.3, 0.05) + 0.01;
   bool wide = fwHi > 0.4;
   float m = lodMix(tLo, rd.y);
-  bool body = wide || yLo < 1.45 + fwHi, head = wide || yLo < 1.735 + fwHi;
+  bool body = wide || yLo < 1.45 * (1.0 + H_VAR) + fwHi, head = wide || yLo < 1.735 * (1.0 + H_VAR) + fwHi;
   // 待命時旗子全部放下（電路區除外，見 cellPattern）
   bool flagsOn = (uTime > uStart || uTime >= uAlarm || inRect(c, uZoneRect)) && abs(rd.z) >= 1e-5;
   bool fv = flagsOn && m > 0.001 && flagsVol(ro, rd, tLo, tHi);
@@ -1197,9 +1219,10 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
   // 體積模式取色（torsoVolColor）與旗面預過濾（flagMeanK）每格多出的運算
   vec3 C = m < 0.999 ? cellCenter(c) : vec3(0.0);
   Look L = cellBase(c);
+  float sc = m < 0.999 && L.kind != 1 ? personScale(c) : 1.0;   // 身高（同近景網格）；體積模式取平均 1
   gCellFlags = m > 0.001 ? volFlagsCell(c, L.type) : 0.0;
   // 硬碟文士沒有旗子；顯示陣列只有一面大旗
-  fg = fg && (L.kind == 1 ? flagsGeo(uFlagLoB, uFlagHiB, C, ro, rd, true) : flagsGeo(uFlagLo, uFlagHi, C, ro, rd, true));
+  fg = fg && (L.kind == 1 ? flagsGeo(uFlagLoB, uFlagHiB, C, ro, rd, true) : flagsGeo(uFlagLo * vec4(vec3(sc), 1.0), uFlagHi * vec4(vec3(sc), 1.0), C, ro, rd, true));
   if ((fv || fg) && L.kind != 2) cellPattern(c, L);
   // 身體：垂直圓柱 r 0.25、y 0.05..1.45（側面＋頂面）
   Prim pb = NONE;
@@ -1210,15 +1233,15 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
       float dd = max(dot(d2, d2), 1e-10);
       float tca = -dot(o2, d2) / dd;
       float dmin = length(o2 + d2 * tca);
-      const float Rb = 0.25;
+      float Rb = 0.25 * sc, yT = 1.45 * sc;
       float tt = dmin < Rb ? tca - sqrt(Rb * Rb - dmin * dmin) / sqrt(dd) : tca;
       float y = ro.y + rd.y * tt;
       float fw = uPixAng * max(tt, 0.05);
-      float a = smoothstep(Rb + fw, Rb - fw, dmin) * smoothstep(-fw, fw, y - 0.05) * smoothstep(-fw, fw, 1.45 - y);
+      float a = smoothstep(Rb + fw, Rb - fw, dmin) * smoothstep(-fw, fw, y - 0.05) * smoothstep(-fw, fw, yT - y);
       vec2 q = o2 + d2 * tt;
       vec3 nn = vec3(q.x, 0.0, q.y) / max(length(q), 1e-4);
       if (rd.y < 0.0) {
-        float tc = (1.45 - ro.y) / rd.y;
+        float tc = (yT - ro.y) / rd.y;
         float fwc = uPixAng * max(tc, 0.05);
         float ac = smoothstep(Rb + fwc, Rb - fwc, length(o2 + d2 * tc));
         if (ac > a) { a = ac; tt = tc; nn = vec3(0, 1, 0); }
@@ -1233,7 +1256,7 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
     }
     pb = mixPrim(g, v, m);
     if (pb.a > 0.003) {
-      float y = clamp(ro.y + rd.y * pb.t, 0.0, 1.44);
+      float y = clamp((ro.y + rd.y * pb.t) / sc, 0.0, 1.44);
       // 幾何模式取交點的顏色，體積模式見 torsoVolColor，過渡區依 m 混合
       if (m >= 0.999 && fT >= 0.0) pb.c = torsoVolColor(ro, rd, gRhoB, fT, L);   // 純體積模式不算逐人的雜湊（tunicIdx）
       else {
@@ -1250,10 +1273,10 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
   if (head) {
     Prim g = NONE;
     if (m < 0.999) {
-      vec3 oc = ro - C - vec3(0.0, 1.62, 0.0);
+      vec3 oc = ro - C - vec3(0.0, 1.62 * sc, 0.0);
       float tca = -dot(oc, rd);
       float d = length(oc + rd * tca);
-      const float Rh = 0.115;
+      float Rh = 0.115 * sc;
       float fw = uPixAng * max(tca, 0.05);
       float a = smoothstep(Rh + fw, Rh - fw, d);
       if (a > 0.003) {
@@ -1287,7 +1310,7 @@ void shadeCell(ivec2 c, vec3 ro, vec3 rd, float tLo, float tHi, inout float T, i
   Prim p0 = NONE, p1 = NONE;
   // 純體積模式：兩面合成一個表面（flagPairVol）。只在兩面都舉時才分開算的話，同一個 warp 裡兩種路徑串行，實測多 ~1 ms
   if (m >= 0.999) { if (fv) p0 = flagPairVol(L, c, ro, rd, tLo, tHi); }
-  else { p0 = flagPrim(L, 0, C, ro, rd, tLo, tHi, m); p1 = flagPrim(L, 1, C, ro, rd, tLo, tHi, m); }
+  else { p0 = flagPrim(L, 0, C, sc, ro, rd, tLo, tHi, m); p1 = flagPrim(L, 1, C, sc, ro, rd, tLo, tHi, m); }
   // 依 t 由近到遠合成：只排存在的表面（多數格子只有 1~2 個），各自的名次以純量比較求得（同 t 時維持身體、頭、
   // 左旗、右旗的順序，與穩定排序相同），再依名次逐一取出。以整個結構互換來排序（插入排序或排序網路）實測慢 3~4 ms
   bool eb = pb.a > 0.003, eh = ph.a > 0.003, e0 = p0.a > 0.003, e1 = p1.a > 0.003;
@@ -1328,37 +1351,41 @@ float sunShadow(vec3 p) {
   vec2 tMax = vec2(abs(rd.x) > 1e-6 ? (bx - p.x) / rd.x : 1e30, abs(rd.z) > 1e-6 ? (bz - p.z) / rd.z : 1e30);
   // 待命時旗子全部放下（電路區除外，射線最多走 12 格）：射線高過頭頂後就碰不到任何東西
   bool flagsUp = uTime > uStart || uTime >= uAlarm || inRect(c, ivec4(uZoneRect.xy - 12, uZoneRect.zw + 24));
-  float yCap = flagsUp ? uFlagBand.y : 1.735;
+  float yCap = flagsUp ? uFlagBand.y : 1.735 * (1.0 + H_VAR);
   float tIn = 0.0;   // 射線進入目前這一格的 t
   for (int it = 0; it < 12; it++) {
     float tOut = min(tMax.x, tMax.y);
     // 身體、頭、旗面代理都在自己的格子內，擋到的話交點在 [tIn, tOut]：依射線在這一格的高度決定要檢查哪些
     // （cellPattern 佔每格成本的大半）
     float yIn = p.y + rd.y * tIn, yOut = p.y + rd.y * tOut;
-    bool bodyHead = min(yIn, yOut) < 1.735;
+    bool bodyHead = min(yIn, yOut) < 1.735 * (1.0 + H_VAR);
     bool flags = flagsUp && abs(rd.z) >= 1e-5 && max(yIn, yOut) > uFlagBand.x && min(yIn, yOut) < uFlagBand.y;
     if ((bodyHead || flags) && occupied(c)) {
       vec3 C = cellCenter(c);
+      // 必須與 shadeCell 的身高相同：陰影代理比畫出來的人高時，頭頂與肩會落在自己的影子裡。顯示陣列（不縮放）只在
+      // 最南兩列部件，其餘格子不必查分區貼圖
+      float sc = (c.y < 2 * uPeriod && zoneType(c) == Z_DISPLAY) ? 1.0 : personScale(c);
       if (bodyHead) {
         vec2 o2 = p.xz - C.xz, d2 = rd.xz;
         float dd = max(dot(d2, d2), 1e-10);
         float tca = max(-dot(o2, d2) / dd, 0.0);
-        if (length(o2 + d2 * tca) < 0.25 && p.y + rd.y * tca < 1.45) return 0.0;
-        vec3 oc = p - C - vec3(0.0, 1.62, 0.0);
+        if (length(o2 + d2 * tca) < 0.25 * sc && p.y + rd.y * tca < 1.45 * sc) return 0.0;
+        vec3 oc = p - C - vec3(0.0, 1.62 * sc, 0.0);
         float th = max(-dot(oc, rd), 0.0);
-        if (length(oc + rd * th) < 0.115) return 0.0;
+        if (length(oc + rd * th) < 0.115 * sc) return 0.0;
       }
       if (flags) {
         Look L = cellBase(c);
         // 只有舉起 ≥ 0.3 的旗面擋光：其範圍是 r ∈ [0.3, 1] 的那一段（見 flagsGeo）。硬碟文士沒有旗子
         bool big = L.kind == 1;
         vec4 lo = big ? mix(uFlagLoB, uFlagHiB, 0.3) : mix(uFlagLo, uFlagHi, 0.3), hi = big ? uFlagHiB : uFlagHi;
+        if (!big) { lo.xyz *= sc; hi.xyz *= sc; }
         if (L.kind != 2 && flagsGeo(lo, hi, C, p, rd, false)) {
           cellPattern(c, L);
           for (int s = 0; s < 2; s++) {
             float r = s == 0 ? L.fl.x : L.fl.y;
             vec4 F; float x0;
-            if (!flagProxy(L, s, C, F, x0) || r < 0.3) continue;
+            if (!flagProxy(L, s, C, sc, F, x0) || r < 0.3) continue;
             float tf = (C.z + F.x - p.z) / rd.z;
             if (tf <= 0.0) continue;
             vec3 P = p + rd * tf;
@@ -1711,12 +1738,14 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
   U.uFlagLoB = { value: flagAt(0, BIG, 0) };   // 大旗放下時整面捲起（見 poseLocal）
   U.uFlagHiB = { value: flagAt(1, BIG, 0) };
   {
-    const F = [U.uFlagLo, U.uFlagHi, U.uFlagLoB, U.uFlagHiB].map((u) => u.value);
+    // 一般旗另取身高倍率 1 ± 0.05（GLSL personScale）的兩端
+    const F = [U.uFlagLoB.value, U.uFlagHiB.value, ...[0.95, 1.05].flatMap((k) => [U.uFlagLo, U.uFlagHi].map((u) => {
+      const f = u.value.clone().multiplyScalar(k); f.w = u.value.w; return f; }))];
     const lo = (k) => Math.min(...F.map((f) => f[k])), hi = (k) => Math.max(...F.map((f) => f[k]));
     // 外擴 1 cm：GLSL 以內插求旗面範圍，邊界上的浮點誤差不可讓「碰得到」被判成「碰不到」
     U.uFlagBand = { value: new THREE.Vector4(lo('y') - 0.01, hi('z') + 0.01, lo('x') - 0.01, hi('x') + 0.01) };
   }
-  if (U.uFlagHiB.value.z > TOP - 0.05) throw new Error(`大旗頂端 ${U.uFlagHiB.value.z.toFixed(2)} m 超出遠景盒子 ${TOP} m`);
+  if (U.uFlagBand.value.y > TOP - 0.04) throw new Error(`旗面頂端 ${U.uFlagBand.value.y.toFixed(2)} m 超出遠景盒子 ${TOP} m`);
 
   // 近景網格：身體＋兩臂合併，aSide 標示部位。LOD0 畫整個近景窗口（略過高細節窗口），H 只畫高細節窗口
   const soldierGeo = (lod, count) => {
@@ -1910,7 +1939,8 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
   // 顯示陣列的紅色警報：從場景時間 t 起閃動；null = 關（鏡頭腳本與測試用）
   const alarm = (t) => { U.uAlarm.value = t ?? 1e9; };
 
-  // 測試用：在 GPU 上以與算圖相同的 GLSL 計算指定格子的 cellLook 與 occupied，回傳 [{ fl, c0, c1, kind, type, act, occ }]。
+  // 測試用：在 GPU 上以與算圖相同的 GLSL 計算指定格子的 cellLook 與 occupied，回傳 [{ fl, c0, c1, kind, type, act, occ,
+  // scale, yaw, headYaw, rawScale }]（身高倍率、身體與頭的朝向 rad、顯示陣列歸 1 之前的倍率）。
   // at：暫時覆寫 { time, start, stop, alarm }（場景時間，秒）
   const PROBE_MAX = 256;
   const probeMat = new THREE.ShaderMaterial({
@@ -1923,7 +1953,8 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
         Look L = cellLook(c);
         int row = int(gl_FragCoord.y);
         gl_FragColor = row == 0 ? vec4(L.fl, float(L.kind), occupied(c) ? 1.0 : 0.0)
-                     : row == 1 ? vec4(L.c0, float(L.type)) : vec4(L.c1, L.act);
+                     : row == 1 ? vec4(L.c0, float(L.type)) : row == 2 ? vec4(L.c1, L.act)
+                     : vec4(L.kind == 1 ? 1.0 : personScale(c), personYaw(c, L.kind), personScale(c));
       }`,
   });
   const probeMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), probeMat);
@@ -1935,19 +1966,19 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
     const saved = Object.fromEntries(Object.values(keys).map((k) => [k, U[k].value]));
     for (const [k, u] of Object.entries(keys)) if (at[k] !== undefined) U[u].value = at[k];
     probeMat.uniforms.uCells.value.set(cells.flat());
-    const rt = new THREE.WebGLRenderTarget(cells.length, 3, { type: THREE.FloatType });
+    const rt = new THREE.WebGLRenderTarget(cells.length, 4, { type: THREE.FloatType });
     const prev = renderer.getRenderTarget();
     renderer.setRenderTarget(rt);
     renderer.render(probeMesh, probeCam);
-    const px = new Float32Array(cells.length * 3 * 4);
-    renderer.readRenderTargetPixels(rt, 0, 0, cells.length, 3, px);
+    const px = new Float32Array(cells.length * 4 * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, cells.length, 4, px);
     renderer.setRenderTarget(prev);
     rt.dispose();
     for (const [k, v] of Object.entries(saved)) U[k].value = v;
     const at4 = (row, k) => [...px.slice((row * cells.length + k) * 4, (row * cells.length + k) * 4 + 4)];
     return cells.map((_, k) => {
-      const [f0, f1, kind, occ] = at4(0, k), [r0, g0, b0, type] = at4(1, k), [r1, g1, b1, act] = at4(2, k);
-      return { fl: [f0, f1], c0: [r0, g0, b0], c1: [r1, g1, b1], kind, type, act, occ: occ > 0.5 };
+      const [f0, f1, kind, occ] = at4(0, k), [r0, g0, b0, type] = at4(1, k), [r1, g1, b1, act] = at4(2, k), [scale, yaw, headYaw, rawScale] = at4(3, k);
+      return { fl: [f0, f1], c0: [r0, g0, b0], c1: [r1, g1, b1], kind, type, act, occ: occ > 0.5, scale, yaw, headYaw, rawScale };
     });
   }
 
