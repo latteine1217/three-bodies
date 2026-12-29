@@ -1,6 +1,7 @@
 // 亂紀元畫面質感的回歸測試（需先開 vite dev server）。每段都以「關掉該效果」或反例畫面對照，沒接上或開錯時會 FAIL：
 //   sun      巨日比周圍天空亮、邊緣比中心暗且偏暖（舊版是全白的平面圓）；小太陽維持亮點
 //   horizon  沙塵讓遠方地面與天空在地平線的落差變小
+//   giantsky 太陽很近時天空不是藍的；恆紀元、夜晚、飛星期的天空不變；逐幀沒有跳變（以 haze: 0 = 舊版天空對照）
 //   stars    夜晚星星多而小（沒有大光斑）、白晝沒有星星
 //   contact  岩塊落地陰影只壓暗地面，不改天空
 //   frost    冰封畫面同時有霜與露出的岩石；恆紀元沒有霜
@@ -72,6 +73,38 @@ console.log('=== horizon ===');
   const con = (a) => { const p = box(a, 428, 305), l = box(a, 200, 290), r = box(a, 330, 290); return Math.hypot(...p.map((v, k) => v - (l[k] + r[k]) / 2)); };
   const on = con(await shot(page, 191)), off = con(await shot(page, 191, { dust: 0 }));
   check(on < 0.9 * off, `f191 金字塔與天空的色差：有沙塵 ${on.toFixed(1)} < 0.9 × 無沙塵 ${off.toFixed(1)}`);
+}
+
+console.log('=== giantsky ===');
+{
+  // 直接讀天空（照明用、不含星星與鏡頭後製）在指定方向的線性顏色 × 曝光。dirs 為世界方向；'side' = 與最亮太陽夾 90°、偏上方 40°
+  const probe = (frames, dirs, haze) => page.evaluate(([frames, dirs, haze]) => {
+    const d = window.trisolaris.debug, { THREE: T, sky, renderer: r } = d, old = d.opts.haze;
+    const rt = new T.WebGLRenderTarget(1, 1, { type: T.FloatType }), cam = new T.PerspectiveCamera(0.5, 1, 0.1, 10), buf = new Float32Array(4);
+    d.opts.haze = haze;
+    const out = frames.map((f) => { window.trisolaris.renderFrame(f);
+      const u = sky.domeMat.uniforms, i = [0, 1, 2].reduce((a, b) => (Math.asin(u.uSunDir.value[b].y) > 0 && u.uSunGain.value[b] > u.uSunGain.value[a]) || u.uSunDir.value[a].y <= 0 ? b : a), s = u.uSunDir.value[i];
+      return dirs.map((v) => { const p = new T.Vector3().crossVectors(s, new T.Vector3(0, 1, 0)).normalize(), q = new T.Vector3().crossVectors(p, s);
+        const w = v === 'side' ? p.multiplyScalar(Math.cos(0.7)).addScaledVector(q, Math.sin(0.7)) : new T.Vector3(...v).normalize();
+        cam.lookAt(w); cam.updateMatrixWorld(); r.setRenderTarget(rt); r.render(sky.cubeScene, cam);
+        r.readRenderTargetPixels(rt, 0, 0, 1, 1, buf); r.setRenderTarget(null);
+        return [0, 1, 2].map((k) => buf[k] * r.toneMappingExposure); }); });
+    d.opts.haze = old; rt.dispose(); return out; }, [frames, dirs, haze]);
+  const sat = (c) => (Math.max(...c) - Math.min(...c)) / Math.max(...c), F = [885, 915, 2468];
+  const day = sat((await probe([191], ['side'], 1))[0][0]);
+  const now = await probe(F, ['side'], 1), was = await probe(F, ['side'], 0);
+  F.forEach((f, i) => { const c = now[i][0], o = was[i][0];
+    check(sat(c) < 0.7 * day && c[2] < c[0], `f${f} 離巨日 90° 不是藍天：飽和度 ${sat(c).toFixed(2)} < 0.7 × 恆紀元 ${day.toFixed(2)}，B/R ${(c[2] / c[0]).toFixed(2)} < 1`);
+    check(!(sat(o) < 0.7 * day && o[2] < o[0]), `f${f} 舊版天空通不過上一項：飽和度 ${sat(o).toFixed(2)}，B/R ${(o[2] / o[0]).toFixed(2)}`); });
+  for (const [f, name] of [[191, '恆紀元白晝'], [1062, '日落'], [690, '酷熱的夜晚'], [1500, '飛星期']]) {
+    const a = await shot(page, f), b = await shot(page, f, { haze: 0 }); let m = 0; a.forEach((v, i) => { m = Math.max(m, Math.abs(v - b[i])); });
+    check(m <= 3, `f${f} ${name}與舊版天空最大差 ${m} ≤ 3`); }
+  // 逐幀連續：固定世界方向（不受切鏡影響），v / (1 + v) 壓到 0~1 後相鄰幀的最大差；太陽升落本來就快，以舊版同一段為基準
+  const dirs = [[1, 0.3, 0], [-1, 0.3, 0], [0, 0.3, 1], [0, 0.3, -1], [0.2, 1, 0.1]], tone = (v) => v / (1 + v);
+  const step = (a) => Math.max(...a.slice(1).flatMap((c, i) => c.flatMap((p, j) => p.map((v, k) => Math.abs(tone(v) - tone(a[i][j][k]))))));
+  for (const [s, name] of [[570, '進入酷熱'], [664, '酷熱入夜'], [856, '巨日升起'], [2455, '巨日逼近']]) {
+    const fr = Array.from({ length: 31 }, (_, i) => s + i), a = step(await probe(fr, dirs, 1)), b = step(await probe(fr, dirs, 0));
+    check(a < Math.max(0.05, 1.5 * b), `f${s}~${s + 30} ${name}逐幀最大差 ${a.toFixed(3)} < max(0.05, 1.5 × 舊版 ${b.toFixed(3)})`); }
 }
 
 console.log('=== stars ===');
