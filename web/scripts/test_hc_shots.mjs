@@ -2,6 +2,7 @@
 //   1. spline：兩個關鍵點時精確等於線性插值；多點時兩端切線等於第一段／最後一段的弦（不被重複端點壓半）
 //   2. 每個鏡頭的實際速度曲線符合宣告的 ease：兩點鏡頭的位置進度、變焦進度、環繞角度進度都等於 ease(x)，
 //      x = (t − t0) / (t1 − t0)。ease 公式在此獨立寫出，不讀 shots.js 的實作（review hc-cinematic Finding 1）
+//   3. 運鏡（v8）：呼吸雜訊的幅度與確定性、焦段、scribes 俯角、高空鏡起訖速度、注視點滯後不跨剪輯點
 // 用法：node scripts/test_hc_shots.mjs
 import * as THREE from 'three';
 import * as shotsMod from '../src/scenes/human_computer/shots.js';
@@ -13,6 +14,7 @@ const REF = {
   inout: (x) => x * x * (3 - 2 * x),
   out: (x) => 1 - (1 - x) * (1 - x),
   in: (x) => x * x,
+  heavy: (x) => 6 * x ** 5 - 15 * x ** 4 + 10 * x ** 3,
   soft: (x) => 0.5 * x + 0.5 * x * x * (3 - 2 * x),
 };
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -76,6 +78,88 @@ for (const s of shots.SHOTS) {
     what = `經過 ${n + 1} 個關鍵點的時刻`;
   }
   check(err < 1e-6, `${s.name.padEnd(9)} ease ${(s.ease ?? 'inout').padEnd(6)}：${what}與 ease(x) 的最大差 ${err.toExponential(2)}（< 1e-6）`);
+}
+
+console.log('=== 運鏡：呼吸、焦段、俯角、起訖速度、注視點滯後 ===');
+const byName = Object.fromEntries(shots.SHOTS.map((s) => [s.name, s]));
+const CRANE = ['progress', 'alarm', 'frozen', 'finale'];
+const EPS = 1e-6;
+const times = (s, n = 400) => Array.from({ length: n + 1 }, (_, k) => s.t0 + (s.t1 - s.t0 - EPS) * k / n);
+// 相機實際朝向與「無雜訊的注視方向」的夾角 [rad]：由畫面結果量，不讀 sway 的回傳值
+const fwd = new THREE.Vector3(), aim = new THREE.Vector3();
+const offAxis = (s, t) => {
+  shots.place(cam, t);
+  if (s.orbit) aim.copy(s.orbit.c); else shots.lookAt(s, t, aim);
+  return cam.getWorldDirection(fwd).angleTo(aim.sub(cam.position));
+};
+for (const s of shots.SHOTS) {
+  const amp = Math.max(...times(s).map((t) => offAxis(s, t)));
+  if (CRANE.includes(s.name)) { check(!s.breath && amp < 1e-6, `${s.name.padEnd(9)} 高空搖臂：無手持晃動（偏角 ${amp.toExponential(1)} rad）`); continue; }
+  // 兩軸各不超過 breath，合成 ≤ √2 倍；地面震動另計
+  const lim = Math.SQRT2 * (s.breath + (s.quake?.amp ?? 0));
+  check(s.breath >= 0.002 && s.breath <= 0.005 && amp <= lim + 1e-6 && amp > 0.3 * s.breath,
+    `${s.name.padEnd(9)} 呼吸強度 ${s.breath} rad（0.002~0.005），實際最大偏角 ${amp.toFixed(4)}（≤ ${lim.toFixed(4)}、> 0.3 倍強度）`);
+}
+{
+  const pose = (t) => { shots.place(cam, t); return [...cam.position.toArray(), ...cam.quaternion.toArray(), cam.fov].join(); };
+  const ts = shots.SHOTS.flatMap((s) => times(s, 10));
+  const a = ts.map(pose), b = [...ts].reverse().map(pose).reverse();
+  check(a.every((v, k) => v === b[k]), `確定性：${ts.length} 個時刻依序與倒序求值，位置、朝向、視角完全相同`);
+  const c = byName.cavalry, { noise } = shotsMod, N = Array.from({ length: 5000 }, (_, k) => noise(k / 30, 31, 1));
+  const d = Math.max(...N.slice(1).map((v, k) => Math.abs(v - N[k])));
+  check(Math.max(...N.map(Math.abs)) <= 1 && d < 0.08, `呼吸雜訊平滑：值域在 ±1 內，相鄰幀最大變化 ${d.toFixed(3)}（< 0.08）`);
+  // 掠過時刻的晃動（相鄰幀的朝向變化）明顯大於起跑前
+  const jit = (t0, t1) => { let m = 0; for (let t = t0; t < t1; t += 1 / 30) {
+    shots.place(cam, t); const q = cam.quaternion.clone(); shots.place(cam, t + 1 / 30); m = Math.max(m, q.angleTo(cam.quaternion)); } return m; };
+  const quiet = jit(c.t0, c.t0 + 2), hit = Math.min(...c.quake.at.map((h) => jit(h - 0.2, h + 0.2)));
+  check(hit > 2 * quiet, `cavalry 地面震動：每次掠過的逐幀轉動 ≥ ${hit.toFixed(4)} rad，起跑前 ${quiet.toFixed(4)}（> 2 倍）`);
+}
+const mm = (fov) => 12 / Math.tan(fov * Math.PI / 360);
+for (const [name, f] of [['cavalry', 24], ['emperor', 85], ['his-view', 85], ['verdict', 85]]) {
+  const e = Math.max(...times(byName[name]).map((t) => { shots.place(cam, t); return Math.abs(mm(cam.fov) - f); }));
+  check(e < 1e-6, `${name.padEnd(9)} 全片幅等效焦距 ${f} mm（全鏡最大差 ${e.toExponential(1)}）`);
+}
+{
+  const EMP = V(0, 29.7, HALF + 18.4);
+  for (const name of ['emperor', 'his-view', 'verdict']) {
+    const s = byName[name], d = times(s).map((t) => { shots.place(cam, t); return cam.position.distanceTo(EMP); });
+    const v = (d[0] - d.at(-1)) / (s.t1 - s.t0);
+    let out = 0;
+    for (const t of times(s)) { shots.place(cam, t); cam.updateMatrixWorld(); const p = EMP.clone().project(cam); if (Math.abs(p.x) > 0.6 || Math.abs(p.y) > 0.6) out++; }
+    check(v > 0 && v < 0.2 && d.every((x, k) => k === 0 || x <= d[k - 1] + 1e-9) && out === 0,
+      `${name.padEnd(9)} 單調推近 ${v.toFixed(3)} m/s（0~0.2），秦始皇頭部全程在畫面中央 60% 內`);
+  }
+  const p = times(byName.scribes).map((t) => { shots.place(cam, t); return -Math.asin(cam.getWorldDirection(fwd).y) * 180 / Math.PI; });
+  check(Math.min(...p) >= 35 && Math.max(...p) <= 45, `scribes 俯角（含呼吸）${Math.min(...p).toFixed(1)}~${Math.max(...p).toFixed(1)}°（35~45°）`);
+}
+for (const name of CRANE) {
+  const s = byName[name], h = 1 / 30, T = s.t1 - EPS;
+  const vel = (a, b) => { shots.place(cam, a); const q = cam.position.clone(); shots.place(cam, b); return cam.position.distanceTo(q) / (b - a); };
+  const ts = times(s, 200), v = ts.slice(1).map((t, k) => vel(ts[k], t)), peak = Math.max(...v);
+  shots.place(cam, s.t0); const y0 = cam.position.y; shots.place(cam, T); const dy = cam.position.y - y0;
+  const e = Math.max(vel(s.t0, s.t0 + h), vel(T - h, T)) / peak;
+  check(e < 0.02 && dy > 0, `${name.padEnd(9)} 拉升 ${dy.toFixed(0)} m，首末幀速度為峰值的 ${(100 * e).toFixed(2)}%（< 2%）`);
+}
+{
+  // 滯後：注視點落在「無滯後的現值」之後，且只取本鏡的注視點。跨剪輯點時會混入鏡頭開始前的值：
+  // 鏡頭第一刻必須恰為第一個注視關鍵點；把上一鏡的注視點換掉，本鏡結果不變
+  let e0 = 0, behind = true;
+  for (const s of shots.SHOTS.filter((x) => x.look)) {
+    e0 = Math.max(e0, shots.lookAt(s, s.t0, new THREE.Vector3()).distanceTo(s.look[0]));
+    const a = s.look[0], d = s.look.at(-1).clone().sub(a);
+    if (s.look.length === 2 && d.length() > 0) {
+      const x = 0.5, p = shots.lookAt(s, s.t0 + x * (s.t1 - s.t0), new THREE.Vector3()).sub(a).dot(d) / d.lengthSq();
+      behind &&= p < REF[s.ease ?? 'inout'](x) - 1e-4 && p > REF[s.ease ?? 'inout'](x) - 0.35;
+    }
+  }
+  check(e0 < 1e-9, `各鏡第一刻的注視點 = 該鏡第一個關鍵點（最大差 ${e0.toExponential(1)} m）：滯後不跨剪輯點`);
+  check(behind, '各鏡中點的注視進度都落後機位進度（滯後存在且輕微）');
+  const s = byName.gate, prev = byName['his-view'], keep = prev.look;
+  const before = shots.lookAt(s, s.t0 + 0.1, new THREE.Vector3());
+  prev.look = [V(1e6, 0, 0), V(-1e6, 0, 0)];
+  const after = shots.lookAt(s, s.t0 + 0.1, new THREE.Vector3());
+  prev.look = keep;
+  check(before.equals(after), 'gate 開始 0.1 s 的注視點與上一鏡（his-view）的注視點無關');
 }
 console.log(fails ? `=== ${fails} FAILED ===` : '=== ALL PASS ===');
 process.exit(fails ? 1 : 0);

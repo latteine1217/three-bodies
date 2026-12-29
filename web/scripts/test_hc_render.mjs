@@ -1125,6 +1125,7 @@ if (run('moire')) {
 // 每個效果都以「開 vs 關」的畫面差異檢查（debug.look 的開關、debug.dust 的沙塵密度），不只檢查參數
 if (run('look')) {
   const W = 640, H = 360;
+  const FACE_MIN = 45;   // verdict 臉部平均亮度的下限（0~255）
   // 讀回目前畫面的亮度（Rec.709，0~255），列由上而下
   const lumaOf = (page) => page.evaluate(() => {
     const d = window.trisolaris.debug, gl = d.renderer.getContext();
@@ -1155,7 +1156,7 @@ if (run('look')) {
       for (let x = Math.max(0, Math.floor(x0)); x < Math.min(W, Math.ceil(x1)); x++) { s += L[y * W + x]; n++; }
     return n ? s / n : NaN;
   };
-  const DEF = { look: { rim: true, drum: true, dof: true }, sigma: undefined };
+  const DEF = { look: { rim: true, fill: true, drum: true, dof: true }, sigma: undefined };
 
   console.log('=== 黃昏斜光：太陽仰角 8~12°（長影）===');
   const { ctx, page } = await recordPage(W, H);
@@ -1197,6 +1198,42 @@ if (run('look')) {
     check(rimI === 0, `t = 23.3 s（his-view）側逆光強度 ${rimI}（開場三鏡之後為 0）`);
   }
 
+  console.log('=== verdict 補光：幀 2551 秦始皇的臉不死黑，補光弱於側逆光、只在 verdict ===');
+  {
+    const half = await page.evaluate(() => window.trisolaris.debug.army.U.uHalf.value);
+    // 臉的下半部（冕旒之下、衣領之上）：以頭部中心 (0, 29.6) 為準
+    const face = async (look) => {
+      await render(page, 2551, { ...DEF, look: { ...DEF.look, ...look } });
+      const p = await project(page, [[0.1, 29.68, half + 18.3], [-0.1, 29.54, half + 18.3]]), x = p.map((v) => v[0]), y = p.map((v) => v[1]);
+      return { m: boxMean(await lumaOf(page), [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]), x, y,
+        ...(await page.evaluate(() => { const d = window.trisolaris.debug; const e = (l) => l.intensity / l.position.distanceToSquared(d.rim.target.position); return { rim: e(d.rim), fill: e(d.fill) }; })) };
+    };
+    const on = await face({}), off = await face({ fill: false }), none = await face({ fill: false, rim: false });
+    check(on.m > FACE_MIN && on.m > 1.2 * off.m, `臉部（畫面 x ${on.x.map((v) => v.toFixed(0))}、y ${on.y.map((v) => v.toFixed(0))}）平均亮度：無燈 ${none.m.toFixed(1)}、只有側逆光 ${off.m.toFixed(1)}、加補光 ${on.m.toFixed(1)}（> ${FACE_MIN} 且 > 1.2 倍）`);
+    check(on.rim > 0 && on.fill > 0 && on.fill < 0.5 * on.rim, `照度：側逆光 ${on.rim.toFixed(2)}、補光 ${on.fill.toFixed(2)}（極弱：< 一半）`);
+    const other = [];
+    for (const f of [541, 2450, 2701]) { await render(page, f, DEF); other.push(await page.evaluate(() => window.trisolaris.debug.fill.intensity)); }
+    check(other.every((v) => v === 0), `幀 541、2450、2701 補光強度 ${other.join('、')}（都為 0）`);
+  }
+
+  console.log('=== cavalry 地面震動的時刻對得上騎兵掠過（shots.js quake.at）===');
+  {
+    const r = await page.evaluate(() => {
+      const d = window.trisolaris.debug, s = d.shots.SHOTS.find((x) => x.name === 'cavalry'), c = d.camera.clone(), best = new Map();
+      for (let t = s.t0 + 0.5; t < s.t1; t += 1 / 30) {
+        d.shots.place(c, t);
+        const st = d.cavalry.compute(t, s.t0, 1e9);
+        for (let k = 0; k < d.cavalry.count; k++) {
+          const r = Math.hypot(st[k * 6] - c.position.x, st[k * 6 + 1] - c.position.z);
+          if (r < 2.5 && !(best.get(k)?.r <= r)) best.set(k, { r, t });
+        }
+      }
+      return { at: s.quake.at, pass: [...best.values()].sort((a, b) => a.t - b.t) };
+    });
+    check(r.pass.length === r.at.length && r.pass.every((p, k) => Math.abs(p.t - r.at[k]) < 0.1) && r.pass.every((p) => p.r > 1),
+      `騎兵 2.5 m 內掠過的時刻 ${r.pass.map((p) => `${p.t.toFixed(2)}（${p.r.toFixed(1)} m）`).join('、')}；quake.at ${r.at.join('、')}（差 < 0.1 s，且不穿過鏡頭）`);
+  }
+
   console.log('=== 鼓樓燈火：幀 3001（fire）鼓樓四周變亮、燈火是畫面最亮處之一 ===');
   {
     await render(page, 3001, DEF);
@@ -1215,8 +1252,14 @@ if (run('look')) {
   console.log('=== 沙塵：霧量隨距離單調增加；遠景 DDA、horizon.js 與天空都吃到同一個霧 ===');
   check(info.horizonShared, 'horizon.js 的沙塵 uniform 與方陣材質共用同一個物件（同一個霧）');
   {
-    // 幀 2761（cavalry）：低機位沿主幹望向地平線。由畫面底部到地平線分 8 帶，比較沙塵開／關的平均亮度差（近處的帶應近乎不變、
+    // 幀 2761 的場景、固定機位（v7 cavalry 鏡同一時刻的 4.6 m 高、50°）：沿主幹望向地平線。v8 的 cavalry 鏡貼地 1 m，
+    // 畫面下半幾乎全是 50 m 內的地面，量不到遠處的霧量，所以不跟著分鏡走。由畫面底部到地平線分 8 帶，比較沙塵開／關的平均亮度差（近處的帶應近乎不變、
     // 遠處的帶差得多，且逐帶不減；容許 1.5/255 的起伏：帶內有騎兵、長影）
+    await page.evaluate(() => {
+      const sh = window.trisolaris.debug.shots;
+      sh.__place = sh.place;
+      sh.place = (c) => { c.position.set(0, 4.575, 315); c.fov = 50; c.updateProjectionMatrix(); c.lookAt(0, 2, 395); };
+    });
     await render(page, 2761, DEF);
     const on = await lumaOf(page);
     const hz = await page.evaluate(() => {
@@ -1227,6 +1270,7 @@ if (run('look')) {
     });
     await render(page, 2761, { ...DEF, sigma: 0 });
     const off = await lumaOf(page);
+    await page.evaluate(() => { const sh = window.trisolaris.debug.shots; sh.place = sh.__place; });
     const y0 = H - 1, y1 = Math.floor(hz) - 2, nb = 8, bands = [];
     for (let b = 0; b < nb; b++) {
       const ya = y0 - (y0 - y1) * (b / nb) ** 0.5, yb = y0 - (y0 - y1) * ((b + 1) / nb) ** 0.5;   // 開根號：遠處（靠地平線）的帶較窄
@@ -1251,7 +1295,7 @@ if (run('look')) {
     await render(page, 1, DEF);
   }
 
-  console.log('=== 錄影景深：只在錄影的 emperor 鏡開啟 ===');
+  console.log('=== 錄影景深：只在錄影的高台三鏡（emperor、his-view、verdict）開啟，對焦於秦始皇 ===');
   {
     await render(page, 541, { ...DEF, look: { ...DEF.look, dof: true } });
     const en = await page.evaluate(() => window.trisolaris.debug.dof.enabled);
@@ -1261,8 +1305,15 @@ if (run('look')) {
     let n = 0;
     for (let i = 0; i < on.length; i++) if (Math.abs(on[i] - off[i]) > 4) n++;
     check(en && n > 3000, `幀 541（emperor）景深開啟（enabled ${en}），開／關相差 > 4/255 的像素 ${n}（> 3000）`);
-    await render(page, 700, DEF);
-    check(!(await page.evaluate(() => window.trisolaris.debug.dof.enabled)), '幀 700（his-view）景深關閉');
+    for (const [f, want] of [[700, true], [2551, true], [400, false], [900, false], [2450, false], [2701, false]]) {
+      await render(page, f, DEF);
+      const r = await page.evaluate(() => {
+        const d = window.trisolaris.debug, h = d.army.U.uHalf.value;
+        const z = -new d.THREE.Vector3(0, 29.7, h + 18.4).applyMatrix4(d.camera.matrixWorldInverse).z;
+        return { en: d.dof.enabled, focus: d.dof.uniforms.uFocus.value, z };
+      });
+      check(r.en === want && (!want || Math.abs(r.focus - r.z) < 0.01), `幀 ${f} 景深${want ? `開啟，對焦 ${r.focus.toFixed(2)} m = 秦始皇頭部的深度 ${r.z.toFixed(2)} m` : '關閉'}`);
+    }
   }
 
   console.log('=== 沙塵與不經材質的發光體：鼓樓燈火光暈的衰減讀 uniform 的現值（review hc-look-light 第 5 項）===');
