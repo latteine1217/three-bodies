@@ -67,7 +67,8 @@ vec3 hazy(vec3 c, vec3 d, int i) {
   float th = acos(clamp(dot(d, uSunDir[i]), -1.0, 1.0)), a = uSunAng[i];
   // 貼近地平線時直射光穿過長氣柱被消光，日暈由圓盤露出開始、到仰角 20° 才全亮（自轉每幀 2~5°，太窄會在日出時跳亮）
   float up = smoothstep(-a, 0.35, asin(clamp(uSunDir[i].y, -1.0, 1.0)));
-  float au = 10.0 * uSunGain[i] * up * exp(-max(th - a, 0.0) / (2.5 * a + 0.14));   // 10：LUT 在太陽旁的亮度量級（每單位 gain）
+  float au = 10.0 * uSunGain[i] * up * exp(-max(th - a, 0.0) / (2.5 * a + 0.14))   // 10：LUT 在太陽旁的亮度量級（每單位 gain）
+    * smoothstep(-0.08, 0.02, d.y);   // 地平線以下是地面反光，日暈不可漏進照明 cube map 的下半球
   float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
   return mix(c, uHazeCol[i] * (y * (1.0 + 0.4 * up) + au), uHaze[i] * (1.0 - 0.35 * smoothstep(0.9, 2.4, th)));
 }
@@ -175,9 +176,15 @@ export function starMatrix({ omega, lat }, t, out) {
 
 // 懸浮微粒主導天空的程度（0 = 現在的藍天、1 = 白濛）。照度（恆紀元 ≈ 1，∝ 視半徑²）1.3 倍開始、5 倍（視直徑 ~12°）飽和；
 // 地表酷熱（與沙塵的 hot 同區間附近）時熱對流揚塵，最多 0.6。兩者都是逐幀連續的模擬量，不看鏡頭或紀元名稱
-export function hazeAmount(flux, temp) {
+function hazeAmount(flux, temp) {
   const big = THREE.MathUtils.smoothstep(flux, 1.3, 5), hot = 0.6 * THREE.MathUtils.smoothstep(temp, 0.25, 0.65);
   return 1 - (1 - big) * (1 - hot);
+}
+// 第 i 顆太陽實際照亮揚塵的程度：太陽露出地平線才照得到（仰角 -視半徑 → 6° 漸增），夜裡為 0。
+// 不用 timeline 的 energy：它在 -1.5°~2° 之間由 0 到滿，太陽每幀升 2~5° 時會單幀跳變
+export function sunHaze(state, i, temp) {
+  const lit = THREE.MathUtils.smoothstep(Math.asin(THREE.MathUtils.clamp(state.sunDir[i].y, -1, 1)), -state.ang[i], 0.1);
+  return hazeAmount(state.flux[i], temp) * lit * (1 - state.night);
 }
 
 export class Sky {
@@ -260,9 +267,7 @@ export class Sky {
     u.uDust.value.set(dust.sigma, dust.height, Math.max(camera.position.y, 0), dust.mix);
     u.uDustTint.value.copy(dust.tint);
     for (let i = 0; i < 3; i++) {
-      // 近地揚塵要太陽露出地平線才照得到（仰角 -視半徑 → 6° 漸增）；夜裡沒有陽光可散射，酷熱的夜空維持原樣
-      const lit = THREE.MathUtils.smoothstep(Math.asin(state.sunDir[i].y), -state.ang[i], 0.1);
-      u.uHaze.value[i] = dust.haze * hazeAmount(state.flux[i], state.temp) * lit * (1 - state.night);
+      u.uHaze.value[i] = dust.haze * sunHaze(state, i, state.temp);
       u.uSunAng.value[i] = state.ang[i];
       // 陽光色 × 沙塵的淡黃反照率 × 低仰角長氣柱的消光（氣柱長度為天頂的倍數，Kasten-Young 在地平線約 38，圓盤與多重散射使有效值小得多，取上限 10）
       const el = Math.max(state.sunDir[i].y, 0), air = Math.min(1 / (el + 0.06), 10) - 1, t = u.uSunTint.value[i], h = u.uHazeCol.value[i];

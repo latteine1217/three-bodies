@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { Timeline, newState, hudText } from './timeline.js';
-import { Sky, hazeAmount } from '../../engine/sky.js';
+import { Sky, sunHaze } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
 import { temp, dust, contact, groundMaterial, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
 import { makeComposer } from '../../engine/post.js';
@@ -176,8 +176,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const WARM = new THREE.Vector3(1.22, 0.97, 0.72), HOT = new THREE.Vector3(1.45, 0.9, 0.55), ICE = new THREE.Vector3(0.9, 1.0, 1.15);
   function updateDust(frame) {
     const cold = THREE.MathUtils.clamp((-0.3 - state.temp) / 0.9, 0, 1), hot = THREE.MathUtils.clamp((state.temp - 0.1) / 0.5, 0, 1);
-    // 巨日在地平線上直射時熱對流更強，能見度再降低（energy 已含仰角權重，除以 sun_light_gain 後恆紀元 ≈ 1）
-    const lift = opts.haze * hazeAmount(Math.max(...state.energy) / tl.meta.sun_light_gain, -1);
+    // 巨日直射時熱對流更強，能見度再降低；與天空用同一個仰角過渡。溫度取 -1：酷熱揚塵已由 hot 計入
+    const lift = opts.haze * Math.max(...[0, 1, 2].map((i) => sunHaze(state, i, -1)));
     dustLook.haze = opts.haze;
     dustLook.sigma = opts.dust * (1 + 0.6 * hot + 0.6 * lift - 0.45 * cold) / 2200;
     dustLook.mix = 0.6 * (1 - 0.5 * state.night);
