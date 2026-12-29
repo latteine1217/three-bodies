@@ -1,0 +1,169 @@
+// 亂紀元畫面質感的回歸測試（需先開 vite dev server）。每段都以「關掉該效果」或反例畫面對照，沒接上或開錯時會 FAIL：
+//   sun      巨日比周圍天空亮、邊緣比中心暗且偏暖（舊版是全白的平面圓）；小太陽維持亮點
+//   horizon  沙塵讓遠方地面與天空在地平線的落差變小
+//   stars    夜晚星星多而小（沒有大光斑）、白晝沒有星星
+//   contact  岩塊落地陰影只壓暗地面，不改天空
+//   frost    冰封畫面同時有霜與露出的岩石；恆紀元沒有霜
+//   lava     酷熱時有熔岩、平時沒有；裂縫有熱有冷
+//   heat     熱浪只在酷熱時啟用、只動地平線附近
+//   record   景深、運動模糊只在錄影；子幀不跨越切鏡；同一幀重算逐像素相同
+// 用法：HC_URL=http://localhost:5173 node scripts/test_ce_look.mjs
+import { chromium } from 'playwright';
+
+const URL0 = (process.env.HC_URL ?? 'http://localhost:5173').replace(/\/$/, '');
+const W = 960, H = 540;
+let fails = 0;
+const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
+const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const errors = [];
+async function open(query) {
+  const page = await browser.newPage({ viewport: { width: W, height: H } });
+  page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${URL0}/?scene=chaotic_era&${query}`);
+  await page.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 120000 });
+  return page;
+}
+// 算第 f 幀，回傳由上往下的 RGBA；set 為 { opts 鍵: 值 }，contact 特別處理，算完還原
+const shot = async (page, f, set = {}) => Uint8Array.from(Buffer.from(await page.evaluate(([f, set]) => {
+  const d = window.trisolaris.debug, old = { ...d.opts };
+  const { contact, ...o } = set;
+  Object.assign(d.opts, o);
+  if (contact !== undefined) d.contact.on.value = contact;
+  window.trisolaris.renderFrame(f);
+  Object.assign(d.opts, old); d.contact.on.value = 1;
+  const c = document.createElement('canvas'); c.width = d.renderer.domElement.width; c.height = d.renderer.domElement.height;
+  const g = c.getContext('2d'); g.drawImage(d.renderer.domElement, 0, 0);
+  const a = g.getImageData(0, 0, c.width, c.height).data; let s = '';
+  for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768));
+  return btoa(s);
+}, [f, set]), 'base64'));
+const px = (a, x, y) => { const k = (Math.round(y) * W + Math.round(x)) * 4; return [a[k], a[k + 1], a[k + 2]]; };
+const lum = (p) => 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+// 圓環平均色
+const ring = (a, cx, cy, r) => { const s = [0, 0, 0]; let n = 0;
+  for (let i = 0; i < 48; i++) { const x = cx + r * Math.cos(i * Math.PI / 24), y = cy + r * Math.sin(i * Math.PI / 24);
+    if (x < 0 || y < 0 || x >= W || y >= H) continue; const p = px(a, x, y); n++; for (let k = 0; k < 3; k++) s[k] += p[k]; }
+  return s.map((v) => v / n); };
+const sunAt = (page, i) => page.evaluate((i) => { const d = window.trisolaris.debug, m = d.sky.suns[i], V = d.THREE.Vector3;
+  const p = m.position.clone().project(d.camera), up = new V(0, 1, 0).applyQuaternion(d.camera.quaternion);
+  const q = m.position.clone().addScaledVector(up, m.scale.x).project(d.camera);
+  return { x: (p.x + 1) / 2, y: (1 - p.y) / 2, r: Math.abs(q.y - p.y) / 2, big: m.material.uniforms.uBig.value }; }, i);
+
+const page = await open(`record&w=${W}&h=${H}&mb=1`);
+
+console.log('=== sun ===');
+{
+  const a = await shot(page, 914), s = await sunAt(page, 1), cx = s.x * W, cy = s.y * H, r = s.r * H;
+  const mid = ring(a, cx, cy, r * 0.3), limb = ring(a, cx, cy, r * 0.94), out = ring(a, cx, cy, r * 1.5);
+  check(s.big > 0.9, `f914 巨日視為有表面的圓盤：uBig = ${s.big.toFixed(2)}`);
+  check(lum(mid) > lum(out) + 8, `f914 圓盤比周圍天空亮：${lum(mid).toFixed(0)} > ${lum(out).toFixed(0)} + 8`);
+  check(lum(limb) < lum(mid) - 2 && limb[0] - limb[2] > mid[0] - mid[2] + 6,
+    `f914 周邊減光且偏暖：亮度 ${lum(limb).toFixed(0)} < ${lum(mid).toFixed(0)}，R−B ${(limb[0] - limb[2]).toFixed(0)} > ${(mid[0] - mid[2]).toFixed(0)}`);
+  await shot(page, 1110);
+  const b = await page.evaluate(() => Math.max(...window.trisolaris.debug.sky.suns.map((m) => m.material.uniforms.uBig.value)));
+  check(b === 0, `f1110 小太陽維持亮點：uBig = ${b}`);
+}
+
+console.log('=== horizon ===');
+{
+  // f240 的金字塔（750 m 外）與同高度左右天空的色差：沙塵讓遠景融進天空
+  const box = (a, cx, cy) => { const s = [0, 0, 0]; for (let y = cy - 8; y < cy + 8; y++) for (let x = cx - 8; x < cx + 8; x++) { const p = px(a, x, y); for (let k = 0; k < 3; k++) s[k] += p[k] / 256; } return s; };
+  const con = (a) => { const p = box(a, 350, 305), l = box(a, 200, 290), r = box(a, 500, 290); return Math.hypot(...p.map((v, k) => v - (l[k] + r[k]) / 2)); };
+  const on = con(await shot(page, 240)), off = con(await shot(page, 240, { dust: 0 }));
+  check(on < 0.9 * off, `f240 金字塔與天空的色差：有沙塵 ${on.toFixed(1)} < 0.9 × 無沙塵 ${off.toFixed(1)}`);
+}
+
+console.log('=== stars ===');
+{
+  // 星點 = 比 4 px 外的四鄰平均亮 25 以上的像素；連通區面積
+  const blobs = (a, y1) => { const hit = new Uint8Array(W * H), size = [];
+    for (let y = 6; y < y1; y++) for (let x = 6; x < W - 6; x++) {
+      const bg = (lum(px(a, x - 5, y)) + lum(px(a, x + 5, y)) + lum(px(a, x, y - 5)) + lum(px(a, x, y + 5))) / 4;
+      if (lum(px(a, x, y)) > bg + 25) hit[y * W + x] = 1; }
+    for (let i = 0; i < hit.length; i++) if (hit[i]) { let n = 0; const st = [i]; hit[i] = 0;
+      while (st.length) { const k = st.pop(); n++; for (const o of [1, -1, W, -W, W + 1, W - 1, -W + 1, -W - 1]) if (hit[k + o]) { hit[k + o] = 0; st.push(k + o); } }
+      size.push(n); }
+    return size.sort((p, q) => q - p); };
+  const n = blobs(await shot(page, 1830), 180), d = blobs(await shot(page, 90), 180);
+  check(n.length > 60, `f1830 夜空上方三分之一的星點 ${n.length} > 60`);
+  check(n[0] <= 30, `f1830 最大星點 ${n[0]} px ≤ 30（不是光斑）`);
+  check(d.length === 0, `f90 白晝星點 ${d.length} = 0`);
+}
+
+console.log('=== contact ===');
+{
+  const a = await shot(page, 330), b = await shot(page, 330, { contact: 0 });
+  let dark = 0, light = 0, sky = 0;
+  for (let k = 0; k < a.length; k += 4) { const e = lum(a.subarray(k, k + 3)) - lum(b.subarray(k, k + 3)), y = Math.floor(k / 4 / W);
+    if (e < -4) dark++; if (e > 4) light++; if (y < 80 && Math.abs(e) > 2) sky++; }
+  check(dark > 800 && light < dark * 0.02 && sky === 0, `f330 只壓暗岩塊邊地面：變暗 ${dark} px > 800、變亮 ${light} px、天空變動 ${sky} px = 0`);
+}
+
+console.log('=== frost ===');
+{
+  // 地平線以下：霜 = 偏藍且比畫面中位數亮；露出的岩石 = 偏紅
+  const frac = async (f) => { const a = await shot(page, f); let blue = 0, warm = 0, n = 0;
+    for (let y = Math.round(H * 0.75); y < H; y++) for (let x = 0; x < W; x++) { const p = px(a, x, y); n++; if (p[2] > p[0] + 8) blue++; if (p[0] > p[2] + 8) warm++; }
+    return [blue / n, warm / n]; };
+  const c = await frac(1470), w = await frac(330);
+  check(c[0] > 0.5 && c[1] > 0.005, `f1470 冰封：霜 ${(100 * c[0]).toFixed(0)}% > 50%，露出岩石 ${(100 * c[1]).toFixed(1)}% > 0.5%`);
+  check(w[0] < 0.02, `f330 恆紀元沒有霜：${(100 * w[0]).toFixed(1)}% < 2%`);
+}
+
+console.log('=== lava ===');
+{
+  const hotPx = async (f) => { const a = await shot(page, f), v = [];
+    for (let y = Math.round(H * 0.88); y < H; y++) for (let x = 0; x < W; x++) { const p = px(a, x, y); if (p[0] > p[2] + 70 && p[0] > 110) v.push(p); }
+    // 門檻 0.8：舊版（粗細亮度一致）0.97、新版 0.60。每 40 px 寬一格的最強紅色（R−B）：裂縫有熱有冷時各格差很多
+    const tile = Array.from({ length: W / 40 }, () => 0);
+    for (let y = Math.round(H * 0.88); y < H; y++) for (let x = 0; x < W; x++) { const p = px(a, x, y), t = Math.floor(x / 40); tile[t] = Math.max(tile[t], p[0] - p[2]); }
+    tile.sort((p, q) => p - q);
+    return { length: v.length, lo: tile[Math.floor(tile.length * 0.15)], hi: tile[Math.floor(tile.length * 0.85)] }; };
+  const h = await hotPx(750), c = await hotPx(330);
+  check(h.length > 1000, `f750 熔岩 ${h.length} px > 1000`);
+  check(h.lo < 0.8 * h.hi, `f750 裂縫有熱有冷：各格最強 R−B 的 15 百分位 ${h.lo} < 0.8 × 85 百分位 ${h.hi}`);
+  check(c.length < 50, `f330 沒有熔岩：${c.length} px < 50`);
+}
+
+console.log('=== heat ===');
+{
+  const a = await shot(page, 750), hor = 1 - await page.evaluate(() => window.trisolaris.debug.lens.uniforms.uHorizon.value);
+  const b = await shot(page, 750, { heat: 0 }), diff = (y0, y1) => { let s = 0, n = 0;
+    for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = 0; x < W; x++) { s += Math.abs(lum(px(a, x, y)) - lum(px(b, x, y))); n++; } return s / n; };
+  const hy = Math.round(hor * H), near = diff(hy - 12, hy + 12), far = diff(0, hy - 160);
+  check(near > 0.8 && far < 0.05, `f750 熱浪只動地平線附近：近 ${near.toFixed(2)} > 0.8、遠 ${far.toFixed(3)} < 0.05`);
+  await shot(page, 1470);
+  const u = await page.evaluate(() => window.trisolaris.debug.lens.uniforms.uHeat.value);
+  check(u === 0, `f1470 冰封時熱浪關閉：${u}`);
+}
+
+console.log('=== record ===');
+{
+  const a = await shot(page, 700), b = await (await shot(page, 1470), shot(page, 700));
+  check(a.every((v, i) => v === b[i]), 'f700 重算逐像素相同');
+  const sharp = await shot(page, 700, { dof: false });
+  let near = 0, far = 0;   // 最大差：畫面下緣（前景）與上半（遠景）
+  a.forEach((v, i) => { const y = i / 4 / W, e = Math.abs(v - sharp[i]); if (y > H * 0.85) near = Math.max(near, e); else if (y < H * 0.5) far = Math.max(far, e); });
+  check(near > 8 && far <= 3, `錄影：景深只軟化前景：前景最大差 ${near} > 8、遠景 ${far} ≤ 3`);
+  const mb = await open(`record&w=${W}&h=${H}&mb=4`);
+  const m = await shot(mb, 700);
+  check(m.some((v, i) => Math.abs(v - a[i]) > 12), '錄影：mb = 4 有運動模糊');
+  // 切鏡：包一層 state 讀子幀的時間，必須全部留在同一個 150 幀的鏡頭內
+  for (const f of [150, 151]) {
+    const seen = await mb.evaluate((f) => { const d = window.trisolaris.debug, out = [], o = d.sky.update;
+      d.sky.update = function (s, c) { out.push(s.frame); return o.call(this, s, c); };
+      window.trisolaris.renderFrame(f); d.sky.update = o; return out; }, f);
+    const lo = f === 150 ? 1 : 151, hi = f === 150 ? 150 : 300;
+    check(seen.length >= 5 && seen.every((x) => x >= lo && x <= hi), `f${f} 子幀留在鏡頭 [${lo}, ${hi}]：${seen.map((x) => x.toFixed(2)).join(' ')}`);
+  }
+  await mb.close();
+  const live = await open('frame=700&mb=8');
+  const s = await live.evaluate(() => { const d = window.trisolaris.debug; return { dof: d.dof, mb: d.MB }; });
+  check(s.dof === null && s.mb === 1, `互動模式沒有景深與運動模糊：dof ${s.dof}、MB ${s.mb}`);
+  await live.close();
+}
+check(errors.length === 0, `主控台無錯誤 ${errors.slice(0, 3).join(' | ')}`);
+await browser.close();
+console.log(fails ? `=== ${fails} FAIL ===` : '=== all pass ===');
+process.exit(fails ? 1 : 0);

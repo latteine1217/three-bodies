@@ -11,12 +11,19 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const LensShader = {
   uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, uDispersion: { value: 0.006 }, uVignette: { value: 0.45 },
-    uAspect: { value: 16 / 9 }, uSaturation: { value: 1.15 }, uBloom: { value: 1.0 }, uContrast: { value: 1.0 } },
+    uAspect: { value: 16 / 9 }, uSaturation: { value: 1.15 }, uBloom: { value: 1.0 }, uContrast: { value: 1.0 },
+    uHeat: { value: 0 }, uHorizon: { value: 0.5 }, uTime: { value: 0 }, uGrain: { value: 0 } },
   vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse, tBloom; uniform float uDispersion, uVignette, uAspect, uSaturation, uBloom, uContrast; varying vec2 vUv;
+    uniform sampler2D tDiffuse, tBloom; uniform float uDispersion, uVignette, uAspect, uSaturation, uBloom, uContrast, uHeat, uHorizon, uTime, uGrain; varying vec2 vUv;
+    float grainHash(vec2 p) { vec3 a = fract(vec3(p.xyx) * 0.1031); a += dot(a, a.yzx + 33.33); return fract((a.x + a.y) * a.z); }
     void main() {
       vec2 c = vUv - 0.5;
+      // 熱浪：貼近地平線的熱空氣使影像上下抖動（uHeat = 振幅，畫面高的比例；0 = 關）。只在地平線附近的窄帶
+      if (uHeat > 0.0) {
+        float dy = (vUv.y - uHorizon) / 0.055, band = exp(-dy * dy);
+        c += vec2(0.35, 1.0) * uHeat * band * (sin(vUv.x * 95.0 + vUv.y * 210.0 - uTime * 9.0) + 0.6 * sin(vUv.x * 41.0 - vUv.y * 330.0 + uTime * 13.0));
+      }
       // 色散：紅綠藍以不同放大率取樣，邊緣才明顯（Blender Lens Distortion dispersion 0.012）
       float r2 = dot(c, c);
       // bloom 在此相加（見 makeComposer）：與先疊加到場景再取樣只差在半解析度的 bloom 少一次雙線性內插（它已模糊成平滑的光暈）
@@ -34,6 +41,8 @@ const LensShader = {
       // 對比（three 的 AgX 沒有 Look；近似 Blender「AgX - Medium High Contrast」）：在對數域以 18% 灰為軸放大亮度
       // （log2 亮度 × uContrast），依亮度等比縮放三色，色相與飽和度不變。uContrast = 1 時不變
       if (uContrast != 1.0) col *= pow(max(lum, 1e-6) / 0.18, uContrast - 1.0);
+      // 底片顆粒：乘上去的比例雜訊（uGrain = 振幅），同時打散天空漸層的 8 位元色帶；隨 uTime 變化，同一幀重算相同
+      if (uGrain > 0.0) col *= 1.0 + uGrain * (grainHash(gl_FragCoord.xy + fract(uTime * 7.13) * 511.0) - 0.5);
       gl_FragColor = vec4(col * mix(1.0, mask, uVignette), 1.0);
     }`,
 };
@@ -43,10 +52,10 @@ const LensShader = {
 // 較近的模糊前景可蓋到中心（前景的散景邊緣）
 const DofShader = {
   uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, uNear: { value: 0.1 }, uFar: { value: 1000 },
-    uFocus: { value: 10 }, uK: { value: 0 }, uMaxR: { value: 16 }, uTexel: { value: new THREE.Vector2() } },
+    uFocus: { value: 10 }, uK: { value: 0 }, uMaxR: { value: 16 }, uMinC: { value: 0 }, uTexel: { value: new THREE.Vector2() } },
   vertexShader: LensShader.vertexShader,
   fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse, tDepth; uniform float uNear, uFar, uFocus, uK, uMaxR; uniform vec2 uTexel; varying vec2 vUv;
+    uniform sampler2D tDiffuse, tDepth; uniform float uNear, uFar, uFocus, uK, uMaxR, uMinC; uniform vec2 uTexel; varying vec2 vUv;
     float viewZ(vec2 uv) { float z = texture2D(tDepth, uv).x * 2.0 - 1.0; return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear)); }
     float coc(float z) { return min(uK * abs(1.0 / uFocus - 1.0 / z), uMaxR); }
     void main() {
@@ -60,7 +69,10 @@ const DofShader = {
         float w = clamp(cS - r + 1.0, 0.0, 1.0);
         acc += w * texture2D(tDiffuse, uv).rgb; wsum += w;
       }
-      gl_FragColor = vec4(acc / wsum, 1.0);
+      acc /= wsum;
+      // 權重有 1 px 的柔邊，uMaxR 小時連合焦處也會糊掉約 1 px：uMinC > 0 時模糊圈半徑低於它的像素保持原樣
+      if (uMinC > 0.0) acc = mix(texture2D(tDiffuse, vUv).rgb, acc, smoothstep(uMinC, 2.0 * uMinC, cC));
+      gl_FragColor = vec4(acc, 1.0);
     }`,
 };
 

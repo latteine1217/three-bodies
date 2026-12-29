@@ -1,7 +1,7 @@
 // 天空：三顆太陽各自查 Blender 多重散射天空 LUT（blender/export_sky_lut.py）後疊加，
 // 再加星空（只在鏡頭直視時）與夜間氣輝。與 build_world() 的組成一致：
 //   sky = Σ_i LUT(view, sun_i) · mix(1, sunColor_i, 0.6) · SKY_GAIN · min(flux_i, 60)
-//       + airglow · NIGHT_GLOW · night（鏡頭直視時 ×0.4）+ stars · 8 · night
+//       + airglow · NIGHT_GLOW · night（鏡頭直視時 ×0.4）+ (stars + 銀河) · 8 · night，再疊近地沙塵層（setLook）
 import * as THREE from 'three';
 
 const SKY_GLSL = /* glsl */ `
@@ -27,24 +27,79 @@ vec3 skyOne(vec3 d, vec3 s) {
 }
 float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 vec3 hash33(vec3 p) { return vec3(hash13(p), hash13(p + 19.19), hash13(p + 47.7)); }
-// Blender Voronoi F1（scale 140）於視線方向：距特徵點 < 0.05 處為星，亮度 = 隨機色 R^4
-float stars(vec3 d) {
-  vec3 x = d * 140.0, n = floor(x), f = fract(x);
-  float best = 8.0, b = 0.0;
+// 星星：把天球附近的 3D 格點投影到視線上，以「像素」為單位畫成固定大小的點（半徑 ~0.8 px，不隨解析度或鏡頭變成光斑，
+// 也不會小於一個像素而閃爍）。亮度分布 N(>F) ∝ F^-1.5（均勻分布的恆星），色溫由紅到藍隨機
+vec3 stars(vec3 d) {
+  vec3 x = d * 140.0, n = floor(x), acc = vec3(0.0);
+  float px = max(length(fwidth(d)) * 0.7, 1e-5);
   for (int k = -1; k <= 1; k++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-    vec3 g = vec3(i, j, k), o = hash33(n + g);
-    float dist = length(g + o - f);
-    if (dist < best) { best = dist; b = hash13(n + g + 101.0); }
+    vec3 g = n + vec3(i, j, k); float h = hash13(g + 101.0);
+    if (h < 0.965) continue;
+    vec3 q = g + hash33(g);
+    if (abs(length(q) - 140.0) > 0.5) continue;
+    float r = length(normalize(q) - d) / px;
+    float F = min(pow((h - 0.965) / 0.035 + 1e-4, -0.667), 18.0), t = hash13(g + 7.0);
+    acc += F * exp(-r * r * 1.6) * mix(vec3(1.0, 0.72, 0.5), vec3(0.65, 0.8, 1.0), t);
   }
-  return clamp((0.05 - best) / 0.05, 0.0, 1.0) * pow(b, 4.0);
+  return acc;
+}
+float vn(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x), mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x), mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y), f.z); }
+float fb(vec3 p) { return 0.5 * vn(p) + 0.25 * vn(p * 2.1 + 5.0) + 0.125 * vn(p * 4.3 + 9.0) + 0.0625 * vn(p * 8.7 + 3.0); }
+// 銀河：斜跨天空的亮帶，中央有塵埃暗帶
+vec3 galaxy(vec3 d) {
+  float s = dot(d, normalize(vec3(0.55, 0.45, -0.7))), n = fb(d * 5.0);
+  float band = exp(-pow((s + (n - 0.47) * 0.16) / 0.17, 2.0));
+  float lane = smoothstep(0.42, 0.62, fb(d * 9.0 + 20.0)) * exp(-pow(s / 0.07, 2.0));
+  return mix(vec3(0.55, 0.65, 0.95), vec3(0.95, 0.88, 0.82), band * band) * band * (0.35 + 1.3 * n) * (1.0 - 0.45 * lane);
+}
+uniform vec4 uDust;        // 近地沙塵：x = 地面消光係數（1/m）、y = 標高（m）、z = 鏡頭高度、w = 染色比例
+uniform vec3 uDustTint;
+uniform float uKnee;       // 曝光後亮度 1 對應的場景亮度（1 / 曝光）
+vec3 skyAll(vec3 d) {
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < 3; i++) c += skyOne(d, uSunDir[i]) * uSunTint[i] * uSunGain[i];
+  // 太陽周圍的散射光在曝光後遠超過白：對數壓縮（保色相），讓巨日的圓盤從光暈裡分得出來
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722)) / uKnee;
+  if (l > 0.5) c *= (0.5 + 0.22 * log(1.0 + (l - 0.5) / 0.22)) / l;
+  return c;
 }
 void main() {
   vec3 d = normalize(vDir);
-  vec3 c = vec3(0.0);
-  for (int i = 0; i < 3; i++) c += skyOne(d, uSunDir[i]) * uSunTint[i] * uSunGain[i];
-  c += vec3(0.32, 0.42, 0.75) * uGlow * (1.0 - 0.6 * uCamView);
-  if (uCamView > 0.5) c += vec3(0.8, 0.85, 1.0) * stars(d) * uStars;
+  vec3 c = skyAll(d) + vec3(0.32, 0.42, 0.75) * uGlow * (1.0 - 0.6 * uCamView);
+  if (uCamView > 0.5 && uStars > 0.0) c += (stars(d) * 0.0018 + galaxy(d) * 0.0011 * smoothstep(0.04, 0.45, d.y)) * uStars;
+  // 沙塵層：往地平線光程變長，天空逐漸變成沙塵色；材質的空氣透視取 y = 0 的同一個顏色，地面與天空在地平線融合。
+  // 照明用 cube map 的地平線以下維持 LUT 原值（地面反光，不改變照明）
+  if (uCamView > 0.5 || d.y > -0.08) {
+    float tau = uDust.x * uDust.y * exp(-uDust.z / uDust.y) / max(d.y, 1e-3) * exp(-8.0 * max(d.y, 0.0));   // 高仰角不混入地平線色（地平線亮很多，少量混入就成直條）
+    vec3 h = skyAll(normalize(vec3(d.x, 0.04, d.z))) + vec3(0.32, 0.42, 0.75) * uGlow * 0.6;
+    h = mix(h, dot(h, vec3(0.2126, 0.7152, 0.0722)) * uDustTint, uDust.w);
+    c = mix(h, c, exp(-tau));
+  }
   gl_FragColor = vec4(c, 1.0);
+}`;
+
+// 太陽本體：周邊減光（邊緣較暗、較紅）、米粒組織與黑子；畫在最遠處，被地形遮擋。亮度以曝光後的白為單位（uLevel），
+// 小太陽維持刺眼的亮點，巨日壓低到看得見表面。低仰角的消光使它變暗、變紅
+const SUN_VERT = `
+varying vec3 vN; varying vec3 vP; varying vec3 vW;
+void main() { vP = position; vN = normalize(mat3(modelMatrix) * position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz - cameraPosition;
+  vec4 p = projectionMatrix * viewMatrix * w; gl_Position = p.xyww; }`;
+const SUN_FRAG = `
+uniform vec3 uCol; uniform float uLevel, uBig, uT, uDustTau; varying vec3 vN; varying vec3 vP; varying vec3 vW;
+float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float vn(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x), mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x), mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y), f.z); }
+void main() {
+  vec3 v = normalize(vW); float mu = clamp(-dot(normalize(vN), v), 0.0, 1.0);
+  vec3 limb = mix(vec3(1.0), pow(vec3(max(mu, 0.02)), vec3(0.25, 0.45, 0.75)), uBig);
+  float gran = vn(vP * 26.0 + uT * 0.4) * 0.6 + vn(vP * 60.0 - uT * 0.6) * 0.4, cell = vn(vP * 7.0 + 3.0) * 0.6 + vn(vP * 15.0) * 0.4;
+  float surf = mix(1.0, (0.72 + 0.56 * gran) * mix(1.0, 0.45, smoothstep(0.72, 0.86, cell)) * (0.85 + 0.3 * cell), uBig);
+  vec3 ext = exp(-vec3(0.35, 0.8, 1.7) * uDustTau / max(v.y + 0.06, 0.03));
+  // 巨日蓋掉背後的天空（alpha = uBig，預乘），小太陽維持加色
+  gl_FragColor = vec4(mix(uCol, pow(uCol, vec3(1.5)), uBig) * uLevel * limb * surf * ext, uBig);
 }`;
 
 const VERT = /* glsl */ `
@@ -94,6 +149,7 @@ export class Sky {
         uSunTint: { value: meta.sun_colors.map((c) => new THREE.Vector3(...c.map((x) => 0.4 + 0.6 * x))) },
         uSunGain: { value: [0, 0, 0] }, uGlow: { value: 0 }, uStars: { value: 0 }, uCamView: { value: camView },
         uNElev: { value: lut.meta.n_elev }, uEMin: { value: lut.meta.e_min }, uPow: { value: lut.meta.power },
+        uDust: { value: new THREE.Vector4(0, 80, 0, 0) }, uDustTint: { value: new THREE.Vector3(1, 1, 1) }, uKnee: { value: 1 },
       },
     });
     this.domeMat = mk(1);
@@ -108,10 +164,13 @@ export class Sky {
     this.cubeScene.add(new THREE.Mesh(geo, this.cubeMat));
     this.cubeRT = new THREE.WebGLCubeRenderTarget(64, { type: THREE.HalfFloatType, generateMipmaps: false });
     this.cubeCam = new THREE.CubeCamera(0.1, 10, this.cubeRT);
-    // 太陽本體：與 Blender 相同，放在 D_SKY = 3000 m，發光強度 40
+    // 太陽本體：與 Blender 相同，放在 D_SKY = 3000 m（深度寫在最遠處）；亮度見 setLook
     this.suns = meta.sun_colors.map((c) => {
-      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16),
-        new THREE.MeshBasicMaterial({ color: new THREE.Color(...c).multiplyScalar(40), fog: false }));
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32),
+        new THREE.ShaderMaterial({ vertexShader: SUN_VERT, fragmentShader: SUN_FRAG, transparent: true, blending: THREE.CustomBlending,
+          blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+          depthWrite: false, uniforms: { uCol: { value: new THREE.Vector3(...c) }, uLevel: { value: 40 }, uBig: { value: 0 }, uT: { value: 0 },
+            uDustTau: { value: 0 } } }));
       m.frustumCulled = false;
       return m;
     });
@@ -131,9 +190,26 @@ export class Sky {
       this.suns[i].scale.setScalar(r);
     }
     u.uGlow.value = this.meta.night_glow * state.night;
-    u.uStars.value = 8 * state.night;
+    u.uStars.value = 8 * state.night * state.night;   // 平方：晨昏時天空還亮，星星與銀河不該明顯
     this.dome.position.copy(camera.position);
     this.dome.scale.setScalar(camera.far * 0.9);
+  }
+
+  // 外觀（曝光決定後、renderCube 之前呼叫）：exposure = 色調映射的曝光、time = 秒、dust = { sigma, height, mix, tint }
+  setLook(state, camera, exposure, time, dust) {
+    const u = this.domeMat.uniforms;
+    u.uKnee.value = 1 / exposure;
+    u.uDust.value.set(dust.sigma, dust.height, Math.max(camera.position.y, 0), dust.mix);
+    u.uDustTint.value.copy(dust.tint);
+    for (let i = 0; i < 3; i++) {
+      const m = this.suns[i].material.uniforms;
+      // 視半徑 1.5°~4.5° 之間由亮點過渡到看得見表面的巨日
+      const big = THREE.MathUtils.smoothstep(THREE.MathUtils.radToDeg(state.ang[i]), 1.5, 4.5);
+      m.uBig.value = big;
+      m.uLevel.value = THREE.MathUtils.lerp(30, 6, big) / exposure;
+      m.uT.value = time;
+      m.uDustTau.value = dust.sigma * dust.height * 1.5;
+    }
   }
 
   renderCube(renderer) {
