@@ -7,6 +7,8 @@ import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
+export const screenPixelRatio = () => Math.min(devicePixelRatio, 1.5);
+
 export function createEngine() {
   const params = new URLSearchParams(location.search);
   const record = params.has('record');
@@ -16,7 +18,7 @@ export function createEngine() {
   const canvas = document.querySelector('#view');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: record,
     powerPreference: 'high-performance' });
-  renderer.setPixelRatio(record ? 1 : Math.min(devicePixelRatio, 1.5));
+  renderer.setPixelRatio(record ? 1 : screenPixelRatio());
   renderer.setSize(W, H, !record);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
