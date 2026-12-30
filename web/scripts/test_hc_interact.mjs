@@ -14,16 +14,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 await page.goto(`${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=human_computer`);
 await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
+// dev server 的原始碼在測試途中改變時，Vite 會重新載入整頁：場景回到電影鏡頭開頭，之後的檢查全部失真（像是加法器不收斂）。直接中止並說明
+page.on('framenavigated', (f) => {
+  if (f !== page.mainFrame()) return;
+  console.log('ABORT  測試途中頁面重新載入（dev server 的原始碼被修改？），結果無效，請重跑');
+  process.exit(2);
+});
 
 console.log('=== 電影鏡頭 ===');
 check(await page.$eval('#hc-panel', (e) => e.classList.contains('off')), '電影鏡頭時面板停用');
 check((await page.textContent('#title')) === '三體遊戲・人列計算機', '標題');
+// 太空／地面切換與推演沙盒是亂紀元專用（index.html 共用同一份標記）；按 V 也不可切換
+const ceUi = () => page.evaluate(() => ['#view-toggle', '#space-tools', '#space-help', '#sandbox-open', '#sandbox']
+  .filter((s) => getComputedStyle(document.querySelector(s)).display !== 'none').concat([...document.body.classList].filter((c) => ['has-view', 'space', 'sandbox'].includes(c))));
+await page.keyboard.press('KeyV');
+await sleep(400);
+check((await ceUi()).length === 0, `不顯示亂紀元的太空視角、沙盒按鈕（電影鏡頭，按 V 之後：${(await ceUi()).join('、') || '無'}）`);
 
 console.log('=== 自由視角與面板下令 ===');
 await page.keyboard.press('KeyC');
 await sleep(300);
 check(await page.evaluate(() => document.body.classList.contains('free')), '按 C 切到自由視角');
 check(!(await page.$eval('#hc-panel', (e) => e.classList.contains('off'))), '自由視角時面板可操作');
+check((await ceUi()).length === 0, `自由視角也不顯示亂紀元的按鈕（${(await ceUi()).join('、') || '無'}）`);
 await page.click('[data-p=front]');
 await page.selectOption('#hc-tau', '0.1');
 await page.fill('#hc-a', '200');
