@@ -81,7 +81,18 @@ export class Director {
     if (this.linger <= 0) this.phase = 'out';
   }
 
-  // 暫停前呼叫：不讓畫面停在淡出一半或全黑
+  // 立即開始淡出，全黑時換下一組（固定某組時重播同一組）
+  next() { this.phase = 'out'; }
+
+  // 固定播放某一組；null 為自動輪播。已是該設定，或正在播放指定的那一組時不打斷
+  setPreset(id) {
+    if (id !== null && !PRESETS.some((p) => p.id === id)) throw new RangeError(`沒有這組起始條件：${id}`);
+    if (id === this.fixed) return;
+    this.fixed = id;
+    if (id !== this.id) this.next();
+  }
+
+  // 停止繪製前，或停止期間換組時呼叫：不讓畫面停在淡出一半或全黑
   settle() {
     if (this.phase === 'out') this.#next();
     this.phase = 'play';

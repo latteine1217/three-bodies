@@ -1,11 +1,14 @@
 // 動態桌布（?wallpaper，或 build:wallpaper 產出的本機版）：只有太空視角的畫面，沒有介面與輸入，自動環繞、自動換組。邏輯見 wallpaper_logic.js。
 // 網址參數：&speed=0.5（推演倍速） &preset=<id>（固定同一組；省略時自動輪播）
-// 頁面隱藏時停止推演與繪製。window.trisolaris.debug（除錯與測試用）：advance(秒) 不等動畫迴圈，直接推進並重畫；state 目前狀態
+// window.trisolaris.wallpaper（給 wallpaper/ 的桌面 app 呼叫）：next() 下一組；setPreset(id|null) 固定某組或自動輪播；
+//   setSpeed(倍率) 1 為預設速度；setPaused(bool) 手動暫停；state 目前狀態。參數不合法時丟出 RangeError。
+// 頁面隱藏與手動暫停是兩個獨立條件，任一成立即停止推演與繪製。window.trisolaris.debug（除錯與測試用）：advance(秒) 不等動畫迴圈，直接推進並重畫；state 目前狀態
 import { screenPixelRatio } from '../../engine/engine.js';
-import { Director, FrameClock, FPS, OrbitRig, buildWallpaperPreset, parseSpeed } from './wallpaper_logic.js';
+import { PRESETS } from './presets.js';
+import { DEFAULT_SPEED, Director, FrameClock, FPS, OrbitRig, buildWallpaperPreset, parseSpeed } from './wallpaper_logic.js';
 
 export function createWallpaper({ params, canvas, renderer, stage, source, applyConfig, step, status }) {
-  const speed = parseSpeed(params.get('speed'));
+  let speed = parseSpeed(params.get('speed'));
   const { camera, controls } = stage;
   const rig = new OrbitRig(camera.fov);
   const director = new Director({
@@ -43,7 +46,8 @@ export function createWallpaper({ params, canvas, renderer, stage, source, apply
   }
 
   const clock = new FrameClock(FPS);
-  let paused = false, raf = 0, frames = 0;
+  const holds = { user: false, hidden: false };
+  let paused = false, raf = 0, frames = 0;   // paused：任一條件成立，迴圈已停
   const tick = (now) => {
     raf = requestAnimationFrame(tick);
     const dt = clock.tick(now);
@@ -52,13 +56,29 @@ export function createWallpaper({ params, canvas, renderer, stage, source, apply
     frames++;
     update(0, true, dt);
   };
-  const setPaused = (on) => {
-    if (on === paused) return;
-    paused = on;
+  const still = () => { director.settle(); update(0, true, 0); };   // 停止時留下一幀完整的靜止畫面
+  const hold = (reason, on) => {
+    holds[reason] = on;
+    const stop = holds.user || holds.hidden;
+    if (stop === paused) return;
+    paused = stop;
     cancelAnimationFrame(raf);
-    if (on) { director.settle(); update(0, true, 0); return; }
+    if (stop) { still(); return; }
     clock.reset();
     raf = requestAnimationFrame(tick);
+  };
+
+  // 停止期間沒有動畫迴圈可以淡出：直接換好並重畫一幀
+  const swap = (change) => { change(); if (paused) still(); };
+  const api = {
+    next: () => swap(() => director.next()),
+    setPreset: (id) => swap(() => director.setPreset(id)),
+    setSpeed(ratio) {
+      if (!(Number.isFinite(ratio) && ratio > 0)) throw new RangeError(`速度倍率必須是正數：${ratio}`);
+      speed = parseSpeed(DEFAULT_SPEED * ratio);
+    },
+    setPaused: (on) => hold('user', !!on),
+    get state() { return { paused: holds.user, hidden: holds.hidden, running: !paused, preset: director.id, fixed: director.fixed, speed: speed / DEFAULT_SPEED }; },
   };
 
   // 由 engine/shell.js 呼叫，取代共用的介面迴圈
@@ -70,8 +90,11 @@ export function createWallpaper({ params, canvas, renderer, stage, source, apply
     canvas.addEventListener('webglcontextlost', lost);
     if (renderer.getContext().isContextLost()) lost();   // 初始化途中就遺失，事件已經錯過
     raf = requestAnimationFrame(tick);
-    document.addEventListener('visibilitychange', () => setPaused(document.hidden));
-    setPaused(document.hidden);
+    document.addEventListener('visibilitychange', () => hold('hidden', document.hidden));
+    hold('hidden', document.hidden);
+    window.trisolaris.wallpaper = api;
+    // 在桌面 app 內：第一幀已畫好、介面可以呼叫。整頁重載後會再送一次
+    window.webkit?.messageHandlers?.wallpaper?.postMessage(PRESETS.map(({ id, name }) => ({ id, name })));
   }
 
   const debug = {

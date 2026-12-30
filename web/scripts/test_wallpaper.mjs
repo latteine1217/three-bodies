@@ -50,6 +50,27 @@ check('輪播交替預設與隨機解，涵蓋所有預設', order.every((id, i)
 dd.phase = 'out'; dd.opacity = 0.3; const before = order.length; dd.settle();
 check('淡出途中暫停：換好下一組並恢復全亮', dd.opacity === 1 && dd.phase === 'play' && order.length === before + 1);
 
+// 手動換組：走完淡出才載入；固定、解除固定與不合法的 id
+{
+  const ids = [], d = new Director({ rnd: () => 0, load: (id) => ids.push(id) }), run = (s) => { for (let k = 0; k < s * FPS; k++) d.update(1 / FPS, make(), false); };
+  d.next(); run(FADE / 2);
+  const mid = d.opacity > 0 && d.opacity < 1 && ids.length === 1;
+  d.next(); run(FADE * 2);   // 淡出途中再按一次不會多跳一組
+  check('下一組：淡出後換組再淡入，連按只換一次', mid && ids.length === 2 && d.opacity === 1 && d.phase === 'play', ids.join(' → '));
+  d.setPreset('moth1'); run(FADE * 2 + 0.5);
+  const fixed = d.id === 'moth1' && ids.length === 3;
+  d.setPreset('moth1'); const same = d.phase === 'play';
+  d.setPreset('figure8'); run(FADE / 2); d.setPreset('butterfly1'); run(FADE * 2);
+  check('固定某組：淡入淡出切換，重複指定不打斷，途中改選以最後為準', fixed && same && d.id === 'butterfly1' && ids.length === 4, ids.join(' → '));
+  d.setPreset(null); run(FADE * 2 + 0.5);
+  const auto = d.fixed === null && ids.length === 5 && d.id !== 'butterfly1', current = d.id;
+  d.setPreset(current);
+  check('改回自動輪播立即換組；固定正在播放的那組不打斷', auto && d.fixed === current && d.phase === 'play', ids.join(' → '));
+  let threw = false;
+  try { d.setPreset('nope'); } catch (e) { threw = e instanceof RangeError; }
+  check('不認得的 id 丟出錯誤，不改變狀態', threw && d.fixed === current && d.phase === 'play');
+}
+
 // 4. 節流與恢復
 const rate = (hz) => { const c = new FrameClock(); let n = 0, sum = 0; for (let k = 0; k <= hz * 10; k++) { const dt = c.tick(k * 1000 / hz + (k % 3) * 0.3); if (dt !== null) { n++; sum += dt; } } return { fps: n / 10, sum }; };
 const rates = [24, 60, 75, 120, 144].map((hz) => [hz, rate(hz)]);

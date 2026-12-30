@@ -80,6 +80,38 @@ try {
   const s0 = await state(slow); await slow.evaluate(() => window.trisolaris.debug.advance(5)); const s1 = await state(slow);
   const ratio = (f1.t - f0.t) / (s1.t - s0.t);
   check('&speed=2 為預設速度的四倍', Math.abs(ratio - 4) < 0.4, ratio.toFixed(2));
+
+  // 給桌面 app 的介面 window.trisolaris.wallpaper
+  const w = await open('&wallpaper');
+  const call = (f, ...a) => w.evaluate(([f, a]) => { window.trisolaris.wallpaper[f](...a); }, [f, a]);
+  const api = () => w.evaluate(() => window.trisolaris.wallpaper.state);
+  const moves = async () => { const a = await state(w); await w.waitForTimeout(500); return (await state(w)).frames > a.frames; };
+  await w.evaluate(() => { window.sameDocument = true; });
+  const combo = [];
+  for (const [user, hidden] of [[true, false], [true, true], [false, true], [true, true], [true, false], [false, false]]) {
+    await call('setPaused', user); await w.evaluate((h) => window.hide(h), hidden);
+    const s = await api();
+    combo.push({ want: !(user || hidden), got: await moves(), ok: s.paused === user && s.hidden === hidden && s.running === !(user || hidden) });
+  }
+  check('手動暫停與頁面隱藏互相獨立，兩者都解除才繼續', combo.every((c) => c.ok && c.want === c.got), combo.map((c) => (c.got ? '動' : '停')).join(''));
+  const target = (await api()).preset === 'moth1' ? 'butterfly1' : 'moth1';   // 輪播起點隨機：避開正在播放的那組
+  await call('setPreset', target); await w.waitForTimeout(700);
+  const fading = await state(w);
+  await w.waitForTimeout(4200);
+  const faded = await state(w);
+  check('setPreset 以淡出淡入切換', fading.phase === 'out' && fading.opacity < 1 && faded.preset === target && faded.opacity === 1 && (await api()).fixed === target, `${fading.preset} ${fading.opacity.toFixed(2)} → ${faded.preset} ${faded.opacity}`);
+  await call('setPaused', true); await call('setPreset', 'figure8');
+  const held = await state(w);
+  check('手動暫停中換組：直接顯示新的一組且維持靜止', held.preset === 'figure8' && held.opacity === 1 && held.t === 0 && !(await moves()), JSON.stringify(held));
+  await call('setPreset', null); const rotated = await api(); await call('next'); const nexted = await api();
+  check('setPreset(null) 恢復輪播，next() 換下一組', rotated.fixed === null && nexted.preset !== rotated.preset, `${rotated.preset} → ${nexted.preset}`);
+  await call('setPreset', 'figure8');
+  const pace = [];   // 仍在手動暫停中：next() 立即從頭重播。推進量隨軌道位置變化，所以比較「倍率 × 秒數」相同時走到的時刻
+  for (const [r, sec] of [[1, 5], [2, 2.5], [0.5, 10]]) { await call('setSpeed', r); await call('next'); pace.push(await w.evaluate((n) => { window.trisolaris.debug.advance(n); return window.trisolaris.debug.sim.t; }, sec)); }
+  check('setSpeed 以預設速度為 1', pace[0] > 0.1 && pace.every((t) => Math.abs(t / pace[0] - 1) < 0.02) && (await api()).speed === 0.5, pace.map((v) => v.toFixed(3)).join('、'));
+  const bad = await w.evaluate(() => [['setSpeed', 0], ['setSpeed', NaN], ['setPreset', 'nope']].every(([f, v]) => { try { window.trisolaris.wallpaper[f](v); return false; } catch (e) { return e instanceof RangeError; } }));
+  check('不合法的參數丟出錯誤；全程沒有整頁重載', bad && await w.evaluate(() => window.sameDocument === true));
+  await w.close();
   check('全程無主控台錯誤（dev server）', errs.length === 0, errs.join('；') || '0 errors');
 
   const local = await open('', LOCAL);
