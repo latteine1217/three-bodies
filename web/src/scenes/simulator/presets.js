@@ -1,5 +1,6 @@
 // 三體模擬器預設庫、行星觀測參數與組態序列化（零 three.js 依賴，可在 node 直接驗證）。
-import { DEFAULTS, TEMPS, figure8, randomBound, parseInput } from '../chaotic_era/nbody.js';
+import { DEFAULTS, TEMPS, T_REF, randomBound, parseInput } from '../chaotic_era/nbody.js';
+import { PERIODIC, SOURCES, periodicSuns } from './periodic.js';
 
 // 沿用亂紀元影片（sim/sky.py + filmReference）的標準照度與自轉校準，讓模擬器不需先下載 orbits.bin / timeline.json 即可啟動
 export const CANONICAL_REF = Object.freeze({
@@ -40,9 +41,6 @@ function planetAround(pos, vel, mass, host, a, phi, inc = 0) {
   };
 }
 
-// 週期解是純牛頓點質量的解，最近距離可小於太陽直徑（Butterfly I 為 0.011）：不判定碰撞，也不收束
-const POINT_MASS = Object.freeze({ ...DEFAULTS, collide: false, contain: false });
-
 // 1. 原著亂紀元（t = 9.0，對應 sim/simulate.py --seed 352 143）：由恆紀元切入大亂紀元、冰封與巨日逼近
 function presetChaoticEra() {
   return {
@@ -67,44 +65,32 @@ function presetChaoticEra() {
   };
 }
 
-// 2. Chenciner & Montgomery (2000) 8 字形週期解
-function presetFigure8() {
+// 2. 週期解（periodic.js）：純牛頓點質量的解，最近距離可小於太陽直徑，所以不判定碰撞，也不收束
+const POINT_MASS = Object.freeze({ ...DEFAULTS, collide: false, contain: false });
+
+// 行星在半徑 a 處的平均照度約為 1（恆紀元）時，主要光源所需的溫度。繞單顆太陽時是該太陽，繞整個系統時是最重的第一顆
+const warmTemp = (a, mass) => Math.round(T_REF * Math.pow(a * a / (CANONICAL_REF.fluxUnit * Math.pow(mass, 1.6)), 0.25) / 100) * 100;
+
+function presetPeriodic(orbit) {
+  const { mass, pos, vel } = periodicSuns(orbit);
+  const { host, a, phi, retro = false } = orbit.planet;
+  // 傾角略偏離軌道面；逆行以傾角 180° 表示
+  const inc = retro ? Math.PI - 0.08 : 0.08;
+  const around = host === null ? [[[0, 0, 0]], [[0, 0, 0]], [mass[0] + mass[1] + mass[2]], 0] : [pos, vel, mass, host];
+  const q = planetAround(...around, a, phi, inc);
+  // 其餘兩顆用較低與中等溫度，三顆太陽的顏色分得開
+  const lit = host ?? 0, temp = [0, 0, 0];
+  temp[lit] = warmTemp(a, mass[lit]);
+  temp[(lit + 1) % 3] = 3900;
+  temp[(lit + 2) % 3] = host === null ? 6200 : 8000;
   return {
-    init: figure8(),
+    init: { mass, temp, pos: [...pos, q.p], vel: [...vel, q.v] },
     params: { ...POINT_MASS },
     observer: { ...DEFAULT_OBSERVER },
   };
 }
 
-// 3. Šuvakov & Dmitrašinović (2013) Moth I（I.B.1）
-function presetMoth1() {
-  const mass = [1, 1, 1];
-  const vx = 0.464445, vy = 0.396060;
-  const pos = [[-1, 0, 0], [1, 0, 0], [0, 0, 0]];
-  const vel = [[vx, vy, 0], [vx, vy, 0], [-2 * vx, -2 * vy, 0]];
-  const q = planetAround(pos, vel, mass, 0, 0.18, 0.6, 0.08);
-  return {
-    init: { mass, temp: [6200, 4200, 9200], pos: [...pos, q.p], vel: [...vel, q.v] },
-    params: { ...POINT_MASS },
-    observer: { ...DEFAULT_OBSERVER },
-  };
-}
-
-// 4. Šuvakov & Dmitrašinović (2013) Butterfly I（I.A.1）
-function presetButterfly1() {
-  const mass = [1, 1, 1];
-  const vx = 0.306893, vy = 0.125507;
-  const pos = [[-1, 0, 0], [1, 0, 0], [0, 0, 0]];
-  const vel = [[vx, vy, 0], [vx, vy, 0], [-2 * vx, -2 * vy, 0]];
-  const q = planetAround(pos, vel, mass, 0, 0.28, 2.2, 0.05);
-  return {
-    init: { mass, temp: [5800, 3800, 8600], pos: [...pos, q.p], vel: [...vel, q.v] },
-    params: { ...POINT_MASS },
-    observer: { ...DEFAULT_OBSERVER },
-  };
-}
-
-// 5. 階層雙星＋遠星（類似半人馬座 α）：長恆紀元夾帶週期性熱擾動
+// 3. 階層雙星＋遠星（類似半人馬座 α）：長恆紀元夾帶週期性熱擾動
 function presetBinaryDistant() {
   const mA = 1.0, mB = 0.85, mC = 0.45, M12 = mA + mB, Mtot = M12 + mC;
   const dIn = 1.15, dOut = 3.4;
@@ -132,7 +118,7 @@ function presetBinaryDistant() {
   };
 }
 
-// 6. 三日凌空：三顆太陽在行星同側近距離匯聚，地表同時見三輪烈日
+// 4. 三日凌空：三顆太陽在行星同側近距離匯聚，地表同時見三輪烈日
 function presetThreeSuns() {
   const mass = [1.0, 0.9, 1.1];
   const R = 0.48;
@@ -160,7 +146,7 @@ function presetThreeSuns() {
   };
 }
 
-// 7. 隨機受束縛系統
+// 5. 隨機受束縛系統
 function presetRandom(rnd = Math.random) {
   return {
     init: randomBound(rnd),
@@ -171,12 +157,17 @@ function presetRandom(rnd = Math.random) {
 
 export const PRESETS = Object.freeze([
   { id: 'chaotic_era', name: '原著亂紀元', summary: '恆紀元轉入甩出、冰封與巨日', make: presetChaoticEra },
-  { id: 'figure8', name: '8 字形解', summary: '三等質量經典週期軌道（點質量示範，忽略碰撞）', make: presetFigure8 },
-  { id: 'moth1', name: '飛蛾解 Moth I', summary: '對稱週期解與緊密擾動（點質量示範，忽略碰撞）', make: presetMoth1 },
-  { id: 'butterfly1', name: '蝴蝶解', summary: '高偏心率對稱交叉軌道（點質量示範，忽略碰撞）', make: presetButterfly1 },
   { id: 'binary_distant', name: '雙星＋遠星', summary: '長恆紀元與週期熱擾動', make: presetBinaryDistant },
   { id: 'three_suns', name: '三日凌空', summary: '三輪太陽近距同掛天際', make: presetThreeSuns },
   { id: 'random', name: '隨機束縛', summary: '每次生成新三體初值', make: presetRandom },
+  // periodic：資料庫條目，面板據此分組並顯示週期、穩定性與來源
+  ...PERIODIC.map((o) => ({
+    id: o.id,
+    name: `${o.name}（${o.en}）`,
+    summary: `週期 ${o.T.toFixed(2)}，${SOURCES[o.src].cite}；點質量示範，忽略碰撞`,
+    periodic: o,
+    make: () => presetPeriodic(o),
+  })),
 ]);
 
 export function buildPreset(id, rnd = Math.random) {

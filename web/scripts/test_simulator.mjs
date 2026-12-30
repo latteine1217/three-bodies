@@ -5,7 +5,8 @@ import {
   PRESETS, CANONICAL_REF, buildPreset, parseSimInput, makeObserver,
   serializeConfig, deserializeConfig, encodeConfigHash, decodeConfigHash,
 } from '../src/scenes/simulator/presets.js';
-import { Telemetry, HABITABLE, HABITABLE_MARGIN, sunFlux, groundEra, groundTempC } from '../src/scenes/simulator/telemetry.js';
+import { PERIODIC, SOURCES } from '../src/scenes/simulator/periodic.js';
+import { ERA_META, Telemetry, HABITABLE, HABITABLE_MARGIN, sunFlux, groundEra, groundTempC } from '../src/scenes/simulator/telemetry.js';
 import { LiveSky, horizon, discOverlap, sunVisibility } from '../src/scenes/chaotic_era/live.js';
 import { surfaceGain } from '../src/scenes/chaotic_era/space.js';
 import { newState } from '../src/scenes/chaotic_era/timeline.js';
@@ -67,9 +68,13 @@ for (const p of PRESETS) {
   }
 }
 
-// 1b. 週期解閉合。取樣間隔 1e-4 本身就有 ~5e-5 的位置差，用步末速度內插到最接近起點的時刻再比
-for (const [id, T, n, tol] of [['figure8', FIG8_PERIOD, 5, 1e-5], ['moth1', 14.8939, 1, 1e-4], ['butterfly1', 6.2356, 1, 1e-4]]) {
+// 1b. 週期解閉合：每組以 NBody 推演一個週期（8 字形 5 個）回到起點，之後行星至少活到第 3 個週期。
+// 取樣間隔 1e-4 本身就有 ~5e-5 的位置差，用步末速度內插到最接近起點的時刻再比。
+// Butterfly II 與 Yarn 的來源只有 6 位小數，閉合誤差（1e-6、1e-5 量級）來自初始條件而非積分，仍在共同門檻內
+for (const { id, T: period } of PERIODIC) {
+  const [T, n, tol] = id === 'figure8' ? [FIG8_PERIOD, 5, 1e-5] : [period, 1, 1e-4];
   const cfg = buildPreset(id), sim = new NBody(cfg.init, cfg.params), x0 = sim.x.slice(0, 9), v0 = sim.v.slice(0, 9);
+  const still = v0.every((v) => Math.abs(v) < 1e-12);   // 自由落體解由靜止出發：起點附近的位移是時間的二次項（~1e-8），不需內插
   let best = Infinity, at = 0, inner = 0, peak = 0;
   const advance = sim.advance.bind(sim);
   sim.advance = (h) => { inner++; advance(h); };
@@ -78,13 +83,15 @@ for (const [id, T, n, tol] of [['figure8', FIG8_PERIOD, 5, 1e-5], ['moth1', 14.8
     for (let k = 0; k < 20; k++) {   // 1×、60 fps 每幀最多 20 個基準步長
       sim.step();
       if (sim.t < n * T - 0.01) continue;
-      const d = x0.reduce((s, x, i) => s + (x - sim.x[i]) * v0[i], 0) / v0.reduce((s, v) => s + v * v, 0);
+      const d = still ? 0 : x0.reduce((s, x, i) => s + (x - sim.x[i]) * v0[i], 0) / v0.reduce((s, v) => s + v * v, 0);
       const err = Math.max(...x0.map((x, i) => Math.abs(sim.x[i] + d * sim.v[i] - x)));
       if (Math.abs(d) <= STEP && err < best) { best = err; at = sim.t + d; }
     }
     peak = Math.max(peak, inner - before);
   }
   check(`週期解 ${id} ${n} 週期閉合 ≤ ${tol}`, best <= tol && peak <= 5000, `${best.toExponential(1)}，t = ${at.toFixed(4)}，每幀最多 ${peak} 步`);
+  while (sim.t < 3 * T && sim.crashed < 0) sim.step();
+  check(`週期解 ${id} 行星活過 3 個週期`, sim.crashed < 0 && !sim.ejected(), `t = ${sim.t.toFixed(1)}`);
 }
 
 // 1c. 雙星＋遠星：總動量為 0，行星 40 單位內不墜毀、不甩出
@@ -155,7 +162,27 @@ check('損毀分享連結回報錯誤', brokenHash.errors.length > 0, brokenHash
 const jsonRound = deserializeConfig(serializeConfig(sample));
 check('JSON 序列化往返一致', jsonRound.errors.length === 0 && jsonRound.params.contain === false, 'ok');
 
-// 4. 推演 7 組預設到 t = 10：紀元名稱、溫度與畫面說同一件事
+// 4. 週期解：資料完整、舊分享連結用到的 id 都在、點質量參數、質心靜止，分享連結與 JSON 都能還原
+// （初始條件另由 scripts/verify_periodic.py 以獨立積分器驗證）
+check('週期解 id 不重複且保留舊 id', new Set(PRESETS.map((p) => p.id)).size === PRESETS.length
+  && ['figure8', 'moth1', 'butterfly1'].every((id) => PERIODIC.some((o) => o.id === id)), `${PERIODIC.length} 組`);
+const flaws = [];
+for (const o of PERIODIC) {
+  const cfg = buildPreset(o.id), { mass, pos, vel } = cfg.init;
+  if (!SOURCES[o.src] || !o.at || !(o.T > 0)) flaws.push(`${o.id} 缺來源或週期`);
+  if (cfg.params.collide !== false || cfg.params.contain !== false) flaws.push(`${o.id} 不是點質量模式`);
+  for (const q of [pos, vel]) for (const k of [0, 1, 2]) {
+    if (Math.abs(mass.reduce((s, m, i) => s + m * q[i][k], 0)) > 1e-9) flaws.push(`${o.id} 質心不靜止或不在原點`);
+  }
+  const json = JSON.parse(JSON.stringify(serializeConfig({ ...cfg, preset: o.id }))), { collide, ...old } = json;   // old：沒有 collide 欄位，只能靠預設名稱還原
+  for (const back of [decodeConfigHash(encodeConfigHash({ ...cfg, preset: o.id })), deserializeConfig(json), deserializeConfig(old)]) {
+    if (back.errors.length || back.preset !== o.id || back.params.contain !== false || back.params.collide !== false
+      || JSON.stringify(back.init) !== JSON.stringify(cfg.init)) flaws.push(`${o.id} 還原不一致`);
+  }
+}
+check('週期解資料完整，分享連結與 JSON 可還原（含依名稱還原 collide: false）', flaws.length === 0, flaws.join('；') || `${PERIODIC.length} 組`);
+
+// 4b. 推演所有預設到 t = 10：紀元名稱、溫度與畫面說同一件事
 const starsOf = (init) => ({ gain: init.mass.map((m, i) => luminosity(m, init.temp[i]) * CANONICAL_REF.fluxUnit), radius: init.mass.map(sunRadius) });
 const begin = (cfg, opt = { eclipse: true }) => {
   const sim = new NBody(cfg.init, cfg.params), stars = starsOf(cfg.init), live = new LiveSky({ ...CANONICAL_REF, observer: makeObserver(cfg.observer) }, opt), tel = new Telemetry();
@@ -167,6 +194,12 @@ const begin = (cfg, opt = { eclipse: true }) => {
 const advance = ({ sim, stars, live, tel }) => {
   for (let s = 0; s < 20 && !sim.collision; s++) { for (let k = 0; k < sim.sub; k++) sim.step(); if (sim.crashed < 0) live.step(sim.x, sim.v, sim.t, STEP); }
   tel.step({ sim, stars, h: 20 * STEP });
+};
+// 獨立於 telemetry.js 重算：行星比三顆太陽都離質心遠，且相對質心的能量為負
+const circles = (sim) => {
+  const rel = (q) => [0, 1, 2, 3].map((b) => [0, 1, 2].map((k) => q[b * 3 + k] - (sim.m[0] * q[k] + sim.m[1] * q[3 + k] + sim.m[2] * q[6 + k]) / sim.M));
+  const r = rel(sim.x).map((p) => Math.hypot(...p)), w = Math.hypot(...rel(sim.v)[3]);
+  return r[3] > Math.max(r[0], r[1], r[2]) && w * w / 2 - [0, 1, 2].reduce((s, i) => s + sim.m[i] / sim.sunDistance(i), 0) < 0;
 };
 {
   const hot = [], unbound = [], differ = [], early = [], sub = [], kinds = new Set();
@@ -190,7 +223,8 @@ const advance = ({ sim, stars, live, tel }) => {
       if (s.eraKind === 'stable') {
         if (left) early.push(`${p.id} ${s.tempC.toFixed(1)}`);
         const w = [0, 1, 2].map((k) => sim.v[9 + k] - sim.v[s.host * 3 + k]);
-        if (0.5 * (w[0] ** 2 + w[1] ** 2 + w[2] ** 2) - sim.m[s.host] / s.sunDists[s.host] >= 0) unbound.push(p.id);
+        const free = 0.5 * (w[0] ** 2 + w[1] ** 2 + w[2] ** 2) - sim.m[s.host] / s.sunDists[s.host] >= 0;
+        if (s.circling ? !circles(sim) : free) unbound.push(p.id);
       }
       // 天上的巨日都在地平線下時，地面不說巨日；其餘情況兩邊必須相同
       const hidden = s.giants.some(Boolean) && !s.giants.some((v, i) => v && live.el[i] + live.ang[i] * 180 / Math.PI > 0);
@@ -200,8 +234,32 @@ const advance = ({ sim, stars, live, tel }) => {
   check('「酷熱」事件的溫度都 ≥ 100 °C', hot.length > 0 && Math.min(...hot) >= 100, `${hot.length} 筆，最低 ${Math.min(...hot)} °C；巨日事件 ${giantEvents} 筆`);
   check('酷熱只看溫度', sub.length === 0 && kinds.has('hot') && kinds.has('giant'), `${samples} 個取樣，不符 ${sub.length}`);
   check('地面與儀表板紀元一致（巨日須露出地平線除外）', differ.length === 0, differ.slice(0, 3).join('｜') || `${samples} 個取樣全部一致`);
-  check('恆紀元時行星受主星束縛', unbound.length === 0, `不符 ${unbound.length} 個取樣`);
+  check('恆紀元時行星受主星束縛，或在三顆太陽之外受整個系統束縛', unbound.length === 0, `不符 ${unbound.length} 個取樣`);
   check('宜居界限遲滯：回到界內 5 K 才再算恆紀元', early.length === 0, early.slice(0, 3).join('｜') || 'ok');
+}
+
+// 4c. 繞整個系統的週期解：溫度宜居時是恆紀元（標示環繞三日），不因離太陽遠就算飛星；繞單顆太陽的不受影響
+{
+  const share = [], single = [], warm = [], labels = [new Set(), new Set()];
+  for (const { id, T, planet } of PERIODIC) {
+    const { init, params } = buildPreset(id), sim = new NBody(init, params), stars = starsOf(init), tel = new Telemetry();
+    tel.reset(sunFlux(sim, stars).reduce((a, b) => a + b));
+    while (sim.t < Math.max(10, Math.min(3 * T, 60))) {
+      for (let k = 0; k < 20; k++) sim.step();
+      tel.step({ sim, stars, h: 20 * STEP });
+      if (tel.latest.eraKind === 'flying' && tel.latest.tempC > -20) warm.push(id);
+      if (tel.latest.eraKind === 'stable') labels[+(planet.host === null)].add(tel.latest.eraLabel);
+    }
+    (planet.host === null ? share : single).push([id, tel.summary().stablePct]);
+  }
+  check('繞系統的週期解恆紀元佔比 ≥ 45%（舊分類最高 39%）', share.length === 12 && share.every(([, v]) => v >= 45), share.map(([id, v]) => `${id} ${v.toFixed(0)}`).join('、'));
+  check('繞單顆太陽的週期解全程恆紀元', single.length === 7 && single.every(([, v]) => v === 100), single.map(([id]) => id).join('、'));
+  check('環繞三日的標示不與一般恆紀元來回切換', [...labels[1]].join() === '恆紀元・環繞三日' && [...labels[0]].join() === '恆紀元', labels.map((l) => [...l].join('／')).join('；'));
+  check('溫暖時不標飛星', warm.length === 0, warm.slice(0, 3).join('、') || 'ok');
+  // 界線：同一位置只改溫度。-20 °C 以下是飛星，其上是一般亂紀元；達酷熱門檻仍是酷熱
+  const live = { el: [30, 30, 30], ang: [0, 0, 0] }, base = { collision: null, crashedInto: -1, giants: [false, false, false], flying: true };
+  const kinds = [-60, -20, -19.9, 99, 100].map((tempC) => groundEra({ ...base, tempC }, live).eraLabel);
+  check('飛星的溫度界線', kinds.join() === ['亂紀元・飛星，嚴寒', ERA_META.flying.label, ERA_META.chaotic.label, ERA_META.chaotic.label, ERA_META.hot.label].join(), kinds.join('、'));
 }
 
 // 5. 日食：遠太陽依未遮比例減少照度、平行光與加熱

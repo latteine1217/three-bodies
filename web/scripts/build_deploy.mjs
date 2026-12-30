@@ -153,6 +153,7 @@ const licenses = ['three', 'three-mesh-bvh'].map((name) => {
   const { version } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
   return `${name} ${version}\n\n${fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8').trim()}\n`;
 });
+licenses.push(`${fs.readFileSync(path.join(WEB, 'src/scenes/simulator/periodic.LICENSE.txt'), 'utf8').trim()}\n`);   // 週期解初始條件的資料集與原始論文
 fs.writeFileSync(path.join(OUT, 'THIRD_PARTY_LICENSES.txt'), licenses.join(`\n${'-'.repeat(72)}\n\n`));
 fs.writeFileSync(path.join(OUT, '.nojekyll'), '');
 

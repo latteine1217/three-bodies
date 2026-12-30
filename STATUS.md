@@ -21,7 +21,7 @@
   `chunks` 分塊、`shaderlib` 貼圖與著色器片段）。
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
   可選 `view`、`hold`、`autoCamera`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
-- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 7 組經典／原著預設與分享連結／JSON 編解碼、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
+- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 19 組週期解的初始條件與來源、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
 - 亂紀元：`ground.js`（地表場景、天空、CSM、原著地標與透明 `.gz` 載入，與模擬器共用）、`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築、湖面）、`novel_fx.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space.js`（太空舞台與資料播放）、`sandbox.js`（電影版內嵌沙盒）、
   `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與自動鏡頭）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
@@ -68,7 +68,8 @@
 | 指令 | dev server | 用途 |
 |---|---|---|
 | `npm test` | 不需 | 依序執行六項：`test_circuit`、`test_hc_shots`、`test_ce_sky`、`test_ce_nbody`、`test_ce_live --node`、`test_simulator` |
-| `node scripts/test_simulator.mjs` | 不需 | 三體模擬器核心：7 組預設守恆、三日凌空與雙星長恆紀元偵測、觀測者參數、URL hash／JSON 組態往返 |
+| `node scripts/test_simulator.mjs` | 不需 | 三體模擬器核心：所有預設守恆、週期解閉合與行星存活、週期解資料完整與還原、三日凌空與雙星長恆紀元偵測、觀測者參數、URL hash／JSON 組態往返 |
+| `uv run --with scipy python scripts/verify_periodic.py` | 不需 | 週期解的獨立驗證（DOP853，約 2 分鐘）：一週期回歸誤差、能量、最近距離、行星存活；改 `periodic.js` 後要跑 |
 | `node scripts/test_simulator_ui.mjs [DIR]` | 需要（測部署版時加 `DEPLOY=1`） | 三體模擬器瀏覽器整合：選單入口（部署版為直接進入）、不預載地表大檔、圖表繪製、預設切換、輸入驗證、分享還原、按需載入地表、行動端收合 |
 | `npm run build:deploy` | 不需 | 打包精簡靜態部署版至 `web/dist-deploy/`（預設只有模擬器，約 39 MB、單檔 < 19 MB；加 `-- --include-hc` 另包人列計算機） |
 | `node scripts/test_circuit.mjs [--ascii]` | 不需 | 加法器電路：佈局、全部 131072 組輸入、轉態、示範門、確定性 |
@@ -364,7 +365,7 @@
 ### 2026-12-30 模擬器物理優化第一批：行星端與畫面（sim-sky）
 依稽核 `audit-sim-planet`、`audit-sim-render` 修正，讓地表、太空、儀表板對同一時刻說同一件事。電影版畫面不變。
 - **紀元**：分類只在 `telemetry.js` 的 `classify()`，三處共用；地面只差「巨日須露出地平線」（`groundEra()`）。新增「巨日」與「太陽相撞」；酷熱只看全球平均溫度 ≥ 100 °C。
-  恆紀元另要求行星對主星的兩體能量 < 0。宜居區間 −20~60 °C 的遲滯為 5 K（回到 −15~55 °C 才再算恆紀元）：再放寬會讓 8 字形解的恆紀元佔比由 71% 降到 62%（10 K）、48%（15 K），
+  恆紀元另要求行星對主星的兩體能量 < 0（之後加入環繞整個系統的情形與飛星的溫度條件，見「週期解預設庫」）。宜居區間 −20~60 °C 的遲滯為 5 K（回到 −15~55 °C 才再算恆紀元）：再放寬會讓 8 字形解的恆紀元佔比由 71% 降到 62%（10 K）、48%（15 K），
   而它的溫度本來就在 35~83 °C 間隨公轉起伏，不是門檻抖動。
 - **溫度與照度的名稱**：儀表板與太空為「全球平均」與軌道處照度，地面為「當地」溫度與「地面受照」（地平面實際收到的，夜裡為 0）；兩種照度單位相同（恆紀元軌道處 = 1）。
 - **日食**：被遮的太陽依未遮圓盤比例減少照度、平行光與加熱（`live.js` 的 `sunVisibility()`）。`LiveSky` 的 `eclipse` 預設關閉，只有模擬器開啟；起始溫度不計日食。
@@ -384,6 +385,16 @@
 - **Phase 2**：`presets.js` 內建 7 組預設（原著亂紀元、8 字形解、Moth I、Butterfly I、雙星＋遠星、三日凌空、隨機束縛）、行星自轉倍率與觀測緯度、URL `#cfg=` 分享與 JSON 匯出入；`telemetry.js`＋`dashboard.js` 提供即時紀元時間帶、溫度／太陽距離 Canvas2D 折線圖、最長恆紀元／主星易手統計與事件日誌。
 - **Phase 4**：`build_deploy.mjs`（`npm run build:deploy`）以 1024px JPEG q80 貼圖＋1024² `terrain_maps_1k.bin.gz`＋`scene.glb.gz` 產出 `web/dist-deploy/`（323 MB → 41.26 MB，最大單檔 18.84 MB < Cloudflare Pages 25 MB 上限）；`ground.js` 依前兩位元組 gzip magic（`0x1f 0x8b`）自動相容有無 `Content-Encoding: gzip` 的靜態主機；補齊行動端窄螢幕收合與單行底部列。
 - **驗證**：`npm test` 6 套全過、`test_ce_sandbox.mjs` 全過（md5 不變）、`test_simulator_ui.mjs` 於 dev server 與 `vite preview --outDir dist-deploy` 兩環境皆 14/14 PASS、0 console errors。
+
+### 2026-12-30 週期解預設庫
+- 使用者要求放上已知的穩態解。數值取自 Ricky Reusser 的資料集（MIT）並逐一對照 arXiv 論文；不從 threebodyorbits.com 取資料（授權互相矛盾）。Broucke 1975 未取得原文，只核對資料集。
+- 同一條軌道優先用 Li & Liao 的 10 位小數：Šuvakov 圖庫的 6 位小數只能閉合到 1e-5～1e-4。Butterfly II 與 Yarn 沒有更精確的來源，容許 1e-3。
+- Broucke 的初始條件準到約 1e-7，但資料集的週期差 1e-5～1e-3，照原週期積分回歸誤差約 1e-3；改用重新擬合的週期，原值留在 `T0`。
+- 未收錄：Butterfly IV（最近距離小於 1e-4）、Yin-Yang II（最近距離 2e-4，雙精度回歸誤差 8e-6）、Hénon 族（只在旋轉座標中閉合）。
+- 行星：太陽彼此較遠的解繞其中一顆太陽，其餘繞整個系統（半徑 2.2～7，光源溫度調高到照度約 1）；都能活過 5 個週期（獨立積分）。
+- 三組舊預設（8 字形、Moth I、Butterfly I）保留 id，初始條件換成上述 10 位小數，取代下一節的舊值。以 `nbody.js` 推演一個週期的閉合誤差：18 組 ≤ 4e-8，Yarn 1.1e-5（受限於來源的 6 位小數）；門檻一律 1e-4。
+- 紀元分類隨之調整（`telemetry.js`）：舊規則下，繞整個系統的 12 組有 53~98% 的時間標成「飛星」，全球平均溫度中位數卻是 1~21 °C，因為恆紀元只認單一主星的束縛，飛星只看距離。
+  現在行星在三顆太陽之外、相對整個系統的能量為負且溫度宜居（同一套遲滯）時算「恆紀元・環繞三日」（在主星勢力範圍內的不算，否則兩種恆紀元標籤會來回跳）；飛星另需全球平均 ≤ −20 °C。這 12 組的恆紀元佔比由 2~39% 升為 50~100%。
 
 ### 2026-12-30 模擬器軌道改為純牛頓點質量（物理優化第一批，sim-orbit）
 - `nbody.js` 的軟化預設改 0，太陽相碰即停止推演（`sim.collision`），取代軟化 0.005 與「重疊直接穿過」。基準步長 1e-4，依接觸距離的自由落體時間等分。

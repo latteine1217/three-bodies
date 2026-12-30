@@ -1,0 +1,42 @@
+Periodic Three-Body Initial Conditions (data used in periodic.js)
+https://observablehq.com/@rreusser/periodic-three-body-initial-conditions
+
+MIT License
+
+Copyright 2025 Ricky Reusser
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The initial conditions were first published in:
+- R. Broucke, D. Boggs, "On relative periodic solutions of the planar general
+  three-body problem", Celest. Mech. 12, 439-462 (1975), doi:10.1007/BF01595390
+- M. Šuvakov, V. Dmitrašinović, "Three Classes of Newtonian Three-Body Planar
+  Periodic Orbits", Phys. Rev. Lett. 110, 114301 (2013), arXiv:1303.0181
+- X. Li, S. Liao, "More than six hundreds new families of Newtonian periodic
+  planar collisionless three-body orbits", Sci. China-Phys. Mech. Astron. 60,
+  129511 (2017), arXiv:1705.00527
+- X. Li, Y. Jing, S. Liao, "The 1223 new periodic orbits of planar three-body
+  problem with unequal mass and zero angular momentum", Publ. Astron. Soc. Jpn.
+  70, 64 (2018), arXiv:1709.04775
+- X. Li, S. Liao, "Collisionless periodic orbits in the free-fall three-body
+  problem", New Astronomy 70, 22-26 (2019), arXiv:1805.07980
+The figure-eight orbit is due to C. Moore, Phys. Rev. Lett. 70, 3675 (1993) and
+A. Chenciner, R. Montgomery, Ann. Math. 152, 881 (2000), arXiv:math/0011268.
+Linear stability: V. Dmitrašinović, A. Hudomal, M. Shibayama, A. Sugita,
+J. Phys. A 51, 315101 (2018), arXiv:1705.03728.

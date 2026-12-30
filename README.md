@@ -10,7 +10,7 @@
 
 | 場景 | 內容 |
 |---|---|
-| 三體模擬器 | 即時三體軌道推演：7 組經典與原著預設、即時紀元儀表板與溫度／距離折線圖，一鍵切換太空與三體星寫實地表，支援連結分享與靜態網站部署 |
+| 三體模擬器 | 即時三體軌道推演：19 組已知的三體週期解與 4 組情境預設、即時紀元儀表板與溫度／距離折線圖，一鍵切換太空與三體星寫實地表，支援連結分享與靜態網站部署 |
 | 亂紀元 | 站在三體星地表看三顆太陽不規則升落；可切到太空視角，也可自訂三顆太陽即時推演（電影分鏡版） |
 | 人列計算機 | 秦始皇的三千萬大軍舉旗組成計算機；可走進方陣，親手對 8 位元加法器下令 |
 
@@ -77,6 +77,16 @@ npx vite                  # 開啟 dev server
 | 跳躍 | Space | 右下「跳」 |
 
 「參數」面板的「轉視角靈敏度」可調 0.3~2.5 倍，瀏覽器會記住。
+
+### 週期解
+
+「參數」面板的「週期解」選單收錄 19 組已發表的三體週期解：8 字形、蝴蝶、飛蛾、護目鏡、蜻蜓、熊蜂、毛線團、陰陽、Broucke、不等質量與自由落體。選取後顯示週期與來源；標示「線性穩定」的是文獻明確列為穩定的解，沒有標示不代表不穩定。
+
+這些解把太陽當成點質量，有些會靠近到小於太陽直徑，因此忽略碰撞與邊界收束。初始條件在 `web/src/scenes/simulator/periodic.js`，以獨立的高精度積分驗證（在 `web/` 執行）：
+
+```bash
+uv run --with scipy python scripts/verify_periodic.py
+```
 
 ## 動態桌布
 
@@ -251,7 +261,7 @@ npm run build:deploy -- --include-hc    # 另包含人列計算機，首頁改�
 npm run preview:deploy                  # 本機預覽打包結果
 ```
 
-部署版的首頁直接進入模擬器，不含亂紀元電影版；輸出另附 `THIRD_PARTY_LICENSES.txt`（three.js、three-mesh-bvh）與 GitHub Pages 用的 `.nojekyll`。
+部署版的首頁直接進入模擬器，不含亂紀元電影版；輸出另附 `THIRD_PARTY_LICENSES.txt`（three.js、three-mesh-bvh、週期解資料）與 GitHub Pages 用的 `.nojekyll`。
 
 `web/dist-deploy/` 可直接部署至 Cloudflare Pages、Vercel、Netlify 或 GitHub Pages（已使用相對路徑 `base: './'`）；太空模擬器啟動不需先下載地表大檔，切換地表時才按需載入並顯示進度條。
 
@@ -286,4 +296,5 @@ Python 腳本在專案根目錄以 `uv run python sim/<檔名>` 執行。Blender
 
 - 程式碼：[MIT](LICENSE)。
 - 貼圖與天空照片：來自 [Poly Haven](https://polyhaven.com/license)，CC0；人列計算機另用 [ambientCG](https://docs.ambientcg.com/license/) 的貼圖，也是 CC0。
+- 週期解的初始條件：取自 Ricky Reusser 整理的 [Periodic Three-Body Initial Conditions](https://observablehq.com/@rreusser/periodic-three-body-initial-conditions)，MIT，Copyright 2025 Ricky Reusser；授權全文與原始論文書目見 [periodic.LICENSE.txt](web/src/scenes/simulator/periodic.LICENSE.txt)。原始論文：Broucke & Boggs 1975、[Šuvakov & Dmitrašinović 2013](https://arxiv.org/abs/1303.0181)、[Li & Liao 2017](https://arxiv.org/abs/1705.00527)、[Li, Jing & Liao 2018](https://arxiv.org/abs/1709.04775)、[Li & Liao 2019](https://arxiv.org/abs/1805.07980)。
 - 《三體》的名稱與設定屬原權利人所有，不在本專案的授權範圍內。

@@ -10,7 +10,8 @@ export const HOLD = 1.0;              // 主星易手後需穩定這段模擬時
 const HOT_C = 100;                    // 酷熱門檻（°C）
 const COLD_C = -50;                   // 嚴寒門檻（°C）
 const GIANT = 5 * Math.PI / 180;      // 巨日：視半徑超過 5°
-const FLYING_DIST = 1.0;              // 三日皆在 1 單位外視為飛星期
+const FLYING_DIST = 1.0;              // 三日皆在 1 單位外，且全球平均不高於 FLYING_C，視為飛星期
+const FLYING_C = -20;                 // 光源夠熱時，遠處的太陽仍能維持宜居，那不是飛星（°C；約為宜居下限）
 const TRIPLE_DIST = 1.15;             // 三日皆在此距離內且同側近聚視為三日凌空
 const TRIPLE_DOT_MIN = 0.25;          // 任兩顆太陽相對行星方向夾角 < ~75°（同側匯聚）
 const MAX_HISTORY = 480;
@@ -41,16 +42,16 @@ export const collisionText = ({ i, j }) => `${NAMES[i]} 與${NAMES[j]} 相撞`;
 export const collisionStatus = (hit) => `${collisionText(hit)}，推演停止`;
 
 // 由各項狀態決定紀元，儀表板、太空與地面共用。溫度達酷熱門檻一律歸為酷熱，與天上有沒有巨日無關
-function classify({ collision, crashedInto, ejected, triple, stable, giant, flying, tempC }) {
+function classify({ collision, crashedInto, ejected, triple, stable, circling, giant, flying, tempC }) {
   const era = (eraKind, eraLabel = ERA_META[eraKind].label) => ({ eraKind, eraLabel });
   if (collision) return era('collision', collisionStatus(collision));
   if (crashedInto >= 0) return era('crashed', `三體星墜入${NAMES[crashedInto]}`);
   if (ejected) return era('ejected', '三體星被甩出深空');
   if (triple) return era('triple');
-  if (stable) return era('stable');
+  if (stable) return era('stable', circling ? '恆紀元・環繞三日' : undefined);
   if (tempC >= HOT_C) return era('hot', giant ? '亂紀元・巨日，酷熱' : undefined);
   if (giant) return era('giant');
-  if (flying) return era('flying', tempC <= COLD_C ? '亂紀元・飛星，嚴寒' : undefined);
+  if (flying && tempC <= FLYING_C) return era('flying', tempC <= COLD_C ? '亂紀元・飛星，嚴寒' : undefined);
   return era(tempC <= COLD_C ? 'cold' : 'chaotic');
 }
 
@@ -67,6 +68,20 @@ export const groundTempC = (live) => T_NORMAL * 10 ** (live.temp / 4) - 273.15;
 function boundTo(sim, i) {
   const w = [0, 1, 2].map((k) => sim.v[9 + k] - sim.v[i * 3 + k]);
   return 0.5 * (w[0] ** 2 + w[1] ** 2 + w[2] ** 2) < sim.m[i] / sim.sunDistance(i);
+}
+
+// 行星是否在三顆太陽之外環繞整個系統：離質心比每顆太陽都遠、相對質心的能量為負，且不在主星的勢力範圍內
+// （離它比它與最近鄰太陽間距的一半還近，同 NBody.ejected()；繞著最外側太陽的行星也會暫時離質心最遠）。
+// 這時主星只是剛好較近的那顆，易手不影響軌道
+function aroundSystem(sim, host) {
+  const c = sim.centerOfMass(), { x, v, m, M } = sim;
+  let r2 = 0, v2 = 0;
+  for (let k = 0; k < 3; k++) {
+    r2 += (x[9 + k] - c[k]) ** 2;
+    v2 += (v[9 + k] - (m[0] * v[k] + m[1] * v[3 + k] + m[2] * v[6 + k]) / M) ** 2;
+  }
+  const near = Math.min(...[0, 1, 2].filter((i) => i !== host).map((i) => Math.hypot(...[0, 1, 2].map((k) => x[i * 3 + k] - x[host * 3 + k]))));
+  return sim.sunDistance(host) > near / 2 && Math.sqrt(r2) > Math.max(...sim.radii()) && 0.5 * v2 < [0, 1, 2].reduce((s, i) => s + m[i] / sim.sunDistance(i), 0);
 }
 
 function isTripleConvergence(sim) {
@@ -123,7 +138,7 @@ export class Telemetry {
       eraKind: 'chaotic',
       eraLabel: ERA_META.chaotic.label,
       host: -1,
-      stable: false,
+      stable: false, circling: false,
       collision: null, crashedInto: -1, crashed: false, ejected: false, triple: false, flying: false, giants: [false, false, false],
     };
   }
@@ -163,10 +178,12 @@ export class Telemetry {
     const margin = this.habitable ? 0 : HABITABLE_MARGIN;
     this.habitable = tempK > HABITABLE[0] + margin && tempK < HABITABLE[1] - margin;
     const alive = !crashed && !ejected && !collision;
-    const stable = alive && this.held >= HOLD && this.habitable && boundTo(sim, this.host);
+    const hosted = this.held >= HOLD && boundTo(sim, this.host);
+    const circling = alive && aroundSystem(sim, this.host);   // 先看環繞：靠近某顆太陽時會短暫受它束縛，標籤不跟著跳
+    const stable = alive && this.habitable && (hosted || circling);
     const triple = alive && isTripleConvergence(sim);
     const giants = sunDists.map((d, i) => !crashed && Math.asin(Math.min(stars.radius[i] / Math.max(d, 1e-6), 1)) > GIANT);
-    const state = { collision, crashedInto: sim.crashed, crashed, ejected, triple, stable, giants, flying: !crashed && !giants.some(Boolean) && sunDists.every((d) => d > FLYING_DIST), tempC };
+    const state = { collision, crashedInto: sim.crashed, crashed, ejected, triple, stable, circling, giants, flying: !crashed && !giants.some(Boolean) && sunDists.every((d) => d > FLYING_DIST), tempC };
     const { eraKind, eraLabel } = classify({ ...state, giant: giants.some(Boolean) });
 
     if (alive) {
