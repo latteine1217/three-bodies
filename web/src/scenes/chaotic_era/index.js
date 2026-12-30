@@ -185,7 +185,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const dustLook = { sigma: 0, height: 80, mix: 0, tint: new THREE.Vector3(), haze: 1,
     thin: 1, ice: 1, flyHalo: 1, ember: 1, sunAtmo: 1, dual: 1 };
   const WARM = new THREE.Vector3(1.22, 0.97, 0.72), HOT = new THREE.Vector3(1.45, 0.9, 0.55), ICE = new THREE.Vector3(0.9, 1.0, 1.15);
-  const sunCols = tl.meta.sun_colors.map((c) => new THREE.Vector3(...c));
+  const sunCols = sky.domeMat.uniforms.uSunCol.value;   // 與天空共用：推演沙盒換色（setSunColors）時一起變
   const netCol = new THREE.Vector3();
   function updateDust(frame) {
     const cold = THREE.MathUtils.clamp((-0.3 - state.temp) / 0.9, 0, 1), hot = THREE.MathUtils.clamp((state.temp - 0.1) / 0.5, 0, 1);

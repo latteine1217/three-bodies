@@ -241,6 +241,38 @@ const base = off(await colors(), tint(tl.meta.sun_colors)), on1 = await paint();
 const on2 = await paint(); await p.keyboard.press('KeyV'); await settle(); await leave(); await p.keyboard.press('KeyV'); await settle(); const off2 = off(await colors(), tint(tl.meta.sun_colors));
 check('地面太陽顏色依溫度套用並還原', Math.max(base, on1, off1, on2, off2) < 1e-6, `${TINTS.join('／')} K：與黑體色最大差 ${Math.max(on1, on2).toExponential(1)}；進入前 ${base.toExponential(1)}、在地面離開後與資料色差 ${off1.toExponential(1)}、經太空離開 ${off2.toExponential(1)}`);
 
+// 5d. 大氣光學的恆星本色（uSunCol：暮光、冰晶、飛星微暈）與低空沙塵的雙色暮光：沙盒中取即時顏色，離開後還原。
+// 暮光色由畫面用的 uDustTint 反推：開、關 dual 各畫一次，差值 = 權重 k ×（照度加權的恆星色 − 原色）。照度固定為 1，讓 1000 K 的太陽也有份量
+const optics = (gain) => p.evaluate((gain) => { const T = window.trisolaris, D = T.debug, S = D.sandbox, st = D.state, ss = D.THREE.MathUtils.smoothstep;
+  if (gain) { S.stars.gain.splice(0, 3, ...gain); S.live.reset(S.stars, S.sim.x, S.sim.v, S.live.t); }
+  const draw = (dual) => { D.opts.dual = dual; T.renderFrame(885); return D.sky.domeMat.uniforms.uDustTint.value.toArray(); }, t0 = draw(0), t1 = draw(1);
+  const k = 0.42 * (1 - 0.7 * Math.min(Math.max((st.temp - 0.1) / 0.5, 0), 1)), cols = (m) => m.uniforms.uSunCol.value.map((v) => v.toArray());
+  return { dome: cols(D.sky.domeMat), cube: cols(D.sky.cubeMat), dusk: t0.map((v, i) => v + (t1[i] - v) / k), w: st.flux.map((f, i) => Math.min(f, 4) * ss(st.sunDir[i].y, -0.15, 0.35)) }; }, gain);
+const LUMA = [0.2126, 0.7152, 0.0722], far = (a, c) => Math.max(...a.flat().map((v, i) => Math.abs(v - c.flat()[i])));
+const duskOf = (w, cs) => { const c = [0, 1, 2].map((k) => w.reduce((s, x, i) => s + x * cs[i][k], 0)), y = c.reduce((s, v, k) => s + v * LUMA[k], 0); return c.map((v) => v / y); };
+const judge = (o, cs) => ({ col: Math.max(far(o.dome, cs), far(o.cube, cs)), dusk: far(o.dusk, duskOf(o.w, cs)), w: o.w.reduce((a, x) => a + x) });
+await seek(885); await drawn();
+const film0 = await optics(), seen = [];
+for (const T of [[40000, 40000, 40000], [1000, 1000, 1000], TINTS]) {
+  await p.evaluate(([q, src]) => { window.trisolaris.debug.sandbox.open(); new Function(`${src} return put;`)()(q); }, [{ ...figure8(), temp: T }, fillIn]); await drawn();
+  const o = await optics([1, 1, 1]); seen.push({ T, tone: o.dusk, ...judge(o, T.map(blackbody)) }); await leave();
+}
+const film1 = await optics(), back = judge(film1, tl.meta.sun_colors);
+check('大氣光學：uSunCol（天空與照明 cube）依溫度套用', seen.every((x) => x.col < 1e-6), seen.map((x) => `${x.T.join('／')} K 差 ${x.col.toExponential(1)}`).join('、'));
+check('大氣光學：雙色暮光依溫度套用', seen.every((x) => x.dusk < 1e-4 && x.w > 0.02), seen.map((x) => `${x.T.join('／')} K 暮光 ${x.tone.map((v) => v.toFixed(2))}（差 ${x.dusk.toExponential(1)}）`).join('、'));
+check('大氣光學：離開沙盒後還原', back.col < 1e-6 && far(film1.dusk, film0.dusk) < 1e-9, `uSunCol 差 ${back.col.toExponential(1)}、暮光差 ${far(film1.dusk, film0.dusk).toExponential(1)}`);
+
+// 5e. 大氣光學的動畫時間：推演時跟著推演時鐘走，暫停時畫面逐像素凍結。取酷熱、煙雲可見的時刻，畫面才對時間敏感
+await p.evaluate(([q, src]) => { const S = window.trisolaris.debug.sandbox; S.open(); new Function(`${src} return put;`)()(q); document.querySelector('[data-act=go]').click(); S.advance(0.3); }, [EXTREME.極熱(), fillIn]);
+const anim = () => p.evaluate(() => { const D = window.trisolaris.debug, u = D.sky.domeMat.uniforms; return { t: u.uTime.value, sun: D.sky.suns[0].material.uniforms.uT.value, lens: D.lens.uniforms.uTime.value, clock: D.sandbox.clock, ember: u.uEmber.value }; });
+await drawn(); const a1 = await anim(); await settle(); const a2 = await anim();
+await p.keyboard.press('KeyP'); await drawn();
+const a3 = await anim(), p1 = await grab(); await settle(); const a4 = await anim(), p2 = await grab();
+const thawed = await p.evaluate(async () => { const T = window.trisolaris, u = T.debug.sky.domeMat.uniforms, t = u.uTime.value; T.debug.sky.setLook = ((f) => (s, c, e, time, d) => f.call(T.debug.sky, s, c, e, time + 5, d))(Object.getPrototypeOf(T.debug.sky).setLook); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); return u.uTime.value - t; });
+const p3 = await grab(); await p.evaluate(() => { delete window.trisolaris.debug.sky.setLook; }); await leave();
+check('大氣光學：動畫時間跟著推演時鐘', a2.clock > a1.clock && Math.abs(a2.t - a1.t - (a2.clock - a1.clock)) < 1e-6 && a2.sun === a2.t && a2.lens === a2.t, `時鐘 +${(a2.clock - a1.clock).toFixed(3)} 秒、動畫 +${(a2.t - a1.t).toFixed(3)} 秒`);
+check('大氣光學：暫停時畫面凍結', a3.t === a4.t && a3.ember > 0.5 && p1.equals(p2) && !p1.equals(p3), `兩次截圖${p1.equals(p2) ? '相同' : '不同'}；煙雲 ${a3.ember.toFixed(2)}；對照：動畫時間 +${thawed.toFixed(0)} 秒時${p1.equals(p3) ? '相同（截圖對時間不敏感）' : '不同'}`);
+
 // 6. 極端情況的畫面：不黑屏、主控台乾淨（NaN 會讓整個畫面變黑）
 for (const [name, at] of Object.entries({ 墜入太陽: 5, 貼近太陽: 0.05, 被甩出: 1, 極熱: 0.3, 極冷: 0.3 })) {
   const q = EXTREME[name]();
