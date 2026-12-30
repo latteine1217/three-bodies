@@ -1,12 +1,12 @@
 // 三體模擬器核心單元測試（零瀏覽器依賴）：預設軌道物理守恆、三日凌空偵測、觀測者參數、遙測統計、組態分享編解碼、
 // 紀元與溫度的一致性、日食減光、墜毀與太陽相撞。
-import { NBody, STEP, T_RANGE, FIG8_PERIOD, luminosity, sunRadius, blackbody } from '../src/scenes/chaotic_era/nbody.js';
+import { NBody, STEP, DRIFT_LIMIT, T_RANGE, FIG8_PERIOD, luminosity, sunRadius, blackbody } from '../src/scenes/chaotic_era/nbody.js';
 import {
   PRESETS, CANONICAL_REF, buildPreset, parseSimInput, makeObserver,
   serializeConfig, deserializeConfig, encodeConfigHash, decodeConfigHash,
 } from '../src/scenes/simulator/presets.js';
-import { PERIODIC, SOURCES } from '../src/scenes/simulator/periodic.js';
-import { ERA_META, Telemetry, HABITABLE, HABITABLE_MARGIN, sunFlux, groundEra, groundTempC } from '../src/scenes/simulator/telemetry.js';
+import { PERIODIC, SOURCES, periodicSuns } from '../src/scenes/simulator/periodic.js';
+import { ERA_META, Telemetry, HABITABLE, HABITABLE_MARGIN, HOLD, sunFlux, groundEra, groundTempC } from '../src/scenes/simulator/telemetry.js';
 import { LiveSky, horizon, discOverlap, sunVisibility } from '../src/scenes/chaotic_era/live.js';
 import { surfaceGain } from '../src/scenes/chaotic_era/space.js';
 import { newState } from '../src/scenes/chaotic_era/timeline.js';
@@ -78,7 +78,7 @@ for (const { id, T: period } of PERIODIC) {
   let best = Infinity, at = 0, inner = 0, peak = 0;
   const advance = sim.advance.bind(sim);
   sim.advance = (h) => { inner++; advance(h); };
-  while (sim.t < n * T + 0.01) {
+  while (sim.t < n * T + 0.01 && !sim.collision) {
     const before = inner;
     for (let k = 0; k < 20; k++) {   // 1×、60 fps 每幀最多 20 個基準步長
       sim.step();
@@ -90,8 +90,24 @@ for (const { id, T: period } of PERIODIC) {
     peak = Math.max(peak, inner - before);
   }
   check(`週期解 ${id} ${n} 週期閉合 ≤ ${tol}`, best <= tol && peak <= 5000, `${best.toExponential(1)}，t = ${at.toFixed(4)}，每幀最多 ${peak} 步`);
-  while (sim.t < 3 * T && sim.crashed < 0) sim.step();
-  check(`週期解 ${id} 行星活過 3 個週期`, sim.crashed < 0 && !sim.ejected(), `t = ${sim.t.toFixed(1)}`);
+  while (sim.t < 3 * T && sim.crashed < 0 && !sim.collision) sim.step();
+  check(`週期解 ${id} 行星活過 3 個週期`, sim.crashed < 0 && !sim.ejected() && !sim.collision && sim.t >= 3 * T, `t = ${sim.t.toFixed(1)}`);
+}
+
+// 1b-2. 太陽維持週期軌道：3 個週期內（標示的 holds 不到 3 的依標示）位置誤差 ≤ 1e-3、能量漂移 ≤ 1e-6。
+// 標示的 holds 與實際推演相符：第 holds 個週期誤差 ≤ 0.1，再下一個週期 > 0.1
+{
+  const errorAt = (sim, x0, t) => Math.max(...x0.map((x, i) => Math.abs(sim.x[i] - (sim.t - t) * sim.v[i] - x)));
+  for (const { id, T, holds } of PERIODIC) {
+    const cfg = buildPreset(id), sim = new NBody(cfg.init, cfg.params), x0 = sim.x.slice(0, 9), err = [0], n = Math.min(3, holds ?? 3), last = holds ? holds + 1 : n;
+    let drift = 0;
+    for (let k = 1; k <= last && !sim.collision; k++) {
+      while (sim.t < k * T && !sim.collision) { sim.step(); if (k <= n) drift = Math.max(drift, Math.abs(sim.drift())); }
+      err.push(errorAt(sim, x0, k * T));
+    }
+    check(`週期解 ${id} 太陽維持 ${n} 個週期`, !sim.collision && err.length === last + 1 && Math.max(...err.slice(0, n + 1)) <= 1e-3 && drift <= 1e-6, `位置誤差 ${err[n]?.toExponential(1)}、漂移 ≤ ${drift.toExponential(1)}`);
+    if (holds) check(`週期解 ${id} 標示的 ${holds} 個週期與推演相符`, Math.max(...err.slice(0, holds + 1)) <= 0.1 && err[holds + 1] > 0.1, `第 ${holds} 個 ${err[holds]?.toExponential(1)}、第 ${holds + 1} 個 ${err[holds + 1]?.toExponential(1)}`);
+  }
 }
 
 // 1c. 雙星＋遠星：總動量為 0，行星 40 單位內不墜毀、不甩出
@@ -99,14 +115,14 @@ for (const { id, T: period } of PERIODIC) {
   const { init, params } = buildPreset('binary_distant'), sim = new NBody(init, params);
   const P = Math.hypot(...[0, 1, 2].map((k) => init.mass.reduce((s, m, i) => s + m * init.vel[i][k], 0)));
   let far = 0;
-  while (sim.t < 40 && sim.crashed < 0) { sim.step(); far = Math.max(far, sim.sunDistance(0)); }
+  while (sim.t < 40 && sim.crashed < 0 && !sim.collision) { sim.step(); far = Math.max(far, sim.sunDistance(0)); }
   check('雙星＋遠星總動量 ≤ 1e-12，行星 40 單位內繞著太陽 A', P <= 1e-12 && sim.crashed < 0 && !sim.collision && far < 0.5, `|P| = ${P.toExponential(1)}，離太陽 A ≤ ${far.toFixed(3)}`);
 }
 
 // 1d. 原著亂紀元：判定甩出後不翻回（飛遠的行星與某顆太陽速度碰巧接近時，兩體能量會短暫為負）
 {
   const { init, params } = buildPreset('chaotic_era'), sim = new NBody(init, params), flips = [];
-  while (sim.t < 30) { for (let k = 0; k < 20 * sim.sub; k++) sim.step(); if (sim.ejected() !== (flips.length % 2 === 1)) flips.push(sim.t); }
+  while (sim.t < 30 && !sim.collision) { for (let k = 0; k < 20 * sim.sub; k++) sim.step(); if (sim.ejected() !== (flips.length % 2 === 1)) flips.push(sim.t); }
   check('原著亂紀元判定甩出後不翻回', flips.length === 1, `t = ${flips.map((t) => t.toFixed(2)).join('、')}`);
 }
 
@@ -167,6 +183,14 @@ check('JSON 序列化往返一致', jsonRound.errors.length === 0 && jsonRound.p
 check('週期解 id 不重複且保留舊 id', new Set(PRESETS.map((p) => p.id)).size === PRESETS.length
   && ['figure8', 'moth1', 'butterfly1'].every((id) => PERIODIC.some((o) => o.id === id)), `${PERIODIC.length} 組`);
 const flaws = [];
+// 線性穩定的 5 組列在 Dmitrašinović et al. 2018 Table II；來源逐一對照原論文（Broucke 為資料集條目）。改動任何一項都要重新查證
+const STABLE = ['figure8', 'butterfly3', 'moth1', 'moth2', 'bumblebee'];
+const FROM = {
+  LL17: ['figure8', 'butterfly1', 'butterfly3', 'moth1', 'moth2', 'moth3', 'goggles', 'dragonfly', 'bumblebee', 'yinyang1'],
+  SD13: ['butterfly2', 'yarn'], B75: ['broucke_a1', 'broucke_a7', 'broucke_a11', 'broucke_r7'], LJL18: ['unequal_a2', 'unequal_b1'], LL19: ['freefall44'],
+};
+check('線性穩定的標示與來源對照', PERIODIC.filter((o) => o.stable).map((o) => o.id).join() === STABLE.join() && PERIODIC.every((o) => FROM[o.src]?.includes(o.id)) && Object.values(FROM).flat().length === PERIODIC.length
+  && PERIODIC.every((o) => !(o.stable && o.holds)), PERIODIC.filter((o) => o.stable || !FROM[o.src]?.includes(o.id)).map((o) => `${o.id} ${o.src}`).join('、'));
 for (const o of PERIODIC) {
   const cfg = buildPreset(o.id), { mass, pos, vel } = cfg.init;
   if (!SOURCES[o.src] || !o.at || !(o.T > 0)) flaws.push(`${o.id} 缺來源或週期`);
@@ -244,7 +268,7 @@ const circles = (sim) => {
   for (const { id, T, planet } of PERIODIC) {
     const { init, params } = buildPreset(id), sim = new NBody(init, params), stars = starsOf(init), tel = new Telemetry();
     tel.reset(sunFlux(sim, stars).reduce((a, b) => a + b));
-    while (sim.t < Math.max(10, Math.min(3 * T, 60))) {
+    while (sim.t < Math.max(10, Math.min(3 * T, 60)) && !sim.collision) {
       for (let k = 0; k < 20; k++) sim.step();
       tel.step({ sim, stars, h: 20 * STEP });
       if (tel.latest.eraKind === 'flying' && tel.latest.tempC > -20) warm.push(id);
@@ -260,6 +284,34 @@ const circles = (sim) => {
   const live = { el: [30, 30, 30], ang: [0, 0, 0] }, base = { collision: null, crashedInto: -1, giants: [false, false, false], flying: true };
   const kinds = [-60, -20, -19.9, 99, 100].map((tempC) => groundEra({ ...base, tempC }, live).eraLabel);
   check('飛星的溫度界線', kinds.join() === ['亂紀元・飛星，嚴寒', ERA_META.flying.label, ERA_META.chaotic.label, ERA_META.chaotic.label, ERA_META.hot.label].join(), kinds.join('、'));
+}
+
+// 4d. 環繞三日要連續成立滿 HOLD：非階層系統中行星只是暫時離質心最遠，不算環繞
+{
+  const seen = [];
+  let runs = 0;
+  for (const [id, seed] of [['chaotic_era', 0], ['three_suns', 0], ...Array.from({ length: 50 }, (_, i) => ['random', i + 1])]) {
+    const { init, params } = buildPreset(id, seeded(seed)), sim = new NBody(init, params), stars = starsOf(init), tel = new Telemetry();
+    tel.reset(sunFlux(sim, stars).reduce((a, b) => a + b));
+    while (sim.t < 30 && sim.crashed < 0 && !sim.collision && !tel.latest.ejected) {
+      for (let k = 0; k < 20 * sim.sub; k++) sim.step();
+      tel.step({ sim, stars, h: 20 * STEP });
+      if (tel.latest.eraLabel.includes('環繞三日')) { seen.push(`${id}#${seed} t = ${sim.t.toFixed(2)}`); break; }
+    }
+    runs++;
+  }
+  check('原著亂紀元、三日凌空與隨機預設不出現環繞三日', runs === 52 && seen.length === 0, seen.join('、') || `${runs} 組，各 30 單位`);
+
+  // 靜止的構型，直接餵給 Telemetry。太陽 A 在外側、行星在它外面 d 處並與它同速：離 A 小於 A 與最近鄰間距的一半時屬於 A，超過才是環繞整個系統
+  // speed：行星的切向速度。此處對整個系統的脫離速度約 1.48
+  const label = (ratio, held, speed = 0) => {
+    const near = Math.hypot(3, 0.3), d = ratio * near;
+    const sim = new NBody({ mass: [1, 1, 1], pos: [[2, 0, 0], [-1, 0.3, 0], [-1, -0.3, 0], [2 + d, 0, 0]], vel: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, speed, 0]] }, { contain: false }), tel = new Telemetry();
+    for (let n = Math.round(held / 0.01); n > 0; n--) tel.step({ sim, stars: { gain: [d * d, 0, 0], radius: [0.02, 0.02, 0.02] }, h: 0.01 });
+    return tel.latest.circling;
+  };
+  const edge = [[0.49, 2 * HOLD], [0.51, 2 * HOLD], [0.51, HOLD - 0.05], [0.51, HOLD + 0.05], [0.51, 2 * HOLD, 1.45], [0.51, 2 * HOLD, 1.5]].map((a) => label(...a));
+  check('環繞三日的界線：勢力範圍為最近鄰間距的一半，連續滿 HOLD 且受系統束縛才採用', edge.join() === 'false,true,false,true,true,false', edge.join('、'));
 }
 
 // 5. 日食：遠太陽依未遮比例減少照度、平行光與加熱
@@ -300,7 +352,7 @@ const circles = (sim) => {
 {
   const o = begin(buildPreset('chaotic_era'));
   let night = 0, dark = 0;
-  while (o.sim.t < 2) { advance(o); if (o.live.el.every((e) => e < 0)) { night++; if (o.live.ground === 0 && o.tel.latest.flux > 0.5) dark++; } }
+  while (o.sim.t < 2 && !o.sim.collision) { advance(o); if (o.live.el.every((e) => e < 0)) { night++; if (o.live.ground === 0 && o.tel.latest.flux > 0.5) dark++; } }
   check('夜裡地面受照歸零、軌道照度不變', night > 50 && dark === night, `${night} 個夜間取樣`);
   o.live.heat = CANONICAL_REF.groundRef;
   const usual = groundTempC(o.live);
@@ -352,6 +404,23 @@ for (const [id, seed, t, crashFirst] of [['random', 18, 1.258, false], ['three_s
   const s = o.tel.summary(), count = (kind) => s.events.filter((e) => e.kind === kind).length;
   check(`真正相撞：${id}`, Math.abs(hit?.t - t) < 0.01 && o.sim.t === hit.t && s.eraLabel.endsWith('相撞，推演停止') && s.events[0].kind === 'collision' && s.events[0].t === hit.t && count('collision') === 1 && count('crashed') === +crashFirst && s.history.length === n && s.totalT === total,
     `t = ${hit?.t.toFixed(3)}，${s.eraLabel}；最近事件 ${s.events.slice(0, 2).map((e) => e.text).join('｜')}`);
+}
+
+// 10. 點質量模式的數值失效。自由落體 F27（Li & Liao 2019, Table A3）在第 3 個週期末交會到 7e-5，步長下限解析不了，能量漂移一步跳到數十倍
+{
+  const s = periodicSuns({ m: [1, 0.8, 0.4], x: [[-0.5, 0], [0.5, 0], [0.0839240210, 0.3307729197]], v: [[0, 0], [0, 0], [0, 0]] });
+  const init = { mass: s.mass, temp: [5000, 3900, 6200], pos: [...s.pos, [2.2, 0, 0]], vel: [...s.vel, [0, 1, 0]] };
+  const o = begin({ init, params: { collide: false, contain: false }, observer: { spinScale: 1, latDeg: 25 } });
+  let before = 0;
+  while (o.sim.t < 16 && !o.sim.imprecise()) { before = Math.abs(o.sim.drift()); o.sim.step(); }
+  check('數值失效：漂移超過門檻即偵測到', o.sim.imprecise() && Math.abs(o.sim.t - 15.45) < 0.05 && before < 1e-6 && Math.abs(o.sim.drift()) > DRIFT_LIMIT, `t = ${o.sim.t.toFixed(4)}，漂移 ${before.toExponential(1)} → ${Math.abs(o.sim.drift()).toExponential(1)}`);
+  for (let k = 0; k < 20; k++) o.tel.step({ sim: o.sim, stars: o.stars, h: 20 * STEP });
+  const { latest, events, history, totalT } = o.tel;
+  check('數值失效的紀元與事件', latest.eraKind === 'imprecise' && latest.eraLabel === '近距離交會超出數值精度，推演停止' && groundEra(latest, o.live).eraLabel === latest.eraLabel && events.filter((e) => e.kind === 'imprecise').length === 1 && totalT === 0 && history.length === 2,
+    `${latest.eraLabel}；事件 ${events.map((e) => e.text).join('｜')}`);
+  const c = new NBody(init, { contain: false });
+  c.x[0] += 0.1;   // 能量改變，但判定碰撞的模式不使用這個條件
+  check('判定碰撞的模式不受數值失效條件影響', Math.abs(c.drift()) > DRIFT_LIMIT && !c.imprecise(), `漂移 ${c.drift().toExponential(1)}`);
 }
 
 console.log(failed ? `\nFAIL (${failed})` : '\nALL PASS');

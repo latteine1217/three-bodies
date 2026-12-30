@@ -307,6 +307,7 @@ export function createSimulatorUI({
     if (!o) return;
     const src = SOURCES[o.src];
     orbitInfo.innerHTML = `週期 <b>${o.T.toFixed(2)}</b>${o.stable ? `<a class="tag" href="${STABILITY_SOURCE.url}" title="${STABILITY_SOURCE.cite}" target="_blank" rel="noopener">線性穩定</a>` : ''}
+      ${o.holds ? `<small>不穩定解，約 ${o.holds} 個週期後偏離</small>` : ''}
       <small>來源：<a href="${src.url}" title="${o.at}" target="_blank" rel="noopener">${src.cite}</a></small>
       <small>點質量示範，忽略碰撞</small>`;
   }
@@ -522,11 +523,11 @@ export function createSimulatorUI({
     }
   }
 
-  // collided：太陽相撞的說明，沒有相撞時為空字串
-  function updateDashboard(sum, running, broken, collided = '') {
-    runBtn.textContent = collided ? '已停止' : broken ? '已發散' : running ? '暫停' : '繼續';
-    runBtn.title = collided || (broken ? '數值發散，請重跑或調整初值' : '暫停或繼續 (P)');
-    runBtn.disabled = broken || !!collided;
+  // halted：推演停止的說明（太陽相撞或數值失效），沒有時為空字串
+  function updateDashboard(sum, running, broken, halted = '') {
+    runBtn.textContent = halted ? '已停止' : broken ? '已發散' : running ? '暫停' : '繼續';
+    runBtn.title = halted || (broken ? '數值發散，請重跑或調整初值' : '暫停或繼續 (P)');
+    runBtn.disabled = broken || !!halted;
     if (dash.classList.contains('closed')) return;
     kpiStable.textContent = `${Math.round(sum.stablePct)}%`;
     kpiLongest.textContent = sum.longestStable.toFixed(2);

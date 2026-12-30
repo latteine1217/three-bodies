@@ -18,21 +18,20 @@ final class Offscreen {
         d.storageMode = .shared
         guard let t = renderer.device.makeTexture(descriptor: d) else { throw CocoaError(.featureUnsupported) }
         texture = t
-        engine.advance(to: 0)
-        zoom.update(0, engine.positions, aspect: Double(width) / Double(height), generation: engine.generation)
+        zoom.advance(engine, to: 0, aspect: Double(width) / Double(height))
     }
 
     /// 以 60 fps 的步調推進 seconds 秒
     func run(_ seconds: Double) {
         for _ in 0..<Int((seconds * 60).rounded()) {
             now += 1.0 / 60
-            zoom.update(engine.advance(to: now), engine.positions, aspect: Double(texture.width) / Double(texture.height), generation: engine.generation)
+            zoom.advance(engine, to: now, aspect: Double(texture.width) / Double(texture.height))
         }
     }
 
     /// 畫出目前這一幀，回傳 BGRA 像素
-    func pixels(_ palette: Palette) throws -> Data {
-        guard let buffer = renderer.draw(engine, zoom: zoom, palette: palette, to: texture) else { throw CocoaError(.featureUnsupported) }
+    func pixels(_ palette: Palette, still: Bool = false) throws -> Data {
+        guard let buffer = renderer.draw(engine, zoom: zoom, palette: palette, still: still, to: texture) else { throw CocoaError(.featureUnsupported) }
         buffer.waitUntilCompleted()
         if let error = buffer.error { throw error }
         let row = texture.width * 4
@@ -43,7 +42,7 @@ final class Offscreen {
 
     func writePNG(_ palette: Palette, to url: URL) throws {
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        guard let provider = CGDataProvider(data: try pixels(palette) as CFData),
+        guard let provider = CGDataProvider(data: try pixels(palette, still: true) as CFData),
               let image = CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: texture.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
               let out = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { throw CocoaError(.fileWriteUnknown) }
         CGImageDestinationAddImage(out, image, nil)

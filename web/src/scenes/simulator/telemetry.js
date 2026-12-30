@@ -6,7 +6,7 @@ import { TAU, sunVisibility } from '../chaotic_era/live.js';
 export const T_NORMAL = 288;          // 恆紀元基準地表溫度（K，約 15°C）
 export const HABITABLE = [253, 333];  // 恆紀元宜居溫度區間（-20°C ~ 60°C）
 export const HABITABLE_MARGIN = 5;     // 遲滯（K）：離開宜居區間後，要回到界內 5 K（-15 ~ 55°C）才再算宜居，避免在門檻上來回切換
-export const HOLD = 1.0;              // 主星易手後需穩定這段模擬時間才計入恆紀元
+export const HOLD = 1.0;              // 主星易手後需穩定這段模擬時間才計入恆紀元；環繞整個系統也要連續成立這麼久才採用
 const HOT_C = 100;                    // 酷熱門檻（°C）
 const COLD_C = -50;                   // 嚴寒門檻（°C）
 const GIANT = 5 * Math.PI / 180;      // 巨日：視半徑超過 5°
@@ -29,6 +29,7 @@ export const ERA_META = Object.freeze({
   crashed: { label: '行星墜毀',     color: '#ff3b30' },
   ejected: { label: '行星甩出',     color: '#8f98a8' },
   collision: { label: '太陽相撞',   color: '#ff5fa2' },
+  imprecise: { label: '數值失效',   color: '#c9a0ff' },
 });
 
 // 行星處來自各太陽的照度（恆紀元總和 ≈ 1），已扣除日食被遮的部分
@@ -40,11 +41,15 @@ export function sunFlux(sim, stars) {
 // 太陽相撞的說明（hit：NBody.collision）
 export const collisionText = ({ i, j }) => `${NAMES[i]} 與${NAMES[j]} 相撞`;
 export const collisionStatus = (hit) => `${collisionText(hit)}，推演停止`;
+// 點質量模式數值失效的說明（NBody.imprecise()）
+export const IMPRECISE_TEXT = '近距離交會超出數值精度';
+export const IMPRECISE_STATUS = `${IMPRECISE_TEXT}，推演停止`;
 
 // 由各項狀態決定紀元，儀表板、太空與地面共用。溫度達酷熱門檻一律歸為酷熱，與天上有沒有巨日無關
-function classify({ collision, crashedInto, ejected, triple, stable, circling, giant, flying, tempC }) {
+function classify({ collision, imprecise, crashedInto, ejected, triple, stable, circling, giant, flying, tempC }) {
   const era = (eraKind, eraLabel = ERA_META[eraKind].label) => ({ eraKind, eraLabel });
   if (collision) return era('collision', collisionStatus(collision));
+  if (imprecise) return era('imprecise', IMPRECISE_STATUS);
   if (crashedInto >= 0) return era('crashed', `三體星墜入${NAMES[crashedInto]}`);
   if (ejected) return era('ejected', '三體星被甩出深空');
   if (triple) return era('triple');
@@ -114,6 +119,8 @@ export class Telemetry {
     this.habitable = T0 > HABITABLE[0] && T0 < HABITABLE[1];
     this.host = -1;
     this.held = HOLD;
+    this.around = 0;         // 環繞整個系統已連續成立的時間。與 held 不同，由 0 起算：開局的位置可能只是暫時離質心最遠
+    this.hosted = false;     // 上一次取樣時是否穩定受主星束縛
     this.totalT = 0;
     this.eraTime = { stable: 0, chaotic: 0, hot: 0, giant: 0, cold: 0, flying: 0, triple: 0 };
     this.stableStreak = 0;
@@ -127,6 +134,7 @@ export class Telemetry {
     this.ejectedLogged = false;
     this.tripleLogged = false;
     this.collisionLogged = false;
+    this.impreciseLogged = false;
     this.latest = {
       t: 0,
       tempK: T_NORMAL * Math.pow(this.heat, 0.25),
@@ -139,7 +147,7 @@ export class Telemetry {
       eraLabel: ERA_META.chaotic.label,
       host: -1,
       stable: false, circling: false,
-      collision: null, crashedInto: -1, crashed: false, ejected: false, triple: false, flying: false, giants: [false, false, false],
+      collision: null, imprecise: false, crashedInto: -1, crashed: false, ejected: false, triple: false, flying: false, giants: [false, false, false],
     };
   }
 
@@ -153,7 +161,8 @@ export class Telemetry {
     const t = sim.t;
     const crashed = sim.crashed >= 0;
     const collision = sim.collision ?? null;   // { i, j, t }：兩顆太陽相撞，推演停止
-    const ejected = !crashed && sim.ejected();
+    const imprecise = !collision && sim.imprecise();   // 點質量模式數值失效，推演停止
+    const ejected = !crashed && (imprecise ? this.latest.ejected : sim.ejected());   // 失效瞬間的速度不可信，沿用上一次的判定
     // 墜毀後行星已不存在：距離、照度與溫度保留墜毀前最後一次取樣的值
     const sunDists = crashed ? this.latest.sunDists : [0, 1, 2].map((i) => sim.sunDistance(i));
     const radii = sim.radii();
@@ -177,13 +186,18 @@ export class Telemetry {
     const tempC = tempK - 273.15;
     const margin = this.habitable ? 0 : HABITABLE_MARGIN;
     this.habitable = tempK > HABITABLE[0] + margin && tempK < HABITABLE[1] - margin;
-    const alive = !crashed && !ejected && !collision;
-    const hosted = this.held >= HOLD && boundTo(sim, this.host);
-    const circling = alive && aroundSystem(sim, this.host);   // 先看環繞：靠近某顆太陽時會短暫受它束縛，標籤不跟著跳
+    const alive = !crashed && !ejected && !collision && !imprecise;
+    // 先看環繞：靠近某顆太陽時會短暫受它束縛，標籤不跟著跳。瞬間條件在非階層系統中會短暫成立，連續滿 HOLD 才算
+    const outside = alive && aroundSystem(sim, this.host);
+    this.around = outside ? this.around + h : 0;
+    const circling = this.around >= HOLD;
+    // 未滿 HOLD 時，原本就受主星束縛的行星沿用該狀態；開局就在外圍的還不能確定，不先標成繞單一主星的恆紀元
+    const hosted = this.held >= HOLD && boundTo(sim, this.host) && (!outside || this.hosted);
+    this.hosted = hosted;
     const stable = alive && this.habitable && (hosted || circling);
     const triple = alive && isTripleConvergence(sim);
     const giants = sunDists.map((d, i) => !crashed && Math.asin(Math.min(stars.radius[i] / Math.max(d, 1e-6), 1)) > GIANT);
-    const state = { collision, crashedInto: sim.crashed, crashed, ejected, triple, stable, circling, giants, flying: !crashed && !giants.some(Boolean) && sunDists.every((d) => d > FLYING_DIST), tempC };
+    const state = { collision, imprecise, crashedInto: sim.crashed, crashed, ejected, triple, stable, circling, giants, flying: !crashed && !giants.some(Boolean) && sunDists.every((d) => d > FLYING_DIST), tempC };
     const { eraKind, eraLabel } = classify({ ...state, giant: giants.some(Boolean) });
 
     if (alive) {
@@ -204,6 +218,10 @@ export class Telemetry {
     if (collision && !this.collisionLogged) {
       this.collisionLogged = true;
       this.pushEvent(t, 'collision', collisionText(collision));
+    }
+    if (imprecise && !this.impreciseLogged) {
+      this.impreciseLogged = true;
+      this.pushEvent(t, 'imprecise', IMPRECISE_TEXT);
     }
     if (crashed && !this.crashedLogged) {
       this.crashedLogged = true;
@@ -226,10 +244,10 @@ export class Telemetry {
     }
     this.lastEra = eraKind;
 
-    const ended = this.latest.crashed || this.latest.collision;   // 上一次取樣時已結束：歷史只留到結束的那一刻
+    const ended = this.latest.crashed || this.latest.collision || this.latest.imprecise;   // 上一次取樣時已結束：歷史只留到結束的那一刻
     this.latest = { ...state, t, tempK, flux: totalFlux, sunDists, radii, drift, eraKind, eraLabel, host: this.host, rSun: R_SUN };
 
-    if (!ended && (t - this.lastSampleT >= SAMPLE_DT || this.history.length === 0 || crashed || collision)) {
+    if (!ended && (t - this.lastSampleT >= SAMPLE_DT || this.history.length === 0 || crashed || collision || imprecise)) {
       this.lastSampleT = t;
       this.history.push({ t, tempC, flux: totalFlux, sunDists: [...sunDists], drift: Math.abs(drift), eraKind });
       if (this.history.length > MAX_HISTORY) this.history.shift();
