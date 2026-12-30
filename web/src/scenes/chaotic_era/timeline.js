@@ -47,6 +47,7 @@ export class Timeline {
       out.flux[k] = lerp(a.flux[k], b.flux[k]);
       out.energy[k] = lerp(a.energy[k], b.energy[k]);
     }
+    out.dist = null;   // 影片資料沒有真實距離，天空改由視半徑反推；同一個 state 也給即時推演用，須清掉它留下的值
     out.t = lerp(a.t, b.t);
     out.temp = lerp(a.temp, b.temp);
     out.ev = lerp(a.ev, b.ev);
@@ -85,7 +86,7 @@ const _q = new THREE.Quaternion();
 export function newState() {
   return {
     sunDir: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()],
-    ang: [0, 0, 0], flux: [0, 0, 0], energy: [0, 0, 0],
+    ang: [0, 0, 0], dist: null, flux: [0, 0, 0], energy: [0, 0, 0],
     t: 0, temp: 0, ev: 0, night: 0, dark: 0, camPos: new THREE.Vector3(), camQuat: new THREE.Quaternion(), lens: 14, frame: 1,
   };
 }

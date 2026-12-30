@@ -4,6 +4,8 @@
 // 測部署版（build:deploy 的輸出，只有模擬器）時加環境變數 DEPLOY=1：第 1 段改為檢查首頁直接進入模擬器、沒有選單。
 import fs from 'node:fs';
 import { chromium } from 'playwright';
+import { encodeConfigHash } from '../src/scenes/simulator/presets.js';
+import { DEFAULTS } from '../src/scenes/chaotic_era/nbody.js';
 
 const BASE = process.env.HC_URL ?? 'http://localhost:5173';
 const DEPLOY = process.env.DEPLOY === '1';
@@ -265,6 +267,103 @@ await page.keyboard.press('KeyV');
 await page.waitForFunction(() => window.trisolaris.debug.view === 'space', null, { timeout: 10000 });
 await page.waitForTimeout(300);
 check('從地表切回太空視角正常', await page.evaluate(() => window.trisolaris.debug.view === 'space'), 'ok');
+
+// 7c. 太空、地面、儀表板說同一件事：觀測者傳給星空、溫度名稱、地面受照、放大標示、太陽亮度、墜毀與相撞
+{
+  const hud = () => page.evaluate(() => ({ era: document.querySelector('#era').textContent, clock: document.querySelector('#clock').textContent, readout: document.querySelector('#readout').textContent, dash: document.querySelector('[data-stat="temp-now"]').textContent }));
+  const view = async (v) => { if (await page.evaluate(() => window.trisolaris.debug.view) !== v) await page.keyboard.press('KeyV'); await page.waitForFunction((v) => window.trisolaris.debug.view === v, v, { timeout: 10000 }); await page.waitForTimeout(250); };
+  const gains = () => page.evaluate(() => window.trisolaris.debug.stage.source.bodies.slice(0, 3).map((b) => b.userData.gain.value));
+  const s1 = await hud(), g1 = await gains();
+  await page.evaluate(() => window.trisolaris.debug.advance(1)); await page.waitForTimeout(250);
+  const g2 = await gains();
+  check('太空標示全球平均與放大顯示', /全球平均 -?\d+ °C/.test(s1.readout) && s1.readout.includes('太陽與行星為放大顯示') && s1.dash.startsWith('全球平均'), `${s1.readout.replace('\n', '｜')}；儀表板 ${s1.dash}`);
+  check('太空的太陽亮度不隨行星位置改變', g1.join() === g2.join() && new Set(g1).size === 3, g1.map((v) => v.toFixed(2)).join(' / '));
+  await page.evaluate(() => { document.querySelector('[data-key="latDeg"]').closest('details').open = true; });
+  await page.fill('[data-key="spinScale"]', '2'); await page.fill('[data-key="latDeg"]', '-60');
+  await page.click('[data-act="apply-foot"]');
+  await view('ground');
+  const g = await page.evaluate(() => { const D = window.trisolaris.debug, sp = D.ground.sky.spin; return { ratio: sp.omega / D.ground.sky.meta.spin.omega, lat: sp.lat * 180 / Math.PI, up: D.ground.sky.domeMat.uniforms.uStarRot.value.elements[5] }; });
+  const s2 = await hud();
+  check('改自轉與緯度後，地面星空使用同一個觀測者', Math.abs(g.ratio - 2) < 1e-6 && Math.abs(g.lat + 60) < 1e-6 && Math.abs(g.up - Math.sin(-Math.PI / 3)) < 1e-3, JSON.stringify(g));
+  check('地面標示當地溫度與地面受照', /^當地 -?\d+ °C　地面受照 \d+\.\d\d×$/.test(s2.readout), s2.readout);
+  // NBody 尚無 collision 時手動設定，介面只看這個欄位
+  await page.evaluate(() => { const { sim } = window.trisolaris.debug; sim.collision = { i: 0, j: 1, t: sim.t }; });
+  await page.waitForTimeout(300);
+  const c1 = await hud(), t1 = await page.evaluate(() => window.trisolaris.debug.sim.t);
+  await page.waitForTimeout(300);
+  await view('space');
+  const c2 = await hud(), t2 = await page.evaluate(() => window.trisolaris.debug.sim.t), ev = await page.evaluate(() => window.trisolaris.debug.telemetry.events.filter((e) => e.kind === 'collision').length);
+  check('太陽相撞：兩視角顯示、推演停止、事件一筆', [c1, c2].every((c) => c.era === '太陽 A 與太陽 B 相撞，推演停止' && !c.clock.includes('暫停')) && t1 === t2 && ev === 1, `${c1.era}｜${c1.clock}`);
+  // 數值發散與相撞的文字分開：兩者都讓推演停住（broken），有相撞時說相撞
+  const halt = async (hit) => {
+    await page.click('[data-preset="chaotic_era"]');
+    await page.evaluate((hit) => { const { sim, advance } = window.trisolaris.debug; sim.step = () => { sim.x[0] = NaN; if (hit) sim.collision = hit; }; advance(0.01); }, hit);
+    await page.waitForTimeout(300);
+    await page.keyboard.press('KeyP');   // 停住後不能再切回推演
+    await page.waitForTimeout(150);
+    return { ...await hud(), ...await page.evaluate(() => { const b = document.querySelector('[data-act="run"]'); return { btn: b.textContent, title: b.title, disabled: b.disabled, running: window.trisolaris.debug.running, text: document.body.innerText }; }) };
+  };
+  const nan = await halt(null), hit = await halt({ i: 1, j: 2, t: 0 });
+  check('數值發散的文字', nan.era.includes('數值發散') && nan.btn === '已發散' && nan.disabled && !nan.running && !nan.text.includes('相撞'), `${nan.era}｜${nan.btn}`);
+  check('相撞時不說發散', hit.era === '太陽 B 與太陽 C 相撞，推演停止' && hit.title === hit.era && hit.btn === '已停止' && hit.disabled && !hit.running && !hit.text.includes('發散'), `${hit.era}｜${hit.btn}（提示：${hit.title}）`);
+  await page.click('[data-preset="chaotic_era"]');
+  await page.waitForTimeout(200);
+  const again = await page.evaluate(() => { const b = document.querySelector('[data-act="run"]'); return { btn: b.textContent, title: b.title, disabled: b.disabled }; });
+  check('重選預設後按鈕恢復', again.btn === '暫停' && !again.disabled && again.title.startsWith('暫停'), JSON.stringify(again));
+  await page.evaluate(() => { const { sim } = window.trisolaris.debug; sim.crashed = 2; window.trisolaris.debug.advance(0.1); });
+  await page.waitForTimeout(300);
+  const d1 = await hud(), n1 = await page.evaluate(() => window.trisolaris.debug.telemetry.history.length);
+  await page.evaluate(() => window.trisolaris.debug.advance(0.5)); await page.waitForTimeout(200);
+  const d2 = await hud(), n2 = await page.evaluate(() => window.trisolaris.debug.telemetry.history.length);
+  check('墜毀後儀表板保留墜毀前的值', d1.dash.startsWith('墜毀前') && d1.dash === d2.dash && !d1.dash.includes('照度 0.00') && n1 === n2 && !d1.readout.includes('°C'), `${d1.era}｜${d1.dash}｜歷史 ${n1} → ${n2}`);
+  await page.click('[data-preset="chaotic_era"]');
+}
+
+// 7d. 分享連結直接開在地表：第一次載入地表時，星空就使用組態的觀測者；太陽 A 被太陽 B 全遮，地面、儀表板扣掉同一份照度
+{
+  const init = { mass: [1, 1, 1], temp: [6000, 5000, 4000], pos: [[2, 0, 0], [0.3, 0, 0], [0, -4, 0], [0, 0, 0]], vel: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]] };
+  const hash = encodeConfigHash({ init, params: { ...DEFAULTS, contain: false }, observer: { spinScale: 4, latDeg: -60 } });
+  const gp = await browser.newPage({ viewport: { width: 960, height: 600 } });
+  gp.on('pageerror', (e) => errs.push(`ground hash pageerror: ${e.message}`));
+  await gp.goto(`${BASE}/?scene=simulator&view=ground#cfg=${hash}`);
+  await gp.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
+  const spin = await gp.evaluate(() => { const { sky } = window.trisolaris.debug.ground; return { ratio: sky.spin.omega / sky.meta.spin.omega, lat: sky.spin.lat * 180 / Math.PI }; });
+  check('分享連結直接開在地表，星空使用組態的觀測者', Math.abs(spin.ratio - 4) < 1e-6 && Math.abs(spin.lat + 60) < 1e-6, JSON.stringify(spin));
+  await gp.evaluate(() => { document.querySelector('[data-act="reset"]').click(); document.querySelector('[data-act="run"]').click(); });   // 停在 t = 0
+  await gp.waitForTimeout(500);
+  const e = await gp.evaluate(() => { const D = window.trisolaris.debug, s = D.groundState; return { t: D.sim.t, flux: [...s.flux], energy: [...s.energy], dist: s.dist && [...s.dist], dash: D.telemetry.latest.flux }; });
+  check('全食時地面與儀表板都扣掉被遮的太陽', e.t === 0 && e.flux[0] === 0 && e.energy[0] === 0 && e.flux[1] > 0 && Math.abs(e.flux[0] + e.flux[1] + e.flux[2] - e.dash) < 1e-9, `地面 ${e.flux.map((f) => f.toFixed(3)).join(' / ')}，儀表板合計 ${e.dash.toFixed(3)}`);
+  check('地面畫面使用真實距離', !!e.dist && [2, 0.3, 4].every((d, i) => Math.abs(e.dist[i] - d) < 1e-9), JSON.stringify(e.dist));
+  await gp.close();
+}
+
+// 7e. 太空的太陽亮度：量螢幕像素，不只看增益（tone mapping 在高端會飽和）。只換畫面中央太陽的溫度，日面亮度須逐級上升
+{
+  const init = { mass: [1, 1, 1], temp: [5800, 5800, 5800], pos: [[-1.2, 0, 0], [0, 0, 0], [1.2, 0, 0], [0, 2, 0]], vel: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]] };
+  const sp = await browser.newPage({ viewport: { width: 1280, height: 720 } }), temps = [1000, 2000, 3400, 7400, 15000, 40000], level = [];
+  sp.on('pageerror', (e) => errs.push(`space gain pageerror: ${e.message}`));
+  await sp.goto(`${BASE}/?scene=simulator#cfg=${encodeConfigHash({ init, params: { ...DEFAULTS, contain: false }, observer: { spinScale: 1, latDeg: 25 } })}`);
+  await sp.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
+  await sp.evaluate(() => { for (let e = document.querySelector('[data-key="temp.1"]'); e; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true; });
+  for (const T of temps) {
+    await sp.fill('[data-key="temp.1"]', String(T));
+    await sp.evaluate(() => { document.querySelector('[data-act="apply-foot"]').click(); document.querySelector('[data-act="run"]').click(); });   // 停在 t = 0
+    await sp.waitForTimeout(500);
+    const png = (await sp.screenshot(OUT ? { path: `${OUT}/space_sun_${T}K.png` } : {})).toString('base64');
+    level.push(await sp.evaluate(async (png) => {
+      const { stage } = window.trisolaris.debug, im = new Image(); im.src = `data:image/png;base64,${png}`; await im.decode();
+      const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+      const x = c.getContext('2d'); x.drawImage(im, 0, 0);
+      const s = stage.source.bodies[1], v = s.getWorldPosition(s.position.clone()).project(stage.camera);
+      const d = x.getImageData(Math.round((v.x + 1) / 2 * im.width) - 2, Math.round((1 - v.y) / 2 * im.height) - 2, 5, 5).data;
+      let l = 0;
+      for (let i = 0; i < d.length; i += 4) l += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 25;
+      return l;
+    }, png));
+  }
+  check('太空中較熱的太陽在螢幕上較亮（1000~40000 K）', level.every((l, i) => !i || l - level[i - 1] >= 4), temps.map((T, i) => `${T} K ${level[i].toFixed(0)}`).join('、'));
+  await sp.close();
+}
 
 // 8. 行動端窄螢幕響應式檢查（390×844）
 const mob = await browser.newPage({ viewport: { width: 390, height: 844 } });

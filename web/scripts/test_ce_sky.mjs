@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import * as THREE from 'three';
 import * as skyMod from '../src/engine/sky.js';
 import * as timeline from '../src/scenes/chaotic_era/timeline.js';
+import { horizon, LiveSky } from '../src/scenes/chaotic_era/live.js';
+import { makeObserver, CANONICAL_REF } from '../src/scenes/simulator/presets.js';
+import { sunRadius } from '../src/scenes/chaotic_era/nbody.js';
 import * as novelFx from '../src/scenes/chaotic_era/novel_fx.js';
 
 globalThis.fetch = async (url) => {   // public/ 下的檔案改由磁碟讀取
@@ -35,6 +38,59 @@ for (let f = 1100; f < 2300; f++) {
 const med = (a) => a.sort((x, y) => x - y)[a.length >> 1];
 const [md, ms] = [med(drift), med(sunMove)];
 check('星空與太陽同步自轉', md < 0.15 * ms, `太陽相對星空 ${md.toFixed(3)}°/幀，相對地面 ${ms.toFixed(3)}°/幀`);
+
+// 1b. 模擬器的觀測者（setSpin）：慣性座標中固定的方向，經 horizon() 轉到地平、再經星空矩陣轉回來，任何自轉與緯度下都不動；天極仰角 = 緯度
+{
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], q = [0.6, 0.64, 0.48], back = (ob, t) => {
+    const h = horizon(ob, t); s.t = t; sky.update(s, camera);
+    return new THREE.Vector3(dot(q, h.east), dot(q, h.up), -dot(q, h.north)).applyMatrix3(sky.domeMat.uniforms.uStarRot.value); };
+  let worst = 0, pole = 0;
+  for (const o of [{ spinScale: 1, latDeg: 25 }, { spinScale: 2, latDeg: -60 }, { spinScale: 0.1, latDeg: 80 }, { spinScale: 4, latDeg: 0 }]) {
+    const ob = makeObserver(o); sky.setSpin(ob);
+    const v0 = back(ob, 0);
+    for (let t = 0.05; t < 2; t += 0.05) worst = Math.max(worst, deg(back(ob, t).angleTo(v0)));
+    const up = new THREE.Vector3(0, 1, 0).applyMatrix3(sky.domeMat.uniforms.uStarRot.value);
+    pole = Math.max(pole, Math.abs(deg(Math.asin(up.z)) - o.latDeg));
+  }
+  check('非預設觀測者：星空與太陽用同一個自轉與緯度', worst < 1e-3 && pole < 1e-3, `固定方向最大漂移 ${worst.toExponential(1)}°、天極仰角與緯度最大差 ${pole.toExponential(1)}°`);
+  sky.setSpin(null);
+  check('setSpin(null) 還原場景資料的觀測者', sky.spin === tl.meta.spin, `omega ${sky.spin.omega.toFixed(2)}`);
+}
+
+// 1c. 即時推演的 state 帶真實距離：飛星在 d = 1.0 開始縮小、1.6 完全成為亮核，與質量無關；遮擋順序看距離而不是視半徑
+{
+  const bad = [];
+  for (const m of [0.1, 0.45, 1, 3, 6]) {
+    const a = (d) => Math.asin(sunRadius(m) / d), k = (d) => skyMod.drawnRadius(a(d), d) / a(d);
+    if (k(0.5) !== 1 || k(1) !== 1 || !(k(1.05) < 1) || Math.abs(deg(skyMod.drawnRadius(a(1.6), 1.6)) - 0.09) > 1e-9) bad.push(m);
+  }
+  check('飛星起點在 d = 1.0（質量 0.1 ~ 6）', bad.length === 0, `不符的質量：${bad.join(' ') || '無'}`);
+  // 巨日（真實視半徑 > 5°）不縮小；離開 5° 後連續縮小，沒有跳變
+  const at8 = (d) => { const a = Math.asin(sunRadius(8) / d); return [deg(a), deg(skyMod.drawnRadius(a, d))]; }, [real, drawn] = at8(1.1);
+  let pop = 0, wrong = 0;
+  for (let d = 0.9; d < 3; d *= 1.005) { const [a, r] = at8(d), [, next] = at8(d * 1.005); pop = Math.max(pop, Math.log(r / next)); if (a > 5 && r !== a) wrong++; }
+  check('巨日不套用飛星縮小（質量 8、d = 1.1）', real > 5 && drawn === real && wrong === 0 && pop < 0.1 && at8(3)[1] < 0.1, `真實 ${real.toFixed(2)}°、畫出 ${drawn.toFixed(2)}°；每 0.5% 距離最大變化 ${(100 * pop).toFixed(1)}%，d = 3 時 ${at8(3)[1].toFixed(2)}°`);
+  const live = timeline.newState();
+  live.sunDir.forEach((v) => v.set(0.6, 0.8, 0));
+  live.dist = [0.5, 0.8, 3]; live.ang = [sunRadius(0.1) / 0.5, sunRadius(10) / 0.8, 0.007];   // 近的 A 看起來比遠的 B 小
+  sky.update(live, camera);
+  const D = sky.suns.map((m) => m.position.length()), occ = sky.suns.map((m) => m.material.uniforms.uOcc.value.filter((v) => v.w <= 1).length);
+  check('近的小太陽在遠的大太陽之前', D[0] < D[1] && D[1] < D[2] && occ.join() === '0,1,2', `擺放距離 ${D.map(Math.round).join(' / ')}、遮擋者數 ${occ}`);
+  tl.state(1, live);
+  check('回到影片資料時清掉真實距離', live.dist === null, `dist = ${live.dist}`);
+}
+
+// 1d. 電影版沙盒（LiveSky 預設選項）：質量不是 1 時，畫出的半徑仍是原本的算法（以質量 1 的半徑 0.02 由視半徑反推距離，1.0 ~ 1.6 縮成 0.09°）
+{
+  const old = (a) => { const x = THREE.MathUtils.clamp((0.02 / Math.sin(a) - 1) / 0.6, 0, 1), k = x * x * (3 - 2 * x); return a * Math.pow(THREE.MathUtils.degToRad(0.09) / a, k); };
+  const film = new LiveSky(CANONICAL_REF), out = timeline.newState(), rows = [];
+  for (const [m, d] of [[3, 1.3], [3, 2.2], [0.3, 0.5], [1, 1.3], [8, 1.1]]) {
+    film.reset({ gain: [1, 1, 1], radius: [m, 1, 1].map(sunRadius) }, [d, 0, 0, 0, 5, 0, 0, -5, 0, 0, 0, 0], new Array(12).fill(0), 0);
+    film.fill(out);
+    rows.push({ m, d, a: out.ang[0], r: skyMod.drawnRadius(out.ang[0], out.dist?.[0]) });
+  }
+  check('電影版沙盒的太陽大小與修改前相同', rows[0].r === rows[0].a && rows.every((q) => Math.abs(q.r - old(q.a)) < 1e-12), rows.map((q) => `質量 ${q.m}、d = ${q.d}：${(q.r / q.a).toFixed(3)}`).join('；'));
+}
 
 // 2. 太陽在地形之外、視半徑正確、近的太陽整顆在遠的前面且會把遠的挖掉
 // Ground 是以原點為中心的圓盤：自由視角站在邊緣看對側 = 直徑。半徑取自 scene.glb 的頂點範圍

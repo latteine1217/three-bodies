@@ -35,6 +35,27 @@ function sceneLum(flux, el) {
   return y;
 }
 
+// 視半徑 R 的近圓盤蓋住視半徑 r 的遠圓盤的面積比例；d 為圓心角距。以平面圓計算（被遮的遠方太陽視半徑小，曲率可忽略）
+export function discOverlap(r, R, d) {
+  if (d >= r + R) return 0;
+  if (d <= Math.abs(R - r)) return R >= r ? 1 : (R / r) ** 2;
+  const a = r * r * Math.acos(clamp((d * d + r * r - R * R) / (2 * d * r), -1, 1)), b = R * R * Math.acos(clamp((d * d + R * R - r * r) / (2 * d * R), -1, 1));
+  const kite = 0.5 * Math.sqrt(Math.max((r + R - d) * (d + r - R) * (d - r + R) * (d + r + R), 0));
+  return clamp((a + b - kite) / (Math.PI * r * r), 0, 1);
+}
+
+// 日食：由行星看出去，各太陽圓盤未被較近太陽遮住的比例。x：位置（同 NBody.x），radius：太陽半徑。
+// 行星遠小於太陽，全球用同一個比例。兩顆太陽同時遮同一顆時以相乘近似（介於完全重疊與完全不重疊之間）
+export function sunVisibility(x, radius) {
+  const rel = [0, 1, 2].map((i) => [0, 1, 2].map((k) => x[i * 3 + k] - x[9 + k])), d = rel.map((r) => Math.sqrt(dot(r, r)));
+  const ang = d.map((v, i) => Math.asin(Math.min(radius[i] / v, 1)));
+  return [0, 1, 2].map((i) => {
+    let seen = 1;
+    for (let j = 0; j < 3; j++) if (d[j] < d[i]) seen *= 1 - discOverlap(ang[i], ang[j], Math.acos(clamp(dot(rel[i], rel[j]) / (d[i] * d[j]), -1, 1)));
+    return seen;
+  });
+}
+
 // 觀測者在模擬時間 t 的地平座標軸（模擬座標）
 export function horizon({ axis, e1, e2, omega, lat }, t) {
   const c = Math.cos(omega * t), s = Math.sin(omega * t), cl = Math.cos(lat), sl = Math.sin(lat);
@@ -61,10 +82,15 @@ export function filmReference({ meta, data }, tl) {
 }
 
 export class LiveSky {
-  constructor(ref) {
+  // eclipse：日食時依未遮圓盤比例減少照度、直射光與加熱（模擬器）。預設關閉：影片資料不含日食減光，電影版沙盒須與它一致
+  // trueDist：state 帶出與太陽的真實距離，飛星與遮擋順序依它判定（模擬器）。預設關閉：電影版沙盒的地面紀元文字與影片共用 era()，
+  // 以固定半徑由視半徑反推飛星，畫面須用同一種算法
+  constructor(ref, { eclipse = false, trueDist = false } = {}) {
     this.ref = ref;
+    this.eclipse = eclipse;
+    this.trueDist = trueDist;
     this.sun = [[0, 1, 0], [0, 1, 0], [0, 1, 0]];
-    for (const k of ['el', 'ang', 'flux', 'energy']) this[k] = [0, 0, 0];
+    for (const k of ['el', 'ang', 'dist', 'flux', 'full', 'energy']) this[k] = [0, 0, 0];
   }
 
   // stars：{ gain: [3]（距離 1 處的照度，恆紀元 = 1）, radius: [3] }；t：絕對模擬時間（決定自轉相位）
@@ -76,7 +102,7 @@ export class LiveSky {
     else {
       this.heat = 0;
       for (let k = 0, n = 48; k < n; k++) { const { up } = horizon(this.ref.observer, t + k / n * 2 * Math.PI / this.ref.observer.omega);
-        for (let i = 0; i < 3; i++) this.heat += this.flux[i] * Math.max(dot(this.dir[i], up), 0) / n; }
+        for (let i = 0; i < 3; i++) this.heat += this.full[i] * Math.max(dot(this.dir[i], up), 0) / n; }   // 全日平均不計日食：食的時間遠短於一天
     }
     this.stepDensity = this.density;
     this.ev = seed?.ev ?? this.rawEv;
@@ -91,12 +117,15 @@ export class LiveSky {
     this.ground = 0;
     this.density = o.omega;
     let day = 0;
+    const seen = this.eclipse ? sunVisibility(x, radius) : null;
     for (let i = 0; i < 3; i++) {
       const r = [0, 1, 2].map((k) => x[i * 3 + k] - x[9 + k]), w = [0, 1, 2].map((k) => v[i * 3 + k] - v[9 + k]);
       const d = Math.sqrt(dot(r, r)), u = this.dir[i] = r.map((c) => c / d), vr = dot(w, u), y = clamp(dot(u, up), -1, 1);
       this.sun[i][0] = dot(u, east); this.sun[i][1] = y; this.sun[i][2] = -dot(u, north);
       const el = this.el[i] = Math.asin(y) / DEG, sin = Math.min(radius[i] / d, 1), a = this.ang[i] = Math.asin(sin);
-      const f = this.flux[i] = gain[i] / (d * d);
+      this.dist[i] = d;
+      this.full[i] = gain[i] / (d * d);
+      const f = this.flux[i] = this.full[i] * (seen ? seen[i] : 1);
       this.energy[i] = sunGain * Math.min(f, FLUX_CAP) * smoothstep(el, -1.5, 2);
       this.ground += f * Math.max(y, 0);
       day += Math.min(f / 0.3, 1) * smoothstep(el, -18, 3);
@@ -132,6 +161,7 @@ export class LiveSky {
 
   // 寫進 Timeline 的 state（鏡頭欄位不動）
   fill(out) {
+    out.dist = this.trueDist ? this.dist : null;
     for (let i = 0; i < 3; i++) { out.sunDir[i].set(...this.sun[i]); out.ang[i] = this.ang[i]; out.flux[i] = this.flux[i]; out.energy[i] = this.energy[i]; }
     for (const k of ['t', 'temp', 'ev', 'night', 'dark']) out[k] = this[k];
     return out;
