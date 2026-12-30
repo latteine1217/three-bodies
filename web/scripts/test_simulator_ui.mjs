@@ -61,8 +61,9 @@ await page.goto(`${BASE}/?scene=simulator`);
 await page.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
 await page.waitForTimeout(500);
 
-const boot = await page.evaluate(() => {
+const boot = await page.evaluate(async () => {
   const D = window.trisolaris.debug;
+  await window.trisolaris.gpuSync();
   return {
     view: D.view,
     running: D.running,
@@ -70,10 +71,28 @@ const boot = await page.evaluate(() => {
     preset: D.config.preset,
     t: D.sim.t,
     era: document.querySelector('#era')?.textContent,
+    isWebGPU: D.renderer?.backend?.isWebGPUBackend === true,
+    backendType: window.trisolaris.backend?.type,
   };
 });
+check('模擬器使用原生 WebGPU 後端（無退回 WebGL）', boot.isWebGPU && boot.backendType === 'webgpu', `backend=${boot.backendType}, isWebGPU=${boot.isWebGPU}`);
 check('模擬器啟動即運行太空視角', boot.view === 'space' && boot.running && boot.t > 0, `t=${boot.t.toFixed(3)}, era=${boot.era}`);
 check('啟動時不預載地表大檔', !boot.groundLoaded && groundRequests.length === 0, `groundRequests=${groundRequests.length}`);
+
+// 2b. 無 WebGPU 支援時明確告知，禁止隱式退回 WebGL
+{
+  const noGpu = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await noGpu.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true }); });
+  await noGpu.goto(`${BASE}/?scene=simulator`);
+  await noGpu.waitForFunction(() => !!document.body.dataset.backendError, null, { timeout: 15000 });
+  const fb = await noGpu.evaluate(() => ({
+    ready: document.body.classList.contains('ready'),
+    msg: document.querySelector('#loading')?.textContent ?? '',
+    hasApi: !!window.trisolaris,
+  }));
+  check('無 WebGPU 時顯示明確錯誤且不退回 WebGL', !fb.ready && !fb.hasApi && fb.msg.includes('WebGPU'), fb.msg);
+  await noGpu.close();
+}
 
 // 3. 推進模擬並確認儀表板 Canvas2D 有內容且三頁籤可切換
 await page.evaluate(() => window.trisolaris.debug.advance(1.5));
@@ -419,7 +438,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   await fp.click('[data-tab="log"]');
   const look = async () => { await fp.waitForTimeout(400); return fp.evaluate(() => { const D = window.trisolaris.debug, q = (s) => document.querySelector(s), run = q('[data-act="run"]');
     return { t: D.sim.t, running: D.running, era: q('#era').textContent, btn: run.textContent, title: run.title, off: run.disabled, log: q('[data-log]').innerText, body: document.body.innerText }; }); };
-  await fp.evaluate(() => { document.querySelector('[data-act="reset"]').click(); window.trisolaris.debug.advance(15.4); });
+  await fp.evaluate(() => { document.querySelector('[data-act="reset"]').click(); window.trisolaris.debug.advance(15.3); });   // 距失效點 t ≈ 15.45 留 0.15：look() 先播放 400 ms 才取樣，機器快時會走 0.05 以上，before 必須仍在失效之前
   const before = await look();
   await fp.waitForFunction(() => !window.trisolaris.debug.running, null, { timeout: 60000 });
   const a = await look();
@@ -450,6 +469,19 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   check('全食時地面與儀表板都扣掉被遮的太陽', e.t === 0 && e.flux[0] === 0 && e.energy[0] === 0 && e.flux[1] > 0 && Math.abs(e.flux[0] + e.flux[1] + e.flux[2] - e.dash) < 1e-9, `地面 ${e.flux.map((f) => f.toFixed(3)).join(' / ')}，儀表板合計 ${e.dash.toFixed(3)}`);
   check('地面畫面使用真實距離', !!e.dist && [2, 0.3, 4].every((d, i) => Math.abs(e.dist[i] - d) < 1e-9), JSON.stringify(e.dist));
 
+  // 7d-1. 與 WebGL 版相同的資源設定：四層陰影 bias 一致；岩塊 chunk 共用頂點、索引與 BVH（12 款岩石）
+  const res = await page.evaluate(() => {
+    const { scene, ground } = window.trisolaris.debug, rocks = [];
+    scene.traverse((o) => { if (o.isInstancedMesh && o.geometry.attributes.aRock) rocks.push(o.geometry); });
+    return {
+      bias: ground.csm.lights.map((l) => l.shadow.bias), rocks: rocks.length,
+      vertices: new Set(rocks.map((g) => g.attributes.position)).size, indices: new Set(rocks.map((g) => g.index)).size,
+      bvh: rocks.filter((g) => g.boundsTree).length, kinds: ground.meta.rock_counts.length,
+    };
+  });
+  check('四層陰影 bias 一致，岩塊 chunk 共用幾何與 BVH', res.bias.length === 4 && res.bias.every((b) => b === -0.0002)
+    && res.rocks > res.kinds && res.vertices === res.kinds && res.indices === res.kinds && res.bvh === res.rocks, JSON.stringify(res));
+
   // 7d-2. 地表 CSM 陰影按需更新：以 renderFrame 同步推進並檢查 4 層 light.shadow.autoUpdate（不依賴絕對時間或 FPS）
   {
     const syncRes = await gp.evaluate(() => {
@@ -462,8 +494,8 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
         return { on: f.every(Boolean), off: f.every((v) => !v), lit: D.groundState.energy[D.ground.getShadowSun()] > 0 };
       };
       const init = {
-        maps: csm.lights.every((l) => !!l.shadow.map),
-        globalOn: composer.renderer.shadowMap.enabled && composer.renderer.shadowMap.autoUpdate,
+        maps: csm.lights.length === 4 && csm.lights.every((l) => !!l.shadow.map),
+        globalOn: composer.renderer.shadowMap.enabled && composer.renderer.backend?.isWebGPUBackend === true,
       };
       // 白天（chaotic_era）：切換預設、暫停省繪、移動（含 player.update 貼地浮點雜訊）、轉頭、重設、恢復推演
       document.querySelector('[data-preset="chaotic_era"]').click();
@@ -711,6 +743,37 @@ if (!DEPLOY) {
     await ctx.close();
   }
   check('亂紀元與人列計算機不建立觸控搖桿', made.join() === 'true:false,true:false', `自由視角:有搖桿 = ${made.join('、')}`);
+}
+
+// 10. WebGPU 裝置中斷：以替換 GPUDevice.lost 注入。就緒後中斷要停止推演與繪製；載入中中斷時訊息不可被載入進度或 ready 蓋掉
+for (const early of [false, true]) {
+  const dp = await browser.newPage({ viewport: { width: 640, height: 360 } });   // 中斷會記錄 console.error，不計入 errs
+  const crashes = [];
+  dp.on('pageerror', (e) => crashes.push(e.message));
+  await dp.addInitScript((early) => {
+    const lost = new Promise((r) => { window.__lose = () => r({ reason: 'unknown', message: 'injected loss' }); });
+    Object.defineProperty(GPUDevice.prototype, 'lost', { get() { if (early) setTimeout(window.__lose, 50); return lost; } });
+    window.__submits = 0;
+    const { submit } = GPUQueue.prototype;
+    GPUQueue.prototype.submit = function (...a) { window.__submits++; return submit.apply(this, a); };
+  }, early);
+  await dp.goto(`${BASE}/?scene=simulator&view=ground`);
+  await dp.waitForFunction(() => window.trisolaris, null, { timeout: 120000 });
+  await dp.waitForTimeout(500);
+  const state = () => dp.evaluate(() => ({
+    submits: window.__submits, t: window.trisolaris.debug.sim.t, ready: document.body.classList.contains('ready'),
+    shown: getComputedStyle(document.querySelector('#loading')).opacity, msg: document.querySelector('#loading').textContent,
+  }));
+  const live = await state();
+  if (!early) { await dp.evaluate(() => window.__lose()); await dp.waitForTimeout(500); }
+  const a = await state();
+  await dp.waitForTimeout(800);
+  const b = await state();
+  check(`${early ? '載入中' : '就緒後'}裝置中斷：停止推演與繪製，保留中斷訊息`,
+    (early || (live.ready && live.submits > 0 && live.t > 0)) && a.submits === b.submits && a.t === b.t
+      && !b.ready && b.shown === '1' && b.msg.includes('裝置中斷') && crashes.length === 0,
+    JSON.stringify({ live, a, b, crashes }));
+  await dp.close();
 }
 
 check('全程無主控台錯誤', errs.length === 0, errs.join('；') || '0 errors');

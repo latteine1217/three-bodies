@@ -7,7 +7,8 @@ import * as THREE from 'three';
 const $ = (s) => document.querySelector(s);
 const FADE_MS = 200;   // 與 index.html 的 #view transition 相同
 
-export function start(sc, { camera, renderer, initialFrame }) {
+// isStopped()：回傳 true 時永久停止更新（WebGPU 裝置中斷）
+export function start(sc, { camera, renderer, initialFrame, isStopped = () => false }) {
   let frame = initialFrame;
   let playing = true;
   let speed = 1;
@@ -113,6 +114,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
   const clock = new THREE.Clock();
   let fpsAcc = 0, fpsN = 0;
   const tick = () => {
+    if (isStopped()) return;
     const dt = clock.getDelta();
     if (playing && !sc.hold?.()) {
       frame += dt * sc.fps * speed;

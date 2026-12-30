@@ -2,7 +2,7 @@
 
 在瀏覽器裡即時推演三顆太陽與一顆行星的運動：調整質量、位置與速度，看恆紀元與亂紀元交替，再切換到行星地表看同一片天空。以 three.js 製作，場景在 Blender 建模。
 
-線上版：https://latteine1217.github.io/three-bodies/ （需要支援 WebGL 2 的瀏覽器；首次切換到地表約下載 37 MB）
+線上版：https://latteine1217.github.io/three-bodies/ （需要支援 WebGPU 的瀏覽器，見「環境需求」；首次切換到地表約下載 37 MB）
 
 > 非官方聲明：本專案是粉絲自製作品，靈感來自劉慈欣的小說《三體》，與劉慈欣及《三體》版權方無關。
 
@@ -49,6 +49,16 @@ npx vite                  # 開啟 dev server
 | uv | 模擬腳本（Python ≥ 3.11，套件自動安裝） | 0.9 |
 | Blender | 只有重建模型、`test_hc_figures` 需要 | 5.3.1 |
 | ffmpeg | 只有合成影片需要 | — |
+
+三體模擬器只用 WebGPU 繪圖，不支援時會顯示原因，不會改用 WebGL。亂紀元與人列計算機使用 WebGL 2。[支援 WebGPU 的瀏覽器](https://web.dev/blog/webgpu-supported-major-browsers)（本專案只在 macOS 的 Chrome 上測試）：
+
+| 瀏覽器 | 版本 |
+|---|---|
+| Chrome、Edge | 113 以上（Windows、macOS、ChromeOS）；Android 12 以上的 Chrome 121 |
+| Safari | 26 以上（macOS、iOS、iPadOS） |
+| Firefox | Windows 141 以上；macOS 26 的 Apple 晶片機型 145 以上 |
+
+網頁必須以 https 或 localhost 開啟，否則瀏覽器不提供 WebGPU。
 
 ### 準備素材
 
@@ -242,7 +252,7 @@ ffmpeg -framerate 30 -start_number 1 -i ../renders/web_frames/f_%04d.png \
 | `--frames 幀 幀 …` | — | 只算指定的幀 |
 | `--range 起 訖` | — | 算連續的一段，含頭尾 |
 | `--out` | `shots` | 輸出資料夾，檔名為 `f_0001.png` 格式 |
-| `--mb` | 8 | 運動模糊子幀數；1 表示不模糊，人列計算機的騎兵鏡（幀 2641~2880）用 16 |
+| `--mb` | 8 | 運動模糊子幀數（三體模擬器沒有運動模糊，忽略此參數）；1 表示不模糊，人列計算機的騎兵鏡（幀 2641~2880）用 16 |
 | `--view space` | 地面 | 亂紀元改錄太空視角 |
 | `--w`、`--h` | 1920、1080 | 解析度 |
 | `--bench 幀數`、`--start 幀` | 不量測、900 | 量測每幀耗時 |
@@ -277,6 +287,7 @@ node scripts/test_ce_sandbox.mjs      # 沙盒面板
 node scripts/test_ce_live.mjs         # 沙盒的地面天象
 node scripts/test_ce_look.mjs         # 亂紀元外觀
 node scripts/test_hc_interact.mjs     # 人列計算機互動
+node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址>   # 三體模擬器雙後端效能與畫面比對；GPU 必須空閒
 ```
 
 `npm test` 以外的這幾項要先開 dev server；server 不在 5173 時，在指令前加 `HC_URL=http://localhost:5174`。`test_simulator_ui` 要測部署版時，把 `HC_URL` 指向它並加 `DEPLOY=1`。全部測試與效能腳本的清單、已知失敗見 STATUS.md「網頁開發、測試、錄影」。
