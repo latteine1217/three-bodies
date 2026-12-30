@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { Timeline, loadBin, newState, hudText } from './timeline.js';
-import { Sky, sunHaze } from '../../engine/sky.js';
+import { Sky, sunHaze, atmoDensity } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
 import { temp, dust, contact, groundMaterial, terrainMaps, MAPS_BYTES, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
 import { createSpace } from './space.js';
@@ -165,7 +165,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let envCounter = 0;
   // 互動模式每 3 幀更新一次環境光（剖析：每幀 PMREM 在 1080p 約 11 ms；天空在 3 幀內變化很小）
   // nightEV / nightFill：真正暗夜時的額外曝光與補光（使用者：夜晚太黑。v4 的自動曝光在暗夜被 +3 EV 上限卡住）
-  const opts = { envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true };
+  const opts = { envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
+    ice: 1, thin: 1, ember: 1, sunAtmo: 1, dual: 1, flyHalo: 1 };
   const fwd = new THREE.Vector3();
   const hfovToV = (lens) => {
     const h = 2 * Math.atan(tl.meta.sensor_width_mm / 2 / lens);   // Blender sensor fit AUTO：橫向
@@ -178,17 +179,47 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     for (const c of casters) c.obj.castShadow = c.center.distanceTo(camera.position) - c.radius < c.range;
   }
 
-  // 近地沙塵：恆紀元是薄塵；酷熱時熱風揚沙變濃、偏橘；冰封時空氣沉降，只剩淡淡的冰霧
-  const dustLook = { sigma: 0, height: 80, mix: 0, tint: new THREE.Vector3(), haze: 1 };
+  // 近地沙塵與大氣密度：恆紀元是薄塵；酷熱時熱風揚沙變濃、偏橘；深度冰封時大氣凝結塌縮，沙塵與空氣透視同步衰減；
+  // 雙色暮光開啟時，地平線沙塵色溫會隨照亮低空的恆星本色微微冷暖偏移（例如藍星升落時偏冷青）
+  const dustLook = { sigma: 0, height: 80, mix: 0, tint: new THREE.Vector3(), haze: 1,
+    thin: 1, ice: 1, flyHalo: 1, ember: 1, sunAtmo: 1, dual: 1 };
   const WARM = new THREE.Vector3(1.22, 0.97, 0.72), HOT = new THREE.Vector3(1.45, 0.9, 0.55), ICE = new THREE.Vector3(0.9, 1.0, 1.15);
+  const sunCols = tl.meta.sun_colors.map((c) => new THREE.Vector3(...c));
+  const netCol = new THREE.Vector3();
   function updateDust(frame) {
     const cold = THREE.MathUtils.clamp((-0.3 - state.temp) / 0.9, 0, 1), hot = THREE.MathUtils.clamp((state.temp - 0.1) / 0.5, 0, 1);
+    const rho = 1 - opts.thin * (1 - atmoDensity(state.temp));
     // 巨日直射時熱對流更強，能見度再降低；與天空用同一個仰角過渡。溫度取 -1：酷熱揚塵已由 hot 計入
     const lift = opts.haze * Math.max(...[0, 1, 2].map((i) => sunHaze(state, i, -1)));
     dustLook.haze = opts.haze;
-    dustLook.sigma = opts.dust * (1 + 0.6 * hot + 0.6 * lift - 0.45 * cold) / 2200;
+    dustLook.thin = opts.thin;
+    dustLook.ice = opts.ice;
+    dustLook.flyHalo = opts.flyHalo;
+    dustLook.ember = opts.ember;
+    dustLook.sunAtmo = opts.sunAtmo;
+    dustLook.dual = opts.dual;
+    // 大氣凝結變薄時，遠景空氣透視距離拉長、近地沙塵同步稀薄（遠山與金字塔輪廓更銳利）
+    shared.hazeLength.value = tl.meta.haze_length / rho;
+    dustLook.sigma = opts.dust * (1 + 0.6 * hot + 0.6 * lift - 0.45 * cold) * rho / 2200;
     dustLook.mix = 0.6 * (1 - 0.5 * state.night);
     dustLook.tint.copy(WARM).lerp(HOT, hot).lerp(ICE, cold);
+    if (opts.dual > 0.001) {
+      netCol.set(0, 0, 0);
+      let wSum = 0;
+      for (let i = 0; i < 3; i++) {
+        const w = Math.min(state.flux[i], 4) * THREE.MathUtils.smoothstep(state.sunDir[i].y, -0.15, 0.35);
+        netCol.addScaledVector(sunCols[i], w);
+        wSum += w;
+      }
+      if (wSum > 0.02) {
+        netCol.multiplyScalar(1 / wSum);
+        const y = 0.2126 * netCol.x + 0.7152 * netCol.y + 0.0722 * netCol.z;
+        if (y > 0.05) {
+          netCol.multiplyScalar(1 / y);
+          dustLook.tint.lerp(netCol, 0.42 * opts.dual * (1 - hot * 0.7));
+        }
+      }
+    }
     dust.value.set(dustLook.sigma, dustLook.height, frame / tl.meta.fps * 0.15, 0);   // z：塵霧濃淡隨時間緩慢流動
     return hot;
   }

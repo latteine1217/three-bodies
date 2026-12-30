@@ -73,6 +73,21 @@ const starsAt = (lit) => { tl.state(1661, s); s.night = 1; s.energy = [lit * tl.
 const [s0, s3, s15] = [starsAt(0), starsAt(0.03), starsAt(0.15)];
 check('星星依總照度淡出', s0 === 8 && s3 > 0.8 * s0 && s15 === 0, `照度 0 / 0.03 / 0.15 → ${s0} / ${s3.toFixed(2)} / ${s15}`);
 
+// 3b. 四項大氣光學的物理曲線：常溫不觸發、對應溫區與仰角平滑生效
+{
+  const a0 = skyMod.atmoDensity(0), aCold = skyMod.atmoDensity(-1.22), aMid = skyMod.atmoDensity(-1.0);
+  check('極寒大氣塌縮曲線', a0 === 1 && aCold > 0.2 && aCold < 0.3 && aMid > aCold && aMid < a0,
+    `T=0 / -1.0 / -1.22 → ${a0.toFixed(2)} / ${aMid.toFixed(2)} / ${aCold.toFixed(2)}`);
+  const i0 = skyMod.iceAmount(0), iPeak = skyMod.iceAmount(-0.8), iDeep = skyMod.iceAmount(-1.24);
+  check('懸浮冰晶溫區曲線', i0 === 0 && iPeak > 0.95 && iDeep > 0.1 && iDeep < 0.5,
+    `T=0 / -0.8 / -1.24 → ${i0.toFixed(2)} / ${iPeak.toFixed(2)} / ${iDeep.toFixed(2)}`);
+  const e0 = skyMod.emberAmount(0), eHot = skyMod.emberAmount(0.7);
+  check('炙烤煙雲溫區曲線', e0 === 0 && eHot === 1, `T=0 / 0.7 → ${e0} / ${eHot}`);
+  const r0 = skyMod.refractLift(0), r5 = skyMod.refractLift(rad(5)), r20 = skyMod.refractLift(rad(20));
+  check('地平線大氣折射壓扁曲線', r0 > r5 && r5 > 0 && r20 === 0,
+    `0° / 5° / 20° → ${deg(r0).toFixed(2)}° / ${deg(r5).toFixed(2)}° / ${deg(r20).toFixed(2)}°`);
+}
+
 // 4. 介面文字（index.js 的 hud 直接用 hudText）
 const hs = timeline.newState(), hud = (f) => timeline.hudText(tl, f, hs);
 let missed = 0, wrong = 0, seenBig = 0;

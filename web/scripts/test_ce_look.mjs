@@ -280,6 +280,50 @@ console.log('=== slide ===');
   await p.close();
 }
 
+console.log('=== atmo ===');
+{
+  const skyDiff = (a, b, y0 = 0, y1 = Math.round(H * 0.55)) => {
+    let s = 0, m = 0, rb = 0, n = 0;
+    for (let y = y0; y < y1; y++) for (let x = 0; x < W; x++) {
+      const p = px(a, x, y), q = px(b, x, y), d = Math.abs(lum(p) - lum(q));
+      s += d; m = Math.max(m, d); rb += (p[0] - p[2]) - (q[0] - q[2]); n++;
+    }
+    return { mean: s / n, max: m, dRB: rb / n };
+  };
+  // 1. 冰晶光學（22° 暈、幻日、光柱）：結冰飛星期有作用，恆紀元無變化
+  const iceOn = await shot(page, 1893), iceOff = await shot(page, 1893, { ice: 0 });
+  const iceD = skyDiff(iceOn, iceOff);
+  const iceDay = skyDiff(await shot(page, 191), await shot(page, 191, { ice: 0 }));
+  check(iceD.max > 8 && iceD.mean > 0.5 && iceDay.max === 0,
+    `f1893 冰晶光學：最大差 ${iceD.max.toFixed(1)} > 8、平均 ${iceD.mean.toFixed(2)} > 0.5；f191 差 ${iceDay.max}`);
+  // 2. 深度冰封大氣塌縮：f1661 空氣透視距離拉長、夜空背景變暗；f191 無變化
+  const thinOn = await shot(page, 1661), hlOn = await page.evaluate(() => window.trisolaris.debug.sky.domeMat.uniforms.uAtmo.value);
+  const thinOff = await shot(page, 1661, { thin: 0 });
+  const bgLum = (a) => { let s = 0, n = 0; for (let y = 10; y < 120; y++) for (let x = 10; x < 300; x++) { const l = lum(px(a, x, y)); if (l < 40) { s += l; n++; } } return s / Math.max(n, 1); };
+  const lOn = bgLum(thinOn), lOff = bgLum(thinOff);
+  const thinDay = skyDiff(await shot(page, 191), await shot(page, 191, { thin: 0 }));
+  check(hlOn < 0.5 && lOn < lOff - 3 && thinDay.max === 0,
+    `f1661 大氣塌縮：uAtmo ${hlOn.toFixed(2)} < 0.5、背景暗度 ${lOn.toFixed(1)} < ${lOff.toFixed(1)} - 3；f191 差 ${thinDay.max}`);
+  // 3. 炙烤高空煙雲與焦土紅光：f2597 天空明顯偏紅；f191 無變化
+  const embOn = await shot(page, 2597), embOff = await shot(page, 2597, { ember: 0 });
+  const embD = skyDiff(embOn, embOff, Math.round(H * 0.25), Math.round(H * 0.65));
+  const embDay = skyDiff(await shot(page, 191), await shot(page, 191, { ember: 0 }));
+  check(embD.dRB > 8 && embD.max > 15 && embDay.max === 0,
+    `f2597 焦土煙雲紅光：天空 Δ(R−B) ${embD.dRB.toFixed(1)} > 8、最大差 ${embD.max.toFixed(1)} > 15；f191 差 ${embDay.max}`);
+  // 4. 巨日地平線折射壓扁＋跨氣柱色溫：f872 太陽區有明顯變化
+  const saOn = await shot(page, 872), saOff = await shot(page, 872, { sunAtmo: 0 });
+  const saD = skyDiff(saOn, saOff, Math.round(H * 0.45), Math.round(H * 0.68));
+  check(saD.max > 12, `f872 巨日低仰角折射與跨氣柱色溫：太陽區最大差 ${saD.max.toFixed(1)} > 12`);
+  // 5. 飛星前向散射微暈：f1882 開關 flyHalo 在飛星處有差
+  const flyOn = await shot(page, 1882), flyOff = await shot(page, 1882, { flyHalo: 0 });
+  const flyD = skyDiff(flyOn, flyOff, 0, Math.round(H * 0.55));
+  check(flyD.max > 10, `f1882 飛星散射微暈：最大差 ${flyD.max.toFixed(1)} > 10`);
+  // 6. 雙色暮光：f54 藍星地平線方向開 dual 比關 dual 更偏冷藍（Δ(R−B) < -2）
+  const duOn = await shot(page, 54), duOff = await shot(page, 54, { dual: 0 });
+  const duD = skyDiff(duOn, duOff, Math.round(H * 0.35), Math.round(H * 0.62));
+  check(duD.dRB < -2, `f54 雙星冷暖暮光：藍星低空 Δ(R−B) ${duD.dRB.toFixed(2)} < -2`);
+}
+
 console.log('=== record ===');
 {
   const a = await shot(page, 640), b = await (await shot(page, 1500), shot(page, 640));
