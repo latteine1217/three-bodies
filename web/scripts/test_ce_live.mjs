@@ -68,7 +68,7 @@ const finite = (s) => [s.t, s.temp, s.ev, s.night, s.dark, ...s.ang, ...s.flux, 
   for (const [name, q, t0] of cases) {
     const sim = new NBody(q), live = new LiveSky(ref); live.reset(lit(q), sim.x, sim.v, t0);
     let acc = 0, prev = null, tp = t0;
-    for (let f = 0; f < 900 && sim.crashed < 0; f++) {
+    for (let f = 0; f < 900 && sim.crashed < 0 && !sim.collision; f++) {   // 太陽相撞後時間停住，不能計入每秒推進量
       for (acc += RATE / 30; acc > 0 && sim.crashed < 0;) acc -= tick(sim, live, t0);
       const s = live.sun.map((v) => [...v]), up = live.el.map((el, i) => el + live.ang[i] * DEG > 0), t = t0 + sim.t;
       if (prev) for (let i = 0; i < 3; i++) if (up[i] && prev.up[i]) { const m = angle(s[i], prev.s[i]); if (m > worst) { worst = m; where = `${name} 第 ${f} 幀`; } }

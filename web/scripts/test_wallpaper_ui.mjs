@@ -58,6 +58,18 @@ try {
   await p.evaluate(() => { window.trisolaris.debug.sim.x[0] = NaN; window.trisolaris.debug.advance(1); });
   const n0 = await state(p); await p.evaluate(() => window.trisolaris.debug.advance(4)); const n1 = await state(p);
   check('數值發散後淡出，重播固定的預設', n0.broken && n0.opacity < 1 && !n1.broken && n1.preset === 'figure8' && n1.t < 1, JSON.stringify({ n0: n0.opacity, n1: n1.opacity }));
+  // 真正的相撞：把播放中的推演換成會相撞的隨機初值（種子 18，t = 1.258），其餘流程不動
+  const hit = await p.evaluate(async () => {
+    const { NBody } = await import('/src/scenes/chaotic_era/nbody.js'), { buildPreset } = await import('/src/scenes/simulator/presets.js'), D = window.trisolaris.debug;
+    const seeded = (a) => () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    D.advance(3);   // 淡入完成
+    const cfg = buildPreset('random', seeded(18)), sim = D.sim, out = { steps: 0 };
+    Object.assign(sim, new NBody(cfg.init, cfg.params));
+    while (!sim.collision && out.steps++ < 3000) D.advance(1 / 30);
+    out.t = sim.collision?.t; out.end = D.state; D.advance(1); out.fade = D.state.opacity; out.held = sim.t; D.advance(3.5); out.next = D.state;
+    return out;
+  });
+  check('太陽相撞後淡出並換組', Math.abs(hit.t - 1.258) < 0.01 && hit.end.broken && hit.held === hit.t && hit.fade < 1 && !hit.next.broken && hit.next.opacity === 1 && hit.next.t < 1, `相撞 t = ${hit.t?.toFixed(3)}，1 秒後不透明度 ${hit.fade.toFixed(2)}，4.5 秒後新一組 t = ${hit.next.t.toFixed(2)}`);
   await p.setViewportSize({ width: 900, height: 1000 }); await p.waitForTimeout(300);
   const size = await p.evaluate(() => { const v = document.querySelector('#view'), { composer: q } = window.trisolaris.debug.stage; return [v.width, v.height, q.renderTarget2.width, q.renderTarget2.height, innerWidth * Math.min(devicePixelRatio, 1.5)]; });
   check('改變尺寸後畫布與後製解析度一致', size[0] === size[2] && size[1] === size[3] && size[0] === size[4], size.join());

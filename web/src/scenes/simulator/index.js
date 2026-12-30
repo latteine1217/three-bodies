@@ -63,8 +63,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let shellApi = null;
   let ui = null;
 
-  // 推演不能再繼續：數值發散（broken）或太陽相撞（sim.collision）。兩者的說明文字不同，相撞優先
-  const halted = () => broken || !!sim.collision;
+  // broken：推演不能再繼續，原因是數值發散或太陽相撞（sim.collision 有值）。兩者的說明文字不同
   const refreshDash = () => ui.updateDashboard(telemetry.summary(), running, broken, sim.collision ? collisionStatus(sim.collision) : '');
 
   const recordAt = (k) => {
@@ -152,10 +151,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     let budget = span < Infinity ? Infinity : MAX_STEPS;
     acc += Math.min(turn, 1e9);
     const h = SAMPLE * STEP;
-    // 太陽相撞（sim.collision）後推演停止：不再推進時間、溫度與歷史
-    for (let n = Math.round(span / STEP); !sim.collision && acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
+    for (let n = Math.round(span / STEP); !broken && acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
       for (let k = 0; k < sim.sub; k++) sim.step();
       if (!sim.x.every(Number.isFinite)) { broken = true; running = false; return; }
+      if (sim.collision) {   // 太陽相撞：停在接觸的瞬間，與數值發散一樣不能繼續
+        broken = true; running = false;
+        telemetry.step({ sim, stars, h: 0 });
+        pose();
+        break;
+      }
       acc -= sim.crashed < 0 ? live.step(sim.x, sim.v, sim.t, STEP) : ref.observer.omega * STEP;
       if (sim.steps % (SAMPLE * sim.sub)) continue;
       track.data.copyWithin(0, 12);
@@ -165,7 +169,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       telemetry.step({ sim, stars, h });
     }
     acc = Math.min(acc, 0);
-    if (sim.collision && telemetry.latest.eraKind !== 'collision') telemetry.step({ sim, stars, h: 0 });   // 相撞多半落在兩次取樣之間
     if (sampled) showTrails();
     uniforms.uT.value = sim.t;
   }
@@ -259,7 +262,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       applyConfig({ init: r.init, params: r.params, observer: r.observer, preset: null }, { autoRun: true });
       ui.showToast('已套用新初值');
     },
-    onToggleRun: () => { if (!halted()) running = !running; },
+    onToggleRun: () => { if (!broken) running = !running; },
     onReset: () => applyConfig(curCfg, { autoRun: true }),
     onResetView: () => stage.resetView(),
     onImportConfig: (res) => {
@@ -359,7 +362,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       if (ground) api.setPlayer(ground.player);
       addEventListener('keydown', (e) => {
         if (e.repeat || e.target.matches?.('input:not([type=range]), textarea, select')) return;
-        if (e.code === 'KeyP') { if (!halted()) running = !running; }
+        if (e.code === 'KeyP') { if (!broken) running = !running; }
         else if (e.code === 'KeyR' && view === 'space') stage.resetView();
       });
     },

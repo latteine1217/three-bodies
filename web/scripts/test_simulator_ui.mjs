@@ -4,7 +4,7 @@
 // 測部署版（build:deploy 的輸出，只有模擬器）時加環境變數 DEPLOY=1：第 1 段改為檢查首頁直接進入模擬器、沒有選單。
 import fs from 'node:fs';
 import { chromium } from 'playwright';
-import { encodeConfigHash } from '../src/scenes/simulator/presets.js';
+import { buildPreset, encodeConfigHash } from '../src/scenes/simulator/presets.js';
 import { DEFAULTS } from '../src/scenes/chaotic_era/nbody.js';
 
 const BASE = process.env.HC_URL ?? 'http://localhost:5173';
@@ -137,6 +137,38 @@ await page.click('[data-act="apply-foot"]');
 await page.waitForTimeout(150);
 const appliedMass = await page.evaluate(() => window.trisolaris.debug.config.init.mass[0]);
 check('修正後套用新初值生效', Math.abs(appliedMass - 1.25) < 1e-5, `mass0=${appliedMass}`);
+
+// 5b. 點質量預設：勾選反映組態；只改緯度後套用仍忽略碰撞、軌道初值逐位元不變，分享後亦同；取消勾選則恢復碰撞
+{
+  const state = () => page.evaluate(() => { const D = window.trisolaris.debug, c = D.config; return { collide: D.sim.p.collide, box: document.querySelector('[data-key="pointMass"]').checked, lat: c.observer.latDeg, preset: c.preset, orbit: JSON.stringify([c.init.mass, c.init.pos, c.init.vel]) }; });
+  const edit = (key, f) => page.evaluate(([k, v]) => {
+    const e = document.querySelector(`[data-key="${k}"]`);
+    if (typeof v === 'boolean') e.checked = v; else e.value = v;
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[data-act="apply"]').click();
+  }, [key, f]);
+  const normal = await state();
+  await page.click('[data-preset="butterfly1"]');
+  const a = await state();
+  await edit('latDeg', '10');
+  const b = await state();
+  await page.click('[data-act="share"]');
+  await page.waitForTimeout(150);
+  const url = page.url();
+  await page.goto('about:blank');
+  await page.goto(url);
+  await page.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
+  const c = await state();
+  await edit('pointMass', false);
+  const d = await state();
+  check('點質量預設改緯度後套用仍忽略碰撞，分享亦同', normal.collide && !normal.box && [a, b, c].every((s) => s.collide === false && s.box && s.orbit === a.orbit) && b.lat === 10 && c.lat === 10 && b.preset === null,
+    JSON.stringify([a, b, c].map((s) => [s.collide, s.box, s.lat, s.preset])));
+  check('取消「點質量」後套用恢復碰撞', d.collide === true && !d.box, `collide=${d.collide}`);
+  await page.click('[data-preset="chaotic_era"]');   // 還原成下一段分享測試的自訂初值
+  await page.fill('[data-key="mass.0"]', '1.25');
+  await page.click('[data-act="apply-foot"]');
+  await page.waitForTimeout(150);
+}
 
 // 6. 分享連結編碼與重載還原
 await page.click('[data-act="share"]');
@@ -286,14 +318,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   const s2 = await hud();
   check('改自轉與緯度後，地面星空使用同一個觀測者', Math.abs(g.ratio - 2) < 1e-6 && Math.abs(g.lat + 60) < 1e-6 && Math.abs(g.up - Math.sin(-Math.PI / 3)) < 1e-3, JSON.stringify(g));
   check('地面標示當地溫度與地面受照', /^當地 -?\d+ °C　地面受照 \d+\.\d\d×$/.test(s2.readout), s2.readout);
-  // NBody 尚無 collision 時手動設定，介面只看這個欄位
-  await page.evaluate(() => { const { sim } = window.trisolaris.debug; sim.collision = { i: 0, j: 1, t: sim.t }; });
-  await page.waitForTimeout(300);
-  const c1 = await hud(), t1 = await page.evaluate(() => window.trisolaris.debug.sim.t);
-  await page.waitForTimeout(300);
   await view('space');
-  const c2 = await hud(), t2 = await page.evaluate(() => window.trisolaris.debug.sim.t), ev = await page.evaluate(() => window.trisolaris.debug.telemetry.events.filter((e) => e.kind === 'collision').length);
-  check('太陽相撞：兩視角顯示、推演停止、事件一筆', [c1, c2].every((c) => c.era === '太陽 A 與太陽 B 相撞，推演停止' && !c.clock.includes('暫停')) && t1 === t2 && ev === 1, `${c1.era}｜${c1.clock}`);
   // 數值發散與相撞的文字分開：兩者都讓推演停住（broken），有相撞時說相撞
   const halt = async (hit) => {
     await page.click('[data-preset="chaotic_era"]');
@@ -317,6 +342,34 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   const d2 = await hud(), n2 = await page.evaluate(() => window.trisolaris.debug.telemetry.history.length);
   check('墜毀後儀表板保留墜毀前的值', d1.dash.startsWith('墜毀前') && d1.dash === d2.dash && !d1.dash.includes('照度 0.00') && n1 === n2 && !d1.readout.includes('°C'), `${d1.era}｜${d1.dash}｜歷史 ${n1} → ${n2}`);
   await page.click('[data-preset="chaotic_era"]');
+}
+
+// 7c-2. 真正的相撞，由畫面迴圈推進到相撞為止：隨機種子 18 由地面看；三日凌空由太空看（行星已先墜毀）。兩視角、儀表板、事件日誌說同一件事
+{
+  const seeded = (a) => () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  for (const [id, first, at, text] of [['random', 'ground', 1.258, '太陽 B 與太陽 C 相撞'], ['three_suns', 'space', 9.836, '太陽 A 與太陽 C 相撞']]) {
+    const cp = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    cp.on('pageerror', (e) => errs.push(`collision pageerror: ${e.message}`));
+    await cp.goto(`${BASE}/?scene=simulator&view=${first}#cfg=${encodeConfigHash({ ...buildPreset(id, seeded(18)), preset: null })}`);
+    await cp.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
+    await cp.evaluate((at) => { document.querySelector('[data-act="reset"]').click(); window.trisolaris.debug.advance(at - 0.03); }, at);
+    const before = await cp.evaluate(() => window.trisolaris.debug.sim.collision);
+    await cp.waitForFunction(() => window.trisolaris.debug.sim.collision, null, { timeout: 60000 });
+    const look = async () => { await cp.waitForTimeout(400); return cp.evaluate(() => { const D = window.trisolaris.debug, q = (s) => document.querySelector(s), run = q('[data-act="run"]');
+      return { view: D.view, t: D.sim.t, hit: D.sim.collision.t, running: D.running, era: q('#era').textContent, clock: q('#clock').textContent, readout: q('#readout').textContent, dash: q('[data-stat="temp-now"]').textContent, btn: run.textContent, title: run.title, off: run.disabled,
+        ev: D.telemetry.events.filter((e) => e.kind === 'collision').length, log: q('[data-log]').innerText, body: document.body.innerText, n: D.telemetry.history.length }; }); };
+    await cp.click('[data-tab="log"]');
+    const a = await look();
+    if (OUT) await cp.screenshot({ path: `${OUT}/collision_${id}_${first}.png` });
+    await cp.keyboard.press('KeyP');
+    await cp.keyboard.press('KeyV');
+    await cp.waitForFunction((v) => window.trisolaris.debug.view !== v, first, { timeout: 120000 });
+    const b = await look();
+    if (OUT) await cp.screenshot({ path: `${OUT}/collision_${id}_${b.view}.png` });
+    const same = (r) => r.era === `${text}，推演停止` && r.title === r.era && r.btn === '已停止' && r.off && !r.running && !r.clock.includes('暫停') && r.t === r.hit && Math.abs(r.t - at) < 0.01 && r.ev === 1 && r.log.split(text).length === 2 && !r.body.includes('發散');
+    check(`真正相撞（${id}）：兩視角、儀表板、事件日誌一致，推演停止`, !before && same(a) && same(b) && a.t === b.t && a.n === b.n && a.dash === b.dash, [a, b].map((r) => `${r.view} ${r.era}｜${r.clock}｜${r.readout.replace('\n', ' ')}｜${r.dash}｜${r.btn}｜事件 ${r.ev}`).join(' ‖ '));
+    await cp.close();
+  }
 }
 
 // 7d. 分享連結直接開在地表：第一次載入地表時，星空就使用組態的觀測者；太陽 A 被太陽 B 全遮，地面、儀表板扣掉同一份照度
