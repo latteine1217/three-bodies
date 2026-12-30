@@ -431,8 +431,9 @@ if (run('sky')) {
 
 // ---------------------------------------------------------------- 後製：停用 bloom
 if (run('bloom')) {
-  console.log('=== engine/post.js：bloom.enabled = false 時不可再疊加上一幀留下的 bloom（chaotic_era 幀 900 巨日）===');
-  const F = 900, W = 1280, H = 720;
+  console.log('=== engine/post.js：bloom.enabled = false 時不可再疊加上一幀留下的 bloom（chaotic_era 幀 2500 巨日）===');
+  // 幀 2500：巨日在畫面內。運鏡在 timeline.json 裡，重新匯出後巨日可能移出畫面（原本的幀 900 就是），那時下面的前提檢查會失敗，要改選別的幀
+  const F = 2500, W = 1280, H = 720;
   // 讀回幀 F：bloomOn 決定先以 bloom 開啟算一次（緩衝留下巨日輝光）；最後一次算圖時 bloom 停用與否由 bloomFinal 決定
   const grab = async (warm, bloomFinal) => {
     const ctx = await browser.newContext({ viewport: { width: W, height: H } });
