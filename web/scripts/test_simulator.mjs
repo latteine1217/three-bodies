@@ -1,11 +1,15 @@
 // 三體模擬器核心單元測試（零瀏覽器依賴）：預設軌道物理守恆、三日凌空偵測、觀測者參數、遙測統計、組態分享編解碼、
 // 紀元與溫度的一致性、日食減光、墜毀與太陽相撞。
+import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { NBody, STEP, DRIFT_LIMIT, T_RANGE, FIG8_PERIOD, luminosity, sunRadius, blackbody } from '../src/scenes/chaotic_era/nbody.js';
 import {
   PRESETS, CANONICAL_REF, buildPreset, parseSimInput, makeObserver,
   serializeConfig, deserializeConfig, encodeConfigHash, decodeConfigHash,
 } from '../src/scenes/simulator/presets.js';
-import { PERIODIC, SOURCES, periodicSuns } from '../src/scenes/simulator/periodic.js';
+import { PERIODIC, SOURCES, DATA_SOURCES, periodicSuns } from '../src/scenes/simulator/periodic.js';
+import { UNIT } from '../src/scenes/simulator/orbit_gallery.js';
+import { orbitDigest } from './orbit_digest.mjs';
 import { ERA_META, Telemetry, HABITABLE, HABITABLE_MARGIN, HOLD, sunFlux, groundEra, groundTempC } from '../src/scenes/simulator/telemetry.js';
 import { LiveSky, horizon, discOverlap, sunVisibility } from '../src/scenes/chaotic_era/live.js';
 import { surfaceGain } from '../src/scenes/chaotic_era/space.js';
@@ -74,7 +78,7 @@ for (const p of PRESETS) {
 for (const { id, T: period } of PERIODIC) {
   const [T, n, tol] = id === 'figure8' ? [FIG8_PERIOD, 5, 1e-5] : [period, 1, 1e-4];
   const cfg = buildPreset(id), sim = new NBody(cfg.init, cfg.params), x0 = sim.x.slice(0, 9), v0 = sim.v.slice(0, 9);
-  const still = v0.every((v) => Math.abs(v) < 1e-12);   // 自由落體解由靜止出發：起點附近的位移是時間的二次項（~1e-8），不需內插
+  const still = v0.every((v) => Math.abs(v) < 1e-5);   // 自由落體解由靜止（重新收斂過的為 ~1e-6）出發：起點附近的位移是時間的二次項（~1e-8），不需內插
   let best = Infinity, at = 0, inner = 0, peak = 0;
   const advance = sim.advance.bind(sim);
   sim.advance = (h) => { inner++; advance(h); };
@@ -94,12 +98,13 @@ for (const { id, T: period } of PERIODIC) {
   check(`週期解 ${id} 行星活過 3 個週期`, sim.crashed < 0 && !sim.ejected() && !sim.collision && sim.t >= 3 * T, `t = ${sim.t.toFixed(1)}`);
 }
 
-// 1b-2. 太陽維持週期軌道：3 個週期內（標示的 holds 不到 3 的依標示）位置誤差 ≤ 1e-3、能量漂移 ≤ 1e-6。
+// 1b-2. 太陽維持週期軌道：3 個週期內位置誤差 ≤ 1e-3、能量漂移 ≤ 1e-6；
+// holds ≤ 3 的只要求前 holds − 1 個週期，因為最後一個可維持的週期已在偏離途中（誤差 1e-3～0.1）。
 // 標示的 holds 與實際推演相符：第 holds 個週期誤差 ≤ 0.1，再下一個週期 > 0.1
 {
   const errorAt = (sim, x0, t) => Math.max(...x0.map((x, i) => Math.abs(sim.x[i] - (sim.t - t) * sim.v[i] - x)));
   for (const { id, T, holds } of PERIODIC) {
-    const cfg = buildPreset(id), sim = new NBody(cfg.init, cfg.params), x0 = sim.x.slice(0, 9), err = [0], n = Math.min(3, holds ?? 3), last = holds ? holds + 1 : n;
+    const cfg = buildPreset(id), sim = new NBody(cfg.init, cfg.params), x0 = sim.x.slice(0, 9), err = [0], n = holds <= 3 ? holds - 1 : 3, last = holds ? holds + 1 : n;
     let drift = 0;
     for (let k = 1; k <= last && !sim.collision; k++) {
       while (sim.t < k * T && !sim.collision) { sim.step(); if (k <= n) drift = Math.max(drift, Math.abs(sim.drift())); }
@@ -183,14 +188,18 @@ check('JSON 序列化往返一致', jsonRound.errors.length === 0 && jsonRound.p
 check('週期解 id 不重複且保留舊 id', new Set(PRESETS.map((p) => p.id)).size === PRESETS.length
   && ['figure8', 'moth1', 'butterfly1'].every((id) => PERIODIC.some((o) => o.id === id)), `${PERIODIC.length} 組`);
 const flaws = [];
-// 線性穩定的 5 組列在 Dmitrašinović et al. 2018 Table II；來源逐一對照原論文（Broucke 為資料集條目）。改動任何一項都要重新查證
-const STABLE = ['figure8', 'butterfly3', 'moth1', 'moth2', 'bumblebee'];
+// 線性穩定的前 5 組列在 Dmitrašinović et al. 2018 Table II，hs_60 出自 Hristov et al. 2026；來源逐一對照原論文（Broucke 為資料集條目）。改動任何一項都要重新查證
+const STABLE = ['figure8', 'butterfly3', 'moth1', 'moth2', 'bumblebee', 'hs_60'];
 const FROM = {
-  LL17: ['figure8', 'butterfly1', 'butterfly3', 'moth1', 'moth2', 'moth3', 'goggles', 'dragonfly', 'bumblebee', 'yinyang1'],
-  SD13: ['butterfly2', 'yarn'], B75: ['broucke_a1', 'broucke_a7', 'broucke_a11', 'broucke_r7'], LJL18: ['unequal_a2', 'unequal_b1'], LL19: ['freefall44'],
+  LL17: ['figure8', 'butterfly1', 'butterfly3', 'moth1', 'moth2', 'moth3', 'goggles', 'dragonfly', 'bumblebee', 'yinyang1', 'iia_4'],
+  SD13: ['butterfly2', 'yarn'], B75: ['broucke_a1', 'broucke_a7', 'broucke_a11', 'broucke_r7'], LJL18: ['unequal_a2', 'unequal_b1'], LL19: ['freefall44', 'freefall55'],
+  DHSS18: ['viii_8a'], HHT26: ['hs_60'], TBO26: ['unequal_r4'],
 };
+const FROM_TBO = ['viii_8a', 'iia_4', 'hs_60', 'unequal_r4', 'freefall55'];
 check('線性穩定的標示與來源對照', PERIODIC.filter((o) => o.stable).map((o) => o.id).join() === STABLE.join() && PERIODIC.every((o) => FROM[o.src]?.includes(o.id)) && Object.values(FROM).flat().length === PERIODIC.length
   && PERIODIC.every((o) => !(o.stable && o.holds)), PERIODIC.filter((o) => o.stable || !FROM[o.src]?.includes(o.id)).map((o) => `${o.id} ${o.src}`).join('、'));
+check('穩定性與數值來源的出處', PERIODIC.every((o) => (o.id === 'hs_60' ? o.stableSrc === 'HHT26' : !o.stableSrc))
+  && PERIODIC.filter((o) => o.data).map((o) => o.id).join() === FROM_TBO.join() && PERIODIC.every((o) => !o.data || DATA_SOURCES[o.data]), FROM_TBO.join('、'));
 for (const o of PERIODIC) {
   const cfg = buildPreset(o.id), { mass, pos, vel } = cfg.init;
   if (!SOURCES[o.src] || !o.at || !(o.T > 0)) flaws.push(`${o.id} 缺來源或週期`);
@@ -205,6 +214,28 @@ for (const o of PERIODIC) {
   }
 }
 check('週期解資料完整，分享連結與 JSON 可還原（含依名稱還原 collide: false）', flaws.length === 0, flaws.join('；') || `${PERIODIC.length} 組`);
+
+// 4a. 圖鑑的軌跡縮圖（orbit_paths.json）與初始條件同步；不符時重跑 scripts/build_orbit_paths.mjs
+{
+  const file = fs.readFileSync(new URL('../src/scenes/simulator/orbit_paths.json', import.meta.url)), paths = JSON.parse(file), bad = [];
+  let gap = 0;
+  for (const o of PERIODIC) {
+    const p = paths[o.id], { pos } = periodicSuns(o);
+    if (!p || p.suns.length !== 3) { bad.push(`${o.id} 缺軌跡`); continue; }
+    if (p.digest !== orbitDigest(o)) bad.push(`${o.id} 的初始條件改過，軌跡未重新產生`);
+    let edge = 0;
+    p.suns.forEach((s, i) => {
+      const q = [s[0], s[1]], start = [0, 1].map((k) => (pos[i][k] - p.center[k]) / p.half * UNIT);
+      if (s.length < 40 || Math.hypot(q[0] - start[0], q[1] - start[1]) > 1) bad.push(`${o.id} 太陽 ${'ABC'[i]} 起點不符`);
+      for (let k = 2; k < s.length; k++) { q[k % 2] += s[k]; edge = Math.max(edge, Math.abs(q[k % 2])); }
+      gap = Math.max(gap, Math.hypot(q[0] - s[0], q[1] - s[1]));
+    });
+    if (edge !== UNIT) bad.push(`${o.id} 沒有畫滿外框（${edge}）`);
+  }
+  const kb = zlib.gzipSync(file).length / 1024;
+  check('每組週期解都有軌跡縮圖，起點與初始條件一致', bad.length === 0 && Object.keys(paths).length === PERIODIC.length, bad.join('；') || `${PERIODIC.length} 組`);
+  check('軌跡縮圖首尾閉合（≤ 外框的 0.1%），gzip ≤ 200 KB', gap <= 2 && kb <= 200, `最大 ${gap.toFixed(1)} / ${2 * UNIT}，${kb.toFixed(0)} KB`);
+}
 
 // 4b. 推演所有預設到 t = 10：紀元名稱、溫度與畫面說同一件事
 const starsOf = (init) => ({ gain: init.mass.map((m, i) => luminosity(m, init.temp[i]) * CANONICAL_REF.fluxUnit), radius: init.mass.map(sunRadius) });
@@ -276,7 +307,7 @@ const circles = (sim) => {
     }
     (planet.host === null ? share : single).push([id, tel.summary().stablePct]);
   }
-  check('繞系統的週期解恆紀元佔比 ≥ 45%（舊分類最高 39%）', share.length === 12 && share.every(([, v]) => v >= 45), share.map(([id, v]) => `${id} ${v.toFixed(0)}`).join('、'));
+  check('繞系統的週期解恆紀元佔比 ≥ 45%（舊分類最高 39%）', share.length === 17 && share.every(([, v]) => v >= 45), share.map(([id, v]) => `${id} ${v.toFixed(0)}`).join('、'));
   check('繞單顆太陽的週期解全程恆紀元', single.length === 7 && single.every(([, v]) => v === 100), single.map(([id]) => id).join('、'));
   check('環繞三日的標示不與一般恆紀元來回切換', [...labels[1]].join() === '恆紀元・環繞三日' && [...labels[0]].join() === '恆紀元', labels.map((l) => [...l].join('／')).join('；'));
   check('溫暖時不標飛星', warm.length === 0, warm.slice(0, 3).join('、') || 'ok');

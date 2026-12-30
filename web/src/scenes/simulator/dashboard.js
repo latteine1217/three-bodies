@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { NAMES, DEFAULTS, blackbody } from '../chaotic_era/nbody.js';
 import { PLANET_COLOR } from '../chaotic_era/space.js';
 import { PRESETS, DEFAULT_OBSERVER, encodeConfigHash, serializeConfig, deserializeConfig } from './presets.js';
-import { SOURCES, STABILITY_SOURCE } from './periodic.js';
+import { SOURCES, DATA_SOURCES, STABILITY_SOURCE } from './periodic.js';
+import { createOrbitGallery } from './orbit_gallery.js';
 import { ERA_META } from './telemetry.js';
 import { SENS_RANGE } from '../../engine/player.js';
 
@@ -12,9 +13,8 @@ const fmt = (x) => String(+Number(x).toFixed(5));
 const SHORT = 560;   // 低於此高度（px）時，儀表板與觸控搖桿放不下同一側
 const hexRgb = (rgb) => `#${new THREE.Color(...rgb).getHexString()}`;
 
-// 預設分兩區：情境用按鈕並排；週期解數量多，用依族系分組的下拉選單（手機開啟系統選單），選了才顯示該解的資料
+// 預設分兩區：情境用按鈕並排；週期解數量多，用懸浮窗的軌跡縮圖挑選（orbit_gallery.js），選了才顯示該解的資料
 const SCENARIOS = PRESETS.filter((p) => !p.periodic), ORBITS = PRESETS.filter((p) => p.periodic);
-const FAMILIES = [...new Set(ORBITS.map((p) => p.periodic.family))];
 
 export function createSimulatorUI({
   onSelectPreset,
@@ -53,11 +53,8 @@ export function createSimulatorUI({
         </section>
 
         <section class="sim-sec sim-periodic">
-          <div class="sim-sec-head"><label for="sim-orbit">週期解</label></div>
-          <select id="sim-orbit" data-orbit>
-            <option value="" disabled selected>選擇週期解…</option>
-            ${FAMILIES.map((f) => `<optgroup label="${f}">${ORBITS.filter((p) => p.periodic.family === f).map((p) => `<option value="${p.id}">${p.name}</option>`).join('')}</optgroup>`).join('')}
-          </select>
+          <div class="sim-sec-head"><span id="sim-orbit-label">週期解</span></div>
+          <button type="button" id="sim-orbit" aria-haspopup="dialog" aria-labelledby="sim-orbit-label sim-orbit-name"><span data-orbit-thumb></span><span id="sim-orbit-name" data-orbit-name>選擇週期解…</span></button>
           <div class="sim-orbit-info" data-orbit-info hidden></div>
         </section>
 
@@ -160,15 +157,12 @@ export function createSimulatorUI({
   const css = document.createElement('style');
   css.textContent = `body.space .sim-look { display: none; }
     #sim-panel #sim-sens { padding: 0; accent-color: #e9a45a; }
-    #sim-orbit { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: #1a1c20; border: 1px solid #fff2; border-radius: 5px; padding: 6px 8px; cursor: pointer; }
-    #sim-orbit.on { border-color: #e9a45a; color: #ffd4a3; }
     .sim-orbit-info { margin-top: 6px; font-size: 11.5px; line-height: 1.6; }
     .sim-orbit-info[hidden] { display: none; }
     .sim-orbit-info b { font-weight: 600; font-variant-numeric: tabular-nums; }
     .sim-orbit-info a { color: inherit; }
     .sim-orbit-info .tag { margin-left: 10px; color: #9be8cd; }
     .sim-orbit-info small { display: block; font-size: 11px; opacity: 0.65; }
-    @media (pointer: coarse) { #sim-orbit { font-size: 16px; padding: 9px 8px; } }   /* 小於 16px 時 iOS 會在聚焦時放大頁面 */
     body.sim-dash-open { --pad-bottom: 216px; }
     @media (min-width: 901px) { body.sim-panel-open { --pad-right: 364px; } }
     @media (max-width: 900px) { body.sim-dash-open { --pad-bottom: 252px; } body.sim-panel-open #touch-pad { visibility: hidden; } }
@@ -200,7 +194,18 @@ export function createSimulatorUI({
   const dots = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-dot="${i}"]`));
   const minis = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-mini="${i}"]`));
   const presetBtns = [...panel.querySelectorAll('[data-preset]')];
-  const orbitSel = $('[data-orbit]'), orbitInfo = $('[data-orbit-info]');
+  const orbitInfo = $('[data-orbit-info]');
+  const gallery = createOrbitGallery({ presets: ORBITS, trigger: $('#sim-orbit'), onOpen: haltInput, onSelect: onSelectPreset });
+  // 開窗時中止已在進行的場景操作：showModal() 只擋得住之後才開始的輸入，按住的移動鍵、搖桿、游標鎖定與畫布上的拖曳都會繼續
+  let player = null;
+  const dragging = new Set();   // 在畫布上按下、尚未放開的 pointerId
+  viewCanvas.addEventListener('pointerdown', (e) => dragging.add(e.pointerId));
+  for (const t of ['pointerup', 'pointercancel']) addEventListener(t, (e) => dragging.delete(e.pointerId), true);
+  function haltInput() {
+    for (const pointerId of [...dragging]) viewCanvas.dispatchEvent(new PointerEvent('pointercancel', { pointerId, bubbles: true }));   // 太空鏡頭（OrbitControls）據此結束拖曳
+    player?.halt();
+    player?.controls.unlock();
+  }
   const runBtn = panel.querySelector('[data-act="run"]');
   const resetBtn = panel.querySelector('[data-act="reset"]');
   const applyBtns = [panel.querySelector('[data-act="apply"]'), panel.querySelector('[data-act="apply-foot"]')];
@@ -257,9 +262,6 @@ export function createSimulatorUI({
   for (const b of presetBtns) {
     b.onclick = () => onSelectPreset(b.dataset.preset);
   }
-  // 選單的 input 事件不往上傳：它不是初值編輯，否則面板會誤判為「有未套用的變更」
-  orbitSel.oninput = (e) => e.stopPropagation();
-  orbitSel.onchange = () => { onSelectPreset(orbitSel.value); orbitSel.blur(); };   // 移開焦點，WASD 才不會改選其他項
   for (const b of applyBtns) {
     b.onclick = () => onApply(readRaw());
   }
@@ -301,14 +303,14 @@ export function createSimulatorUI({
   function showPreset(id) {
     for (const b of presetBtns) b.setAttribute('aria-pressed', String(b.dataset.preset === id));
     const o = ORBITS.find((p) => p.id === id)?.periodic;
-    orbitSel.value = o ? id : '';
-    orbitSel.classList.toggle('on', !!o);
+    gallery.show(o ? id : null);
     orbitInfo.hidden = !o;
     if (!o) return;
-    const src = SOURCES[o.src];
-    orbitInfo.innerHTML = `週期 <b>${o.T.toFixed(2)}</b>${o.stable ? `<a class="tag" href="${STABILITY_SOURCE.url}" title="${STABILITY_SOURCE.cite}" target="_blank" rel="noopener">線性穩定</a>` : ''}
+    const src = SOURCES[o.src], data = DATA_SOURCES[o.data], stability = SOURCES[o.stableSrc] ?? STABILITY_SOURCE;
+    orbitInfo.innerHTML = `週期 <b>${o.T.toFixed(2)}</b>${o.stable ? `<a class="tag" href="${stability.url}" title="${stability.cite}" target="_blank" rel="noopener">線性穩定</a>` : ''}
       ${o.holds ? `<small>不穩定解，約 ${o.holds} 個週期後偏離</small>` : ''}
       <small>來源：<a href="${src.url}" title="${o.at}" target="_blank" rel="noopener">${src.cite}</a></small>
+      ${data ? `<small>數值：<a href="${data.url}" target="_blank" rel="noopener">${data.cite}</a>（<a href="${data.licenseUrl}" target="_blank" rel="noopener">${data.license}</a>）</small>` : ''}
       <small>點質量示範，忽略碰撞</small>`;
   }
 
@@ -371,7 +373,8 @@ export function createSimulatorUI({
   });
 
   // 轉視角靈敏度：地表載入後才有玩家。不是推演初值，事件不往上傳，以免面板誤判為「有未套用的變更」
-  function setPlayer(player) {
+  function setPlayer(p) {
+    player = p;
     const input = $('#sim-sens'), out = $('[data-sens]');
     const show = () => { out.textContent = `${player.sensitivity.toFixed(1)}×`; };
     $('.sim-look').hidden = false;

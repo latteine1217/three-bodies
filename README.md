@@ -10,7 +10,7 @@
 
 | 場景 | 內容 |
 |---|---|
-| 三體模擬器 | 即時三體軌道推演：19 組已知的三體週期解與 4 組情境預設、即時紀元儀表板與溫度／距離折線圖，一鍵切換太空與三體星寫實地表，支援連結分享與靜態網站部署 |
+| 三體模擬器 | 即時三體軌道推演：24 組已知的三體週期解與 4 組情境預設、即時紀元儀表板與溫度／距離折線圖，一鍵切換太空與三體星寫實地表，支援連結分享與靜態網站部署 |
 | 亂紀元 | 站在三體星地表看三顆太陽不規則升落；可切到太空視角，也可自訂三顆太陽即時推演（電影分鏡版） |
 | 人列計算機 | 秦始皇的三千萬大軍舉旗組成計算機；可走進方陣，親手對 8 位元加法器下令 |
 
@@ -90,12 +90,18 @@ npx vite                  # 開啟 dev server
 
 ### 週期解
 
-「參數」面板的「週期解」選單收錄 19 組已發表的三體週期解：8 字形、蝴蝶、飛蛾、護目鏡、蜻蜓、熊蜂、毛線團、陰陽、Broucke、不等質量與自由落體。選取後顯示週期與來源；標示「線性穩定」的是文獻明確列為穩定的解，沒有標示不代表不穩定。標示「不穩定解，約 N 個週期後偏離」的，是在模擬器中量到太陽能維持週期軌道的週期數；之後離開軌道是解本身的性質，推演會繼續。
+「參數」面板的「週期解」按鈕會開啟軌跡圖鑑，以縮圖挑選 24 組三體週期解：8 字形、蝴蝶、飛蛾、其他零角動量解、Broucke、不等質量與自由落體。其中「不等質量 R4」出自 Three Body Orbits 網站的研究筆記，未經正式論文發表，其餘出自已發表或公開於 arXiv 的論文。選取後顯示週期與來源；標示「線性穩定」的是文獻明確列為穩定的解，沒有標示不代表不穩定。標示「不穩定解，約 N 個週期後偏離」的，是在模擬器中量到太陽能維持週期軌道的週期數；之後離開軌道是解本身的性質，推演會繼續。
 
 這些解把太陽當成點質量，有些會靠近到小於太陽直徑，因此忽略碰撞與邊界收束。太陽近距離交會到超出數值精度時（能量漂移超過 1e-4），推演會停止並說明原因。初始條件在 `web/src/scenes/simulator/periodic.js`，以獨立的高精度積分驗證（在 `web/` 執行）：
 
 ```bash
 uv run --with scipy python scripts/verify_periodic.py
+```
+
+圖鑑的軌跡縮圖由同一份初始條件預先算好，存在 `web/src/scenes/simulator/orbit_paths.json`。修改初始條件或新增週期解後要重新產生（在 `web/` 執行；忘記時 `npm test` 會失敗）：
+
+```bash
+node scripts/build_orbit_paths.mjs
 ```
 
 ## 動態桌布
@@ -307,5 +313,5 @@ Python 腳本在專案根目錄以 `uv run python sim/<檔名>` 執行。Blender
 
 - 程式碼：[MIT](LICENSE)。
 - 貼圖與天空照片：來自 [Poly Haven](https://polyhaven.com/license)，CC0；人列計算機另用 [ambientCG](https://docs.ambientcg.com/license/) 的貼圖，也是 CC0。
-- 週期解的初始條件：取自 Ricky Reusser 整理的 [Periodic Three-Body Initial Conditions](https://observablehq.com/@rreusser/periodic-three-body-initial-conditions)，MIT，Copyright 2025 Ricky Reusser；授權全文與原始論文書目見 [periodic.LICENSE.txt](web/src/scenes/simulator/periodic.LICENSE.txt)。原始論文：Broucke & Boggs 1975、[Šuvakov & Dmitrašinović 2013](https://arxiv.org/abs/1303.0181)、[Li & Liao 2017](https://arxiv.org/abs/1705.00527)、[Li, Jing & Liao 2018](https://arxiv.org/abs/1709.04775)、[Li & Liao 2019](https://arxiv.org/abs/1805.07980)。
+- 週期解的初始條件：其中 5 組（第八序列、第二類 A4、Hristov 60、不等質量 R4、自由落體 F55）取自 [Three Body Orbits](https://www.threebodyorbits.com)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)；其餘取自 Ricky Reusser 整理的 [Periodic Three-Body Initial Conditions](https://observablehq.com/@rreusser/periodic-three-body-initial-conditions)，MIT，Copyright 2025 Ricky Reusser；授權全文與原始論文書目見 [periodic.LICENSE.txt](web/src/scenes/simulator/periodic.LICENSE.txt)。原始論文：Broucke & Boggs 1975、[Šuvakov & Dmitrašinović 2013](https://arxiv.org/abs/1303.0181)、[Li & Liao 2017](https://arxiv.org/abs/1705.00527)、[Li, Jing & Liao 2018](https://arxiv.org/abs/1709.04775)、[Li & Liao 2019](https://arxiv.org/abs/1805.07980)、[Dmitrašinović et al. 2018](https://arxiv.org/abs/1705.03728)、[Hristov, Hristova & Tanikawa 2026](https://arxiv.org/abs/2510.22802)；不等質量 R4 出自 Three Body Orbits 的[研究筆記](https://www.threebodyorbits.com/papers/new-unequal-mass-families-2026.html)。
 - 《三體》的名稱與設定屬原權利人所有，不在本專案的授權範圍內。
