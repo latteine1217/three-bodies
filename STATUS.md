@@ -241,6 +241,8 @@
   畫面：太空視角太陽亮度用行星處照度而非光度。不需要正則化或 IAS15（太陽有半徑，到不了奇異點）；REBOUND 為 GPL 不能併入。等使用者決定修正範圍。
 - 自由視角改版已併入 `main`（76a8708，未發布到 GitHub Pages）：見歷程「2026-12-30 模擬器地表改為自由視角」。待使用者試走（眼高緩衝的手感）與實體手機確認。
 
+- 動態桌布（`web/src/scenes/simulator/wallpaper*.js`，`npm run build:wallpaper`）已併入 `main`，見歷程「2026-12-30 動態桌布」。待使用者在 Plash 實際確認：加入本機檔案、被視窗遮住時是否停止、CPU 用量。
+
 **待使用者決定**
 - 人列計算機電路板版圖與調色是否定案（第 1 階段，預覽在 `renders/tv_preview/board/`）。
 - 人列計算機遠景幀 35~38 ms（目標 33 ms）：旗影改體積可省 1.5~2 ms，但遠景方陣旗影變平；是否只在即時瀏覽時簡化。
@@ -378,6 +380,12 @@
 - 使用者決定：線上版只有模擬器，首頁直接進入、不顯示選單，移除亂紀元電影版（取代 Phase 4 的「模擬器＋亂紀元」打包）；人列計算機原始碼一起公開；保留完整 git 歷史；
   程式碼採 MIT（`LICENSE`），素材為 CC0，《三體》的名稱與設定不在授權範圍。
 - `vite.config.js` 的 `__WITH_*__` 在編譯期移除部署版不含的場景，連同其 JS；電影版專用的 `timeline.json`、`orbits.*` 不輸出。部署版 40.84 → 39.12 MB。
+
+### 2026-12-30 動態桌布
+- 使用者決定用現成的 Plash 顯示網頁，不做自製 macOS app。已否決：自製 app（能運作但未完成，原始碼備份在 `~/.local/state/agent-team/runs/live-wallpaper-app-backup`）、
+  循環影片（要替換 Apple 空拍影片，非官方做法，且混亂軌道不能無縫循環）。
+- 產物是單一 HTML，JS 內嵌：WKWebView 以 `file://` 開啟時，外部 ES module 會被 CORS 擋下。WKWebView 重載 `file://` 頁面會清空 `window.name`，重試次數因此存在 `history.state`。
+- WKWebView 實測 29.7 fps；CPU（單核心 = 100%）WebContent 13.2%、GPU 程序 11.9%，被完全遮住時約 0%（審查修正前各量一次，非 Plash）。
 
 ### 2026-12-30 人列計算機劇照第 1 階段
 - 回歸檢查（2026-12-30，hc-regress）：人列計算機 4 支瀏覽器測試全過（figures 75、interact 82、look 82、render 118）。先前 interact 的 3 項 FAIL 是測試途中主 repo 合併觸發 Vite 重新載入，測試改為偵測重新載入即 ABORT；render bloom 前提改用亂紀元幀 2500（幀 900 在新運鏡下已無巨日）；`lod` phi 0° 在劇照版配色後為 5.1%（原 17.9%，取代「下一步」中的待修項）。人列計算機頁面不顯示太空切換鈕與沙盒按鈕。
