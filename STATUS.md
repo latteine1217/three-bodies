@@ -8,7 +8,7 @@
 
 | 場景 | 內容 | 現況 |
 |---|---|---|
-| 三體遊戲・亂紀元（`chaotic_era`） | 站在三體星地表看天空；太空視角；自訂三顆太陽的推演沙盒 | 影片 v2 使用者滿意（2026-12-30）；之後加了大氣光學與沙盒，影片未重錄 |
+| 三體遊戲・亂紀元（`chaotic_era`） | 站在三體星地表看天空；太空視角；自訂三顆太陽的推演沙盒 | 影片 v2 使用者滿意（2026-12-30）；之後加了大氣光學、原著細節與沙盒，影片未重錄 |
 | 三體遊戲・人列計算機（`human_computer`） | 秦始皇的三千萬大軍組成計算機，士兵舉旗運算 | 影片 v8 使用者認可（2026-12-29）；電視劇劇照三階段改版完成第 1 階段，未錄新片 |
 
 ## 結構
@@ -20,7 +20,7 @@
   `chunks` 分塊、`shaderlib` 貼圖與著色器片段）。
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
   可選 `view`、`hold`、`autoCamera`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
-- 亂紀元：`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築）、`space.js`（太空視角）、`sandbox.js`（沙盒面板與流程）、
+- 亂紀元：`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築、湖面）、`novel_fx.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space.js`（太空視角）、`sandbox.js`（沙盒面板與流程）、
   `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（沙盒的地面天象與自動鏡頭）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
   `shots.js`（事件時間與分鏡）、`labels.js`、`sky_hc.js`、`smoke_hc.js`、`horizon.js`、`ground_detail.js`、`weathering.js`（建築風化）、`figtex.js`（人物貼圖）。
@@ -68,11 +68,11 @@
 | `npm test` | 不需 | 依序執行下列五項：`test_circuit`、`test_hc_shots`、`test_ce_sky`、`test_ce_nbody`、`test_ce_live --node` |
 | `node scripts/test_circuit.mjs [--ascii]` | 不需 | 加法器電路：佈局、全部 131072 組輸入、轉態、示範門、確定性 |
 | `node scripts/test_hc_shots.mjs` | 不需 | 人列計算機分鏡：速度曲線符合宣告的 ease、呼吸雜訊、焦段、騎兵掠過步距、注視點滯後 |
-| `node scripts/test_ce_sky.mjs` | 不需 | 亂紀元天象：星空自轉、太陽擺放、大氣光學曲線、紀元名稱、分鏡、舊素材拒載（讀 `timeline.json`） |
+| `node scripts/test_ce_sky.mjs` | 不需 | 亂紀元天象：星空自轉、太陽擺放、大氣光學與原著動態曲線、紀元名稱、分鏡、舊素材拒載（讀 `timeline.json`） |
 | `node scripts/test_ce_nbody.mjs` | 不需 | 沙盒物理：守恆、週期解、收束折返、墜毀與甩出判定、輸入檢查 |
 | `node scripts/test_ce_live.mjs [--node \| DIR]` | `--node` 不需，其餘需要 | 沙盒的地面天象：與影片資料等價、調速、自動鏡頭；瀏覽器部分測兩視角共用時鐘、離開後還原、極端情況 |
 | `node scripts/test_hc_figures.mjs [glb 資料夾]` | 不需（需要 Blender，`BLENDER` 可指定路徑） | 人物、建築、鼓樓的 glb 幾何與貼圖 |
-| `node scripts/test_ce_look.mjs` | 需要 | 亂紀元外觀：太陽、巨日天空、星星、霜、熔岩、熱浪、地形、錄影效果、大氣光學 |
+| `node scripts/test_ce_look.mjs` | 需要 | 亂紀元外觀：太陽、巨日天空、星星、霜、熔岩、熱浪、地形、錄影效果、大氣光學與原著細節 |
 | `node scripts/test_ce_space.mjs [DIR]` | 需要（另需 `data/frames_dense.npz`、uv） | 太空視角：切換後地面不變、天體位置與模擬一致、快捷鍵、缺檔報錯 |
 | `node scripts/test_ce_sandbox.mjs [DIR]` | 需要 | 沙盒面板：目前時刻、輸入檢查、開始／暫停／重置、離開後還原、效能 |
 | `node scripts/test_hc_interact.mjs` | 需要 | 面板下令、準星點兵、行走碰撞、上大階梯與鼓樓 |
@@ -119,9 +119,9 @@
 
 ### 6. renders/ 現有成品（不進 git）
 - 影片：`web_chaotic_era_v2.mp4`（90 s，1080p30）、`web_human_computer_v8.mp4`（122 s，1080p30）。歷程中提到的其他影片與 PNG 序列都已刪除。
-- 場景檔：`pov_frames.blend`（現用）；`pov_frames_pre_ce.blend`、`pov_frames_pre_terrain.blend`、`pov_frames_pre_camera.blend`（各次改版前的備份）；
+- 場景檔：`pov_frames.blend`（現用）；`pov_frames_pre_ce.blend`、`pov_frames_pre_terrain.blend`、`pov_frames_pre_camera.blend`、`pov_frames_pre_novel.blend`（各次改版前的備份）；
   `human_computer.blend`（2026-12-27 的舊檔，匯出前要重建）。
-- 預覽：`ce_preview/`（atmo 大氣光學前後、live 地面即時、sandbox）、`tv_preview/board/`（劇照第 1 階段前後）、`v8_preview/`（assets、camera、final）。
+- 預覽：`ce_preview/`（atmo 大氣光學前後、novel 原著細節、live 地面即時、sandbox）、`tv_preview/board/`（劇照第 1 階段前後）、`v8_preview/`（assets、camera、final）。
 - 參考：`ref_tv_human_computer/`（使用者提供的 13 張劇照）。
 
 ## 亂紀元現況
@@ -129,7 +129,8 @@
   自轉 Ω = 11.78 rad/模擬單位（1.72 × 恆紀元公轉角速度 6.85），緯度 25°；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
 - **地形**：`terrain.py`（純 numpy、確定性）產生高度場：遠山三圈、±1536 m 水滴侵蝕的丘陵與台地、近景岩脊；地標處整平並留視線走廊（`terrain.PADS`，
   地標換方位時 build 會報錯）。網頁材質依坡度混合岩壁、龜裂地殼、積沙，溝與階的法線取自 `terrain_maps.bin`，熔岩沿同一張龜裂網。
-  地標是階梯金字塔與三座巨擺（擺週期 4 s，藝術化）。Blender 的 EEVEE 材質沒有同步。
+  地標含階梯金字塔（基座黑暗洞門、火炬與開放式青銅渾天儀／望遠鏡觀星台）、三座同步巨擺（擺週期 4 s，多股麻繩與地樁拉索，藝術化）、5 座厚石乾倉、溫控湖泊（水／結冰／龜裂乾泥）、近景枯樹與脫水人皮卷。Blender 的 EEVEE 材質沒有同步。
+- **原著動態細節**（`novel_fx.js`，各有 `opts` 開關）：嚴寒三階段降雪（水雪 → 乾冰片 → 藍白色氧氮雲母結晶）、恆紀元篝火與洞門火炬、酷熱湖泊水蒸氣雲。
 - **巨日天空**：日暈隨視半徑擴大，天空依照度與溫度去飽和偏暖白，揚塵隨溫度變濃；恆紀元白晝與日落維持藍天。
 - **大氣光學**（`sky.js`，由連續物理量驅動，各有 `opts` 開關）：降溫時的懸浮冰晶（22° 暈、幻日、光柱）與深度冰封的大氣塌縮（星點轉銳利）；巨日低仰角的折射壓扁、
   熱浪、日冕流線與炙烤後的煙雲、焦土底照；多日冷暖暮光；飛星前向散射微暈。沙盒的地面視角使用當下太陽的顏色。
@@ -218,13 +219,13 @@
 - 人列計算機電路板版圖與調色是否定案（第 1 階段，預覽在 `renders/tv_preview/board/`）。
 - 人列計算機遠景幀 35~38 ms（目標 33 ms）：旗影改體積可省 1.5~2 ms，但遠景方陣旗影變平；是否只在即時瀏覽時簡化。
 - 城樓光照是否改用 Blender 烘焙。
-- 亂紀元影片 v2 早於大氣光學，是否重錄。
+- 亂紀元影片 v2 早於大氣光學與原著細節，是否重錄。
 
 **待做**
 - 人列計算機劇照改版第 2 階段（建築）：觀台擴成東方樣式大金字塔（城樓留在頂上）、垛口、紅毯、羽扇。
 - 第 3 階段：近景士兵與文士重做（高冠、身形）、依新場景重排構圖、錄 v9。每階段先給使用者看預覽。
 - 錄 v9 前：鼓樓鏡（幀 1650）兩縷煙交叉成 X、收尾鏡煙太淡；調色定案後的窄縫閃爍重測。
-- GPU 空閒時的效能：劇照第 1 階段（負載下與 v8 交錯比較，中位數最多慢約 2%）、亂紀元地形與大氣光學之後的整幀時間。
+- GPU 空閒時的效能：劇照第 1 階段（負載下與 v8 交錯比較，中位數最多慢約 2%）、亂紀元地形、大氣光學與原著細節之後的整幀時間。
 - `test_hc_interact` 的「前進 3 s」改成依模擬時間判定。
 - Blender 的 EEVEE 預覽未同步網頁外觀（亂紀元地形仍是舊貼圖）。
 
@@ -323,6 +324,7 @@
   「目前時刻」的假設溫度（5400／3900／8000 K）使太陽 A、B 只有影片光度的 0.28、0.08 倍，巨日較暗：使用者決定維持。
 - **大氣光學**（aaa1c8c）：依第一部原著細節，維持寫實太陽、不做極光。1080p 交錯量測成本 f872 +0.06 ms、f1882 +0.48 ms、f2597 +0.51 ms。
   沙盒的地面視角改用即時太陽顏色（6163350）。
+- **原著細節**（42e2378、2350a6b）：依第一部原著補齊 C1（三座巨擺同步）、C2（嚴寒三階段降雪）、C4（恆紀元篝火）、C6（乾倉）、C7（溫控湖泊與蒸氣雲；1.6 m 眼高下湖面多在中景脊後，以蒸氣雲與高視角呈現）、C8（麻繩索、金字塔基座洞門火炬與開放式青銅觀星台）、C9（枯樹與脫水人皮卷）。1080p 交錯量測成本 f70 −0.66 ms、f1882 +0.22 ms、f2490 −0.09 ms。
 
 ### 2026-12-30 人列計算機劇照第 1 階段
 - 回歸檢查（2026-12-30，hc-regress）：人列計算機 4 支瀏覽器測試全過（figures 75、interact 82、look 82、render 118）。先前 interact 的 3 項 FAIL 是測試途中主 repo 合併觸發 Vite 重新載入，測試改為偵測重新載入即 ABORT；render bloom 前提改用亂紀元幀 2500（幀 900 在新運鏡下已無巨日）；`lod` phi 0° 在劇照版配色後為 5.1%（原 17.9%，取代「下一步」中的待修項）。人列計算機頁面不顯示太空切換鈕與沙盒按鈕。
