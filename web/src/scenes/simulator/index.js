@@ -44,6 +44,20 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const telemetry = new Telemetry();
   const groundState = newState();
   const speedSel = document.querySelector('#speed');
+  // 地表 CSM 陰影按需更新快取（僅互動模式逐燈設 autoUpdate，不配置暫存物件、不動全域 shadowMap）
+  const shadowCamWorld = new THREE.Matrix4();
+  const shadowCamProj = new THREE.Matrix4();
+  const shadowLightDir = new THREE.Vector3();
+  const matSame = (a, b) => {
+    const ae = a.elements, be = b.elements;
+    for (let i = 0; i < 16; i++) if (Math.abs(ae[i] - be[i]) > 1e-10) return false;
+    return true;
+  };
+  let shadowInited = false;
+  let shadowLit = false;
+  let shadowSunPrev = -1;
+  let shadowFrame = NaN;
+  canvas?.addEventListener?.('webglcontextrestored', () => { shadowInited = false; shadowLit = false; stale = true; });
 
   let curCfg = null;
   let sim = null;
@@ -303,7 +317,37 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       if (sim.crashed < 0 && !broken) live.settle(sim.x, sim.v, sim.t, acc);
       live.fill(groundState);
       ground.setFreeLens();
-      ground.applyState(groundState, clock * 30, ground.shouldEnv(stale));
+      const groundFrame = clock * 30;
+      ground.applyState(groundState, groundFrame, ground.shouldEnv(stale));
+      if (!RECORD) {
+        const lights = ground.csm.lights;
+        const sun = ground.getShadowSun();
+        const lit = groundState.energy[sun] > 0;
+        let needInit = !shadowInited;
+        if (!needInit) for (let i = 0; i < lights.length; i++) if (!lights[i].shadow.map) { needInit = true; break; }
+        const updateShadow = needInit || (lit && (
+          stale || !shadowLit || (running && !broken)
+          || sun !== shadowSunPrev
+          || groundFrame !== shadowFrame
+          || shadowLightDir.distanceToSquared(ground.csm.lightDirection) > 1e-20
+          || !matSame(shadowCamWorld, camera.matrixWorld)
+          || !matSame(shadowCamProj, camera.projectionMatrix)
+        ));
+        for (let i = 0; i < lights.length; i++) lights[i].shadow.autoUpdate = updateShadow;
+        if (updateShadow) {
+          shadowInited = true;
+          shadowLit = lit;
+          if (lit) {
+            shadowSunPrev = sun;
+            shadowFrame = groundFrame;
+            shadowLightDir.copy(ground.csm.lightDirection);
+            shadowCamWorld.copy(camera.matrixWorld);
+            shadowCamProj.copy(camera.projectionMatrix);
+          }
+        } else if (!lit) {
+          shadowLit = false;
+        }
+      }
       stale = false;
       ground.composer.render();
     }
