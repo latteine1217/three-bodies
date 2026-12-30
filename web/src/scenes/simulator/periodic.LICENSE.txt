@@ -1,5 +1,8 @@
 Periodic Three-Body Initial Conditions (data used in periodic.js)
 https://observablehq.com/@rreusser/periodic-three-body-initial-conditions
+License checked 2026-12-30 (notebook version 437): the notebook metadata at
+https://api.observablehq.com/document/@rreusser/periodic-three-body-initial-conditions
+states "license": "mit", "copyright": "Copyright 2025 Ricky Reusser".
 
 MIT License
 

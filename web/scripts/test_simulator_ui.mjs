@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { buildPreset, encodeConfigHash } from '../src/scenes/simulator/presets.js';
+import { PERIODIC, periodicSuns } from '../src/scenes/simulator/periodic.js';
 import { DEFAULTS } from '../src/scenes/chaotic_era/nbody.js';
 
 const BASE = process.env.HC_URL ?? 'http://localhost:5173';
@@ -129,13 +130,16 @@ const orbit = (pg) => pg.evaluate(() => {
     dirty: !document.querySelector('[data-act="apply-foot"]').hidden, pressed: document.querySelectorAll('[data-preset][aria-pressed="true"]').length };
 });
 const ids = await page.$$eval('[data-orbit] option:not([disabled])', (l) => l.map((o) => o.value));
-const missed = [];
+const missed = [], unlabeled = [];
 for (const id of ids) {
   await page.selectOption('[data-orbit]', id);
   const s = await orbit(page);
   if (s.preset !== id || s.selected !== id || s.contain || s.collide !== false || !s.point || !s.running || s.dirty || s.focused || s.pressed || !/週期 \d/.test(s.info) || !s.href) missed.push(id);
+  const { holds } = PERIODIC.find((o) => o.id === id);
+  if (holds ? !s.info.includes(`不穩定解，約 ${holds} 個週期後偏離`) : s.info.includes('不穩定')) unlabeled.push(id);
 }
 check('每一組週期解都能從選單套用，並顯示週期與來源', ids.length >= 12 && missed.length === 0, missed.join('、') || `${ids.length} 組`);
+check('不穩定的週期解標示可維持的週期數', unlabeled.length === 0 && PERIODIC.some((o) => o.holds), unlabeled.join('、') || `${PERIODIC.filter((o) => o.holds).length} 組有標示`);
 await page.selectOption('[data-orbit]', 'moth2');
 const o1 = await orbit(page);
 if (OUT) { await page.evaluate(() => window.trisolaris.debug.advance(3)); await page.waitForTimeout(300); await page.screenshot({ path: `${OUT}/periodic_desktop.png` }); }
@@ -402,6 +406,32 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
     check(`真正相撞（${id}）：兩視角、儀表板、事件日誌一致，推演停止`, !before && same(a) && same(b) && a.t === b.t && a.n === b.n && a.dash === b.dash, [a, b].map((r) => `${r.view} ${r.era}｜${r.clock}｜${r.readout.replace('\n', ' ')}｜${r.dash}｜${r.btn}｜事件 ${r.ev}`).join(' ‖ '));
     await cp.close();
   }
+}
+
+// 7c-3. 點質量模式的數值失效：自由落體 F27（Li & Liao 2019）在 t ≈ 15.45 交會到 7e-5。推演停在當下，畫面、按鈕、事件日誌說明原因，不能再繼續；重跑可恢復
+{
+  const s = periodicSuns({ m: [1, 0.8, 0.4], x: [[-0.5, 0], [0.5, 0], [0.0839240210, 0.3307729197]], v: [[0, 0], [0, 0], [0, 0]] });
+  const init = { mass: s.mass, temp: [5000, 3900, 6200], pos: [...s.pos, [2.2, 0, 0]], vel: [...s.vel, [0, 1, 0]] };
+  const fp = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  fp.on('pageerror', (e) => errs.push(`imprecise pageerror: ${e.message}`));
+  await fp.goto(`${BASE}/?scene=simulator#cfg=${encodeConfigHash({ init, params: { ...DEFAULTS, collide: false, contain: false }, observer: { spinScale: 1, latDeg: 25 }, preset: null })}`);
+  await fp.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
+  await fp.click('[data-tab="log"]');
+  const look = async () => { await fp.waitForTimeout(400); return fp.evaluate(() => { const D = window.trisolaris.debug, q = (s) => document.querySelector(s), run = q('[data-act="run"]');
+    return { t: D.sim.t, running: D.running, era: q('#era').textContent, btn: run.textContent, title: run.title, off: run.disabled, log: q('[data-log]').innerText, body: document.body.innerText }; }); };
+  await fp.evaluate(() => { document.querySelector('[data-act="reset"]').click(); window.trisolaris.debug.advance(15.4); });
+  const before = await look();
+  await fp.waitForFunction(() => !window.trisolaris.debug.running, null, { timeout: 60000 });
+  const a = await look();
+  if (OUT) await fp.screenshot({ path: `${OUT}/imprecise.png` });
+  await fp.keyboard.press('KeyP');
+  await fp.evaluate(() => window.trisolaris.debug.advance(0.5));
+  const b = await look(), text = '近距離交會超出數值精度';
+  const stopped = (r) => r.era === `${text}，推演停止` && r.title === r.era && r.btn === '已停止' && r.off && !r.running && r.log.split(text).length === 2 && !r.body.includes('發散');
+  await fp.click('[data-act="reset"]');
+  const again = await look();
+  check('數值失效時停止推演並說明原因，重跑可恢復', before.running && before.t < 15.45 && stopped(a) && stopped(b) && a.t === b.t && Math.abs(a.t - 15.4526) < 0.01 && again.running && !again.off && again.t < 15, `${a.era}｜t = ${a.t.toFixed(4)}｜${a.btn}｜重跑後 t = ${again.t.toFixed(2)}`);
+  await fp.close();
 }
 
 // 7d. 分享連結直接開在地表：第一次載入地表時，星空就使用組態的觀測者；太陽 A 被太陽 B 全遮，地面、儀表板扣掉同一份照度
