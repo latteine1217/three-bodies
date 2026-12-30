@@ -21,7 +21,7 @@
   `chunks` 分塊、`shaderlib` 貼圖與著色器片段）。
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
   可選 `view`、`hold`、`autoCamera`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
-- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 19 組週期解的初始條件與來源、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
+- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 24 組週期解的初始條件與來源、`orbit_gallery.js` 彈出式軌跡圖鑑、`orbit_paths.json` 預先算好的縮圖軌跡、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
 - 亂紀元：`ground.js`（地表場景、天空、CSM、原著地標與透明 `.gz` 載入，與模擬器共用）、`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築、湖面）、`novel_fx.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space.js`（太空舞台與資料播放）、`sandbox.js`（電影版內嵌沙盒）、
   `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與自動鏡頭）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
@@ -248,7 +248,7 @@
   Butterfly I 一週期不閉合（0.37）、Moth I 第 2 圈進混沌、原著預設與電影版 t ≈ 9 分歧；太陽重疊直接穿過（隨機預設 30 單位內 69%）；
   分享連結只存 5 位小數，結局可能不同。行星端：星空不隨自轉／緯度、巨日被標成「酷熱」、地面與儀表板兩套溫度與門檻、飛星以固定半徑反推、日食不減光。
   畫面：太空視角太陽亮度用行星處照度而非光度。不需要正則化或 IAS15（太陽有半徑，到不了奇異點）；REBOUND 為 GPL 不能併入。等使用者決定修正範圍。
-- 第一批物理修正已全部併入 `main`（sim-orbit、sim-sky、sim-periodic，2026-12-30）。週期解庫 19 組（Reusser MIT 整理＋原始論文；threebodyorbits.com 無可下載資料且授權矛盾，未使用）。新增紀元規則：繞整個系統且宜居為「恆紀元・環繞三日」、飛星須全球平均 ≤ −20 °C。sim-periodic 的審查發現已修正（見歷程「2026-12-30 週期解庫審查修正」）。待辦：尚未發布到 GitHub Pages；第二批（熱模型、可見光效率、第二陰影、天空、三日凌空重搜）未決定。
+- 第一批物理修正已全部併入 `main`（sim-orbit、sim-sky、sim-periodic，2026-12-30）。週期解庫 24 組（19 組為 Reusser MIT 整理＋原始論文，5 組取自 threebodyorbits.com，CC BY 4.0），見歷程「2026-12-31 週期解軌跡圖鑑」。新增紀元規則：繞整個系統且宜居為「恆紀元・環繞三日」、飛星須全球平均 ≤ −20 °C。sim-periodic 的審查發現已修正（見歷程「2026-12-30 週期解庫審查修正」）。待辦：尚未發布到 GitHub Pages；第二批（熱模型、可見光效率、第二陰影、天空、三日凌空重搜）未決定。
 - 自由視角改版已併入 `main`（76a8708，未發布到 GitHub Pages）：見歷程「2026-12-30 模擬器地表改為自由視角」。待使用者試走（眼高緩衝的手感）與實體手機確認。
 
 - 動態桌布：原生 macOS app（`wallpaper/`），已併入 `main`，見歷程「2026-12-30 動態桌布改為原生 app」。待使用者實際使用確認；播放 CPU 5~6%、記憶體 114 MB 未達目標（3%、80 MB）。
@@ -276,6 +276,14 @@
 - 沙盒的飛星判定（`sky.js` `flying()`）以固定太陽半徑 0.02 由視半徑反推距離；沙盒半徑隨質量改變，大質量太陽要更遠才算飛星。地面與太空判斷一致，暫不改。 模擬器依真實距離判斷，不受影響。
 
 ## 歷程
+
+### 2026-12-31 週期解軌跡圖鑑與新增 5 組（已併入 `main`，`4cfecd4`）
+- 使用者要求以懸浮窗展示軌跡供挑選，並從 threebodyorbits.com 選了 5 條：VIII.8.A、II.A.4、HS.60、自由落體 F55、不等質量 R4。
+- **更正**「2026-12-30 週期解預設庫」的授權判斷：該站 About 頁載明其計算的資料採 CC BY 4.0，可下載（`https://data.threebodyorbits.com/catalogue.json` 與 `/orbits/<key>.bin`）；「All rights reserved」指網站本身，前端程式碼不可抄用。主站 robots.txt 禁止爬 `/data/orbits/`，大量下載前先知會站方。
+- 初始條件為站方重新收斂的雙精度值，逐位照抄；獨立積分 24 組全數閉合。HS.60 推演 40 個週期誤差 ≤ 0.0093；其餘 4 組不穩定，標示可維持 2～4 個週期。
+- 改了 `periodic.js` 的初始條件後要在 `web/` 重跑 `node scripts/build_orbit_paths.mjs`，忘記時 `npm test` 會失敗。
+- 未做「軌道重播」模式：Simó 編舞解極不穩定，估計 344 條中只有 42 條撐得過一個週期，要收錄需先做重播。
+- 已知限制：太空視角拖曳後立刻開窗，鏡頭會因慣性再轉約 1.5 秒；修法是 `simulator/index.js` 傳入 `stage.stopInertia()`。UI 測試在機器高負載時偶有既有項目逾時。
 
 ### 2026-12-31 模擬器改用原生 WebGPU（第 1 階段）
 - `7488444` 已併入 `main`（agy 移植 `241c9b6`，審查 8 項修正與量測 `9378a43`）。三體模擬器只用 WebGPU，不支援時顯示原因，不退回 WebGL；亂紀元與人列計算機仍用 WebGL。錄影的運動模糊（`renderAccum`）留給第 2 階段。
