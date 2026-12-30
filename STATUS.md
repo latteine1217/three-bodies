@@ -8,7 +8,8 @@
 
 | 場景 | 內容 | 現況 |
 |---|---|---|
-| 三體遊戲・亂紀元（`chaotic_era`） | 站在三體星地表看天空；太空視角；自訂三顆太陽的推演沙盒 | 影片 v2 使用者滿意（2026-12-30）；之後加了大氣光學、原著細節與沙盒，影片未重錄 |
+| 三體模擬器（`simulator`） | 獨立即時三體軌道推演：經典與原著預設庫、紀元儀表板、太空與三體星寫實地表無縫切換、靜態網站部署版 | Phase 1、2、4 完成於 `feat/simulator` 分支（含 `dist-deploy` 41.3 MB 靜態打包） |
+| 三體遊戲・亂紀元（`chaotic_era`） | 站在三體星地表看天空；太空視角；自訂三顆太陽的推演沙盒 | 影片 v2 使用者滿意（2026-12-30）；大氣光學與原著細節已定案，暫不重錄影片 |
 | 三體遊戲・人列計算機（`human_computer`） | 秦始皇的三千萬大軍組成計算機，士兵舉旗運算 | 影片 v8 使用者認可（2026-12-29）；電視劇劇照三階段改版完成第 1 階段，未錄新片 |
 
 ## 結構
@@ -20,8 +21,9 @@
   `chunks` 分塊、`shaderlib` 貼圖與著色器片段）。
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
   可選 `view`、`hold`、`autoCamera`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
-- 亂紀元：`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築、湖面）、`novel_fx.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space.js`（太空視角）、`sandbox.js`（沙盒面板與流程）、
-  `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（沙盒的地面天象與自動鏡頭）。
+- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 7 組經典／原著預設與分享連結／JSON 編解碼、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
+- 亂紀元：`ground.js`（地表場景、天空、CSM、原著地標與透明 `.gz` 載入，與模擬器共用）、`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築、湖面）、`novel_fx.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space.js`（太空舞台與資料播放）、`sandbox.js`（電影版內嵌沙盒）、
+  `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與自動鏡頭）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
   `shots.js`（事件時間與分鏡）、`labels.js`、`sky_hc.js`、`smoke_hc.js`、`horizon.js`、`ground_detail.js`、`weathering.js`（建築風化）、`figtex.js`（人物貼圖）。
 - 素材：`web/public/common/`（天空查表、貼圖）、`web/public/scenes/<id>/`。
@@ -65,7 +67,10 @@
 
 | 指令 | dev server | 用途 |
 |---|---|---|
-| `npm test` | 不需 | 依序執行下列五項：`test_circuit`、`test_hc_shots`、`test_ce_sky`、`test_ce_nbody`、`test_ce_live --node` |
+| `npm test` | 不需 | 依序執行六項：`test_circuit`、`test_hc_shots`、`test_ce_sky`、`test_ce_nbody`、`test_ce_live --node`、`test_simulator` |
+| `node scripts/test_simulator.mjs` | 不需 | 三體模擬器核心：7 組預設守恆、三日凌空與雙星長恆紀元偵測、觀測者參數、URL hash／JSON 組態往返 |
+| `node scripts/test_simulator_ui.mjs [DIR]` | 需要 | 三體模擬器瀏覽器整合：選單入口、不預載地表大檔、圖表繪製、預設切換、輸入驗證、分享還原、按需載入地表、行動端收合 |
+| `npm run build:deploy` | 不需 | 打包精簡靜態部署版至 `web/dist-deploy/`（預設含模擬器＋亂紀元約 41.3 MB、單檔 < 19 MB；加 `-- --include-hc` 另包人列計算機） |
 | `node scripts/test_circuit.mjs [--ascii]` | 不需 | 加法器電路：佈局、全部 131072 組輸入、轉態、示範門、確定性 |
 | `node scripts/test_hc_shots.mjs` | 不需 | 人列計算機分鏡：速度曲線符合宣告的 ease、呼吸雜訊、焦段、騎兵掠過步距、注視點滯後 |
 | `node scripts/test_ce_sky.mjs` | 不需 | 亂紀元天象：星空自轉、太陽擺放、大氣光學與原著動態曲線、紀元名稱、分鏡、舊素材拒載（讀 `timeline.json`） |
@@ -121,7 +126,7 @@
 - 影片：`web_chaotic_era_v2.mp4`（90 s，1080p30）、`web_human_computer_v8.mp4`（122 s，1080p30）。歷程中提到的其他影片與 PNG 序列都已刪除。
 - 場景檔：`pov_frames.blend`（現用）；`pov_frames_pre_ce.blend`、`pov_frames_pre_terrain.blend`、`pov_frames_pre_camera.blend`、`pov_frames_pre_novel.blend`（各次改版前的備份）；
   `human_computer.blend`（2026-12-27 的舊檔，匯出前要重建）。
-- 預覽：`ce_preview/`（atmo 大氣光學前後、novel 原著細節、live 地面即時、sandbox）、`tv_preview/board/`（劇照第 1 階段前後）、`v8_preview/`（assets、camera、final）。
+- 預覽：`ce_preview/`（atmo 大氣光學前後、novel 原著細節、live 地面即時、sandbox）、`sim_preview/` 與 `sim_preview_deploy/`（三體模擬器桌面與行動端截圖）、`tv_preview/board/`（劇照第 1 階段前後）、`v8_preview/`（assets、camera、final）。
 - 參考：`ref_tv_human_computer/`（使用者提供的 13 張劇照）。
 
 ## 亂紀元現況
@@ -329,6 +334,13 @@
 - **大氣光學**（aaa1c8c）：依第一部原著細節，維持寫實太陽、不做極光。1080p 交錯量測成本 f872 +0.06 ms、f1882 +0.48 ms、f2597 +0.51 ms。
   沙盒的地面視角改用即時太陽顏色（6163350）。
 - **原著細節**（42e2378、2350a6b）：依第一部原著補齊 C1（三座巨擺同步）、C2（嚴寒三階段降雪）、C4（恆紀元篝火）、C6（乾倉）、C7（溫控湖泊與蒸氣雲；1.6 m 眼高下湖面多在中景脊後，以蒸氣雲與高視角呈現）、C8（麻繩索、金字塔基座洞門火炬與開放式青銅觀星台）、C9（枯樹與脫水人皮卷）。1080p 交錯量測成本 f70 −0.66 ms、f1882 +0.22 ms、f2490 −0.09 ms。
+
+### 2026-12-30 獨立三體模擬器（`feat/simulator`）
+- 使用者決定暫不重錄影片，保留選單架構並將專案改建為可公開部署的「三體模擬器」（Phase 1 → 2 → 4）。
+- **Phase 1**：將 `chaotic_era` 地表與太空舞台抽成共用模組（`ground.js`、`space.js` 的 `createSpaceStage`）；`shell.js` 支援非同步 `view.prepare` 與延遲掛載 `player`。新增置頂入口 `simulator`，啟動直接進入即時推演太空視角，切地表才按需載入並顯示進度條。
+- **Phase 2**：`presets.js` 內建 7 組預設（原著亂紀元、8 字形解、Moth I、Butterfly I、雙星＋遠星、三日凌空、隨機束縛）、行星自轉倍率與觀測緯度、URL `#cfg=` 分享與 JSON 匯出入；`telemetry.js`＋`dashboard.js` 提供即時紀元時間帶、溫度／太陽距離 Canvas2D 折線圖、最長恆紀元／主星易手統計與事件日誌。
+- **Phase 4**：`build_deploy.mjs`（`npm run build:deploy`）以 1024px JPEG q80 貼圖＋1024² `terrain_maps_1k.bin.gz`＋`scene.glb.gz` 產出 `web/dist-deploy/`（323 MB → 41.26 MB，最大單檔 18.84 MB < Cloudflare Pages 25 MB 上限）；`ground.js` 依前兩位元組 gzip magic（`0x1f 0x8b`）自動相容有無 `Content-Encoding: gzip` 的靜態主機；補齊行動端窄螢幕收合與單行底部列。
+- **驗證**：`npm test` 6 套全過、`test_ce_sandbox.mjs` 全過（md5 不變）、`test_simulator_ui.mjs` 於 dev server 與 `vite preview --outDir dist-deploy` 兩環境皆 14/14 PASS、0 console errors。
 
 ### 2026-12-30 人列計算機劇照第 1 階段
 - 回歸檢查（2026-12-30，hc-regress）：人列計算機 4 支瀏覽器測試全過（figures 75、interact 82、look 82、render 118）。先前 interact 的 3 項 FAIL 是測試途中主 repo 合併觸發 Vite 重新載入，測試改為偵測重新載入即 ABORT；render bloom 前提改用亂紀元幀 2500（幀 900 在新運鏡下已無巨日）；`lod` phi 0° 在劇照版配色後為 5.1%（原 17.9%，取代「下一步」中的待修項）。人列計算機頁面不顯示太空切換鈕與沙盒按鈕。

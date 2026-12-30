@@ -11,11 +11,19 @@ export function start(sc, { camera, renderer, initialFrame }) {
   let playing = true;
   let speed = 1;
   let cinematic = true;
-  const { player } = sc;
+  let player = sc.player ?? null;
   const slider = $('#time');
   slider.max = sc.frames;
   const playBtn = $('#play'), modeBtn = $('#mode'), speedSel = $('#speed');
   const help = $('#help');
+
+  const attachPlayer = (p) => {
+    player = p;
+    modeBtn.hidden = !player;
+    if (!player) return;
+    player.controls.addEventListener('lock', () => help.classList.add('dim'));
+    player.controls.addEventListener('unlock', () => help.classList.remove('dim'));
+  };
 
   const labelMode = () => {
     const s = cinematic ? '自由視角 (C)' : sc.autoCamera?.() ?? '電影鏡頭 (C)';
@@ -31,9 +39,9 @@ export function start(sc, { camera, renderer, initialFrame }) {
   };
   // C 鍵與 #mode 按鈕共用：太空視角與淡出期間鎖住，否則會在換場後凍結成自由視角、回地面時不是原本的電影鏡頭
   const toggleMode = () => { if (!inSpace && !target) setMode(!cinematic); };
-  // 太空／地面視角：畫面淡出到黑、換場、再淡入；時間軸不動。太空視角期間凍結第一人稱，回地面時停在原處
+  // 太空／地面視角：畫面淡出到黑、換場、再淡入；時間軸不動。若場景提供 view.prepare(next)，可於切入前按需載入素材
   const { view } = sc, viewBtn = $('#view-toggle'), canvas = $('#view');
-  let inSpace = view?.get() === 'space', target = inSpace, fade = 0;
+  let inSpace = view?.get() === 'space', target = inSpace, fade = 0, switching = false;
   const applyView = () => {
     inSpace = target;
     if (view.get() !== (inSpace ? 'space' : 'ground')) view.set(inSpace ? 'space' : 'ground');
@@ -45,9 +53,24 @@ export function start(sc, { camera, renderer, initialFrame }) {
     canvas.style.opacity = 1;
   };
   const labelView = () => { viewBtn.textContent = target ? '回到地面 (V)' : '從太空看 (V)'; };
-  const toggleView = () => {
-    if (!view) return;
-    target = !target;
+  const toggleView = async () => {
+    if (!view || switching) return;
+    const next = !target;
+    if (view.prepare) {
+      switching = true;
+      viewBtn.disabled = true;
+      try {
+        await view.prepare(next ? 'space' : 'ground');
+      } catch (e) {
+        switching = false;
+        viewBtn.disabled = false;
+        labelView();
+        throw e;
+      }
+      switching = false;
+      viewBtn.disabled = false;
+    }
+    target = next;
     labelView();
     clearTimeout(fade);
     canvas.style.opacity = 0;
@@ -63,16 +86,13 @@ export function start(sc, { camera, renderer, initialFrame }) {
 
   playBtn.onclick = () => setPlaying(!playing);
   modeBtn.onclick = toggleMode;
-  modeBtn.hidden = !player;
+  attachPlayer(player);
   speedSel.onchange = () => { speed = +speedSel.value; };
   slider.oninput = () => { frame = +slider.value; };
-  if (player) {
-    $('#view').addEventListener('click', () => { if (!cinematic && !inSpace) player.controls.lock(); });
-    player.controls.addEventListener('lock', () => help.classList.add('dim'));
-    player.controls.addEventListener('unlock', () => help.classList.remove('dim'));
-  }
+  $('#view').addEventListener('click', () => { if (!cinematic && !inSpace && player) player.controls.lock(); });
   addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;   // 場景面板的輸入框
+    if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
     if (e.code === 'KeyC') toggleMode();
     else if (e.code === 'KeyV') { if (!e.repeat) toggleView(); }
     else if (e.code === 'KeyP' && !sc.hold?.()) setPlaying(!playing);
@@ -83,7 +103,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
-    sc.composer.setSize(innerWidth, innerHeight);
+    sc.composer?.setSize(innerWidth, innerHeight);
     sc.onResize?.();
   });
 
@@ -110,6 +130,6 @@ export function start(sc, { camera, renderer, initialFrame }) {
   setMode(true);
   if (view) applyView();
   setPlaying(true);
-  sc.onShell?.({ setMode, isCinematic: () => cinematic });   // 讓場景面板能切換模式（例如點選鏡頭預設時改成自由視角）
+  sc.onShell?.({ setMode, isCinematic: () => cinematic, setPlayer: attachPlayer, toggleView });   // 讓場景面板能切換模式、補掛玩家與切換視角
   requestAnimationFrame(tick);
 }
