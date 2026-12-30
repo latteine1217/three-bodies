@@ -35,7 +35,7 @@ const LINGER = { crashed: 4, ejected: 6, broken: 0, timeout: 0 };   // 事件發
 const SUN_LOST = 8;              // 太陽離質心超過此距離視為甩出（預設的收束半徑 3~4.5，正常越界不到 1）
 
 export function endReason(sim, broken, elapsed) {
-  if (broken) return 'broken';
+  if (broken || sim.collision) return 'broken';   // 太陽相撞後 sim.t 停住，與發散一樣立即換組
   if (sim.crashed >= 0) return 'crashed';
   if (sim.ejected() || Math.max(...sim.radii()) > SUN_LOST) return 'ejected';
   return elapsed >= PLAY_LIMIT ? 'timeout' : null;

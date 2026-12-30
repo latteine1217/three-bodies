@@ -146,6 +146,12 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     for (let n = Math.round(span / STEP); acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
       for (let k = 0; k < sim.sub; k++) sim.step();
       if (!sim.x.every(Number.isFinite)) { broken = true; running = false; return; }
+      if (sim.collision) {   // 太陽相撞：停在接觸的瞬間，與數值發散一樣不能繼續
+        broken = true; running = false;
+        telemetry.step({ sim, stars, h: 0 });
+        pose();
+        break;
+      }
       acc -= sim.crashed < 0 ? live.step(sim.x, sim.v, sim.t, STEP) : ref.observer.omega * STEP;
       if (sim.steps % (SAMPLE * sim.sub)) continue;
       track.data.copyWithin(0, 12);

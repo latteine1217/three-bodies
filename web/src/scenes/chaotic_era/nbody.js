@@ -1,4 +1,4 @@
-// 推演沙盒的物理：3 顆太陽＋行星，PEFRL 四階辛積分＋Plummer 軟化＋邊界收束。零 three.js 依賴，可在 node 測。
+// 推演沙盒的物理：3 顆太陽＋行星，PEFRL 四階辛積分＋太陽接觸判定＋邊界收束。零 three.js 依賴，可在 node 測。
 // 移植自使用者的 three-bodies 專案（MIT）js/physics.js 與 js/blackbody.js，參數依本專案單位重新標定。
 // 單位與座標同 sim/simulate.py：G = 1、太陽質量 ~1、初始間距 ~1；x、y 為軌道面，z 向上。行星是無質量的試驗粒子。
 
@@ -8,15 +8,20 @@ const DRIFT = [XI, CHI, 1 - 2 * (CHI + XI), CHI, XI];
 const KICK = [(1 - 2 * LAMBDA) / 2, LAMBDA, LAMBDA, (1 - 2 * LAMBDA) / 2];
 
 export const R_SUN = 0.02;       // 質量 1 的太陽半徑（sim/sky.py）
-export const STEP = 1e-4;        // 基準步長。每次推演依質量再等分成 sub 份，推演期間固定（變步長會破壞辛性質）
-// 步長上限：最重一對太陽在軟化長度的自由落體時間 √(ε³/(m₁+m₂)) 的這個比例。三顆質量 10 靜止墜落近掠的能量漂移：
-// 比例 0.32 時 2e-2、0.16 時 1e-3、0.12 時 3e-4（原本固定 1e-4，等於 1.3，漂移 33 倍）
-const STEP_RATIO = 0.12;
+export const STEP = 1e-4;        // 基準步長：step() 每次前進 STEP / sub，推演期間固定
+// 步長對當下時間尺度的比例。固定步長時的尺度是最近允許距離 d 的自由落體時間 √(d³/(m₁+m₂))；
+// 質量 1 的太陽接觸距離 0.04，尺度 5.7e-3，因此 sub = 1
+const STEP_RATIO = 0.02;
+const MAX_SUB = 16;              // 極小質量的太陽半徑極小，等分超過此數時改用自適應步長，不讓整段推演都付最密步長的代價
+// 自適應時每個基準步長最多的內部步數。1×、60 fps 每幀 20 個基準步長，因此內部步數不超過 5000
+const MAX_INNER = 250;
+const PAIRS = [[0, 1], [0, 2], [1, 2]];
 const BURN = 1.75;               // 行星距太陽小於 1.75 倍半徑視為墜毀（simulate.py：R_BURN 0.035 / R_SUN 0.02）
 const R_LEAVE = 3;               // 離質心超過此距離（simulate.py 的 R_VIEW）且未受束縛、仍向外 → 被甩出
 
 export const DEFAULTS = {
-  soft: 0.005,        // Plummer 軟化長度：太陽半徑的 1/4，正常間距下對軌道的影響 ~1e-5
+  soft: 0,            // Plummer 軟化長度。0 是純牛頓引力；不為 0 時週期解不再閉合（0.005 時 Butterfly I 一週期差 0.37）
+  collide: true,      // 兩顆太陽距離小於半徑和即停止推演；false 為點質量，可任意接近，改用自適應步長
   contain: true,
   containR: 3,        // 收束半徑：與 simulate.py 的 R_VIEW 相同；原始資料的太陽整段都在圈內
   containK: 1,        // 彈簧強度 k：a = k·G·M_sys·(r − R)。M_sys = 3 時以速度 1.5 越界約再飛 0.9 單位才折返，看得出減速過程
@@ -29,8 +34,12 @@ export class NBody {
     this.p = { ...DEFAULTS, ...params };
     this.m = Float64Array.from([...init.mass, 0]);
     this.M = this.m[0] + this.m[1] + this.m[2];
-    const pair = this.M - Math.min(...init.mass);   // 最大的兩體質量和
-    this.sub = Math.max(1, Math.ceil(STEP / (STEP_RATIO * Math.sqrt(this.p.soft ** 3 / pair))));
+    const R = init.mass.map(sunRadius);
+    this.touch = PAIRS.map(([i, j]) => R[i] + R[j]);
+    const fall = Math.min(...PAIRS.map(([i, j], k) => Math.sqrt(this.touch[k] ** 3 / (this.m[i] + this.m[j]))), ...R.map((r, i) => Math.sqrt((BURN * r) ** 3 / this.m[i])));
+    const sub = Math.ceil(STEP / (STEP_RATIO * fall));
+    this.adaptive = !this.p.collide || !(sub <= MAX_SUB);   // 質量小到 fall 下溢為 0 或 NaN 時也走自適應
+    this.sub = this.adaptive ? 1 : sub;
     this.dt = STEP / this.sub;
     this.x = Float64Array.from(init.pos.flat());
     this.v = Float64Array.from(init.vel.flat());
@@ -40,6 +49,7 @@ export class NBody {
     this.steps = 0;
     this.dissipated = 0;    // 收束阻尼累計帶走的能量
     this.crashed = -1;      // 行星撞上的太陽編號
+    this.collision = null;  // 相撞的兩顆太陽 { i, j, t }；之後 step() 不再前進
     this.E0 = this.energy();
     // 漂移的分母：動能＋|位能|。總能量是兩者相消，接近拋物線軌道時 E0 ≈ 0，不能當分母；兩者皆下溢為 0 時取 1
     const ke = this.kinetic();
@@ -86,8 +96,37 @@ export class NBody {
     }
   }
 
+  // 前進一個 dt；相撞後不再前進
   step() {
-    const { x, v, a, m, damp, dt } = this, n = this.crashed < 0 ? 12 : 9;   // 墜毀後行星停在原處
+    if (this.collision) return;
+    this.steps++;
+    if (!this.adaptive) { this.advance(this.dt); return; }
+    // 每一步依當下狀態重選步長，並等分剩餘時間，恰好落在 dt 的整數倍
+    for (let left = this.dt, n = 2; n > 1 && !this.collision; left -= left / n) {
+      n = Math.max(1, Math.ceil(left / Math.max(this.stepSize(), this.dt / MAX_INNER) - 1e-9));
+      this.advance(left / n);
+    }
+  }
+
+  // 自適應步長：各對天體的 1/τ² = M/r³ + v²/r²（自由落體與掠過時間）取最短的 τ。
+  // 只看步首的 τ 時，接近與遠離的步長不對稱，能量誤差累積較快；除以 1 − h'/2 換成步中點的 τ，近似時間可逆
+  // （比例 0.04 時，掠過 1e-3 之後的能量誤差由 2.7e-7 降到 3.7e-8）。比例 0.02 時掠過途中最大 2.8e-7
+  stepSize() {
+    const { x, v, m, p } = this, e2 = p.soft * p.soft;
+    let q = 0, dq = 0;
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < (this.crashed < 0 ? 4 : 3); j++) {
+      const I = i * 3, J = j * 3, dx = x[J] - x[I], dy = x[J + 1] - x[I + 1], dz = x[J + 2] - x[I + 2];
+      const u = v[J] - v[I], w = v[J + 1] - v[I + 1], s = v[J + 2] - v[I + 2];
+      const r2 = dx * dx + dy * dy + dz * dz + e2, f = (m[i] + m[j]) / (r2 * Math.sqrt(r2)), c = (u * u + w * w + s * s) / r2;
+      if (f + c > q) { q = f + c; dq = -(dx * u + dy * w + dz * s) / r2 * (5 * f + 2 * c); }
+    }
+    const h = STEP_RATIO / Math.sqrt(q), dh = -0.5 * h * dq / q;
+    return h / (1 - 0.5 * dh);
+  }
+
+  // PEFRL 一步，步長 dt
+  advance(dt) {
+    const { x, v, a, m, damp } = this, n = this.crashed < 0 ? 12 : 9;   // 墜毀後行星停在原處
     for (let s = 0; s < 5; s++) {
       const c = DRIFT[s] * dt;
       for (let k = 0; k < n; k++) x[k] += c * v[k];
@@ -97,7 +136,10 @@ export class NBody {
       for (let k = 0; k < 9; k++) this.dissipated -= m[(k / 3) | 0] * damp[k] * d * (v[k] + 0.5 * d * a[k]);
       for (let k = 0; k < n; k++) v[k] += d * a[k];
     }
-    this.steps++;
+    if (this.p.collide) for (let k = 0; k < 3; k++) {
+      const [i, j] = PAIRS[k], I = i * 3, J = j * 3;
+      if (Math.hypot(x[I] - x[J], x[I + 1] - x[J + 1], x[I + 2] - x[J + 2]) < this.touch[k]) { this.collision = { i, j, t: this.t }; break; }
+    }
     if (this.crashed < 0) for (let i = 0; i < 3; i++) if (this.sunDistance(i) < BURN * sunRadius(m[i])) this.crashed = i;
   }
 
@@ -132,7 +174,10 @@ export class NBody {
     return [0, 3, 6].map((I) => Math.hypot(x[I] - c[0], x[I + 1] - c[1], x[I + 2] - c[2]));
   }
 
-  // 行星被甩出：在 R_LEAVE 之外、相對質心的能量為正（未受束縛）、仍在遠離
+  // 行星被甩出：在 R_LEAVE 之外、相對質心的能量為正、仍在遠離，且不受任何一顆太陽束縛
+  // （太陽自己飛出圈外時，繞著它的行星相對質心的能量也會為正）。
+  // 兩體能量 ≤ 0 只在該太陽的勢力範圍內（離它比它與最近鄰太陽間距的一半還近）才算束縛：飛遠的行星與某顆太陽的速度
+  // 碰巧接近時，兩體能量也會短暫為負。係數取 1/3 到 1 的結果相同（200 組隨機、30 單位）
   ejected() {
     if (this.crashed >= 0) return false;
     const { x, v, m, M } = this, c = this.centerOfMass();
@@ -141,7 +186,13 @@ export class NBody {
       const r = x[9 + k] - c[k], w = v[9 + k] - (m[0] * v[k] + m[1] * v[3 + k] + m[2] * v[6 + k]) / M;
       r2 += r * r; v2 += w * w; out += r * w;
     }
-    for (let i = 0; i < 3; i++) pot -= m[i] / this.sunDistance(i);
+    for (let i = 0; i < 3; i++) {
+      const I = i * 3, phi = m[i] / this.sunDistance(i);
+      const bound = 0.5 * ((v[9] - v[I]) ** 2 + (v[10] - v[I + 1]) ** 2 + (v[11] - v[I + 2]) ** 2) <= phi;
+      const near = Math.min(...[0, 3, 6].filter((J) => J !== I).map((J) => Math.hypot(x[I] - x[J], x[I + 1] - x[J + 1], x[I + 2] - x[J + 2])));
+      if (bound && this.sunDistance(i) < near / 2) return false;
+      pot -= phi;
+    }
     return r2 > R_LEAVE * R_LEAVE && out > 0 && 0.5 * v2 + pot > 0;
   }
 }
@@ -196,8 +247,10 @@ export function randomBound(rnd = Math.random) {
 
 // === 輸入檢查 ===
 export const NAMES = ['太陽 A', '太陽 B', '太陽 C', '三體星'];
-// 位置、速度與質量的上限是為了讓積分準確且每幀算得完（步長隨質量縮短），不是物理限制
-const LIMIT = { pos: 10, vel: 30, mass: 10 }, LABEL = { pos: '位置', vel: '速度' };
+// 位置、速度與質量的上限是為了讓積分準確且每幀算得完（步長隨質量縮短），不是物理限制。
+// 質量下限：接觸距離隨 m^0.8 縮小，但自適應步長有下限 STEP / MAX_INNER = 4e-7。兩顆太陽以速度上限對撞（相對速度 60）時每步走 2.4e-5，
+// 質量 0.001 的接觸距離 1.6e-4 是它的 6 倍以上；1e-4 只有 2.5e-5，會互相穿過而判定不到相撞
+const LIMIT = { pos: 10, vel: 30, mass: 10, minMass: 0.001 }, LABEL = { pos: '位置', vel: '速度' };
 const PARAMS = { containR: ['收束半徑', 0.5, 20], containK: ['收束強度', 0, 10], containDamp: ['收束阻尼', 0, 5] };
 const number = (s) => (String(s).trim() === '' ? NaN : Number(s));
 
@@ -205,7 +258,7 @@ const number = (s) => (String(s).trim() === '' ? NaN : Number(s));
 export function parseInput(raw) {
   const errors = [], bad = (key, msg) => { errors.push({ key, msg }); return NaN; };
   const read = (key, text, name, ok, hint) => { const x = number(text); return !Number.isFinite(x) ? bad(key, `${name}不是數字`) : ok(x) ? x : bad(key, `${name}${hint}`); };
-  const mass = raw.mass.map((s, i) => read(`mass.${i}`, s, `${NAMES[i]}的質量`, (x) => x > 0 && x <= LIMIT.mass, `要大於 0 且不超過 ${LIMIT.mass}`));
+  const mass = raw.mass.map((s, i) => read(`mass.${i}`, s, `${NAMES[i]}的質量`, (x) => x >= LIMIT.minMass && x <= LIMIT.mass, `要在 ${LIMIT.minMass} 到 ${LIMIT.mass} 之間`));
   const temp = raw.temp.map((s, i) => read(`temp.${i}`, s, `${NAMES[i]}的溫度`, (x) => x >= T_RANGE[0] && x <= T_RANGE[1], `要在 ${T_RANGE[0]} 到 ${T_RANGE[1]} K 之間`));
   const [pos, vel] = ['pos', 'vel'].map((f) => raw[f].map((row, i) => row.map((s, k) =>
     read(`${f}.${i}.${k}`, s, `${NAMES[i]}的${LABEL[f]} ${'xyz'[k]} `, (x) => Math.abs(x) <= LIMIT[f], `要在 ±${LIMIT[f]} 之間`))));
