@@ -6,7 +6,6 @@ __pycache__/
 web/node_modules/
 web/dist/
 web/dist-deploy/
-web/dist-wallpaper/
 wallpaper/build/
 
 # 產出物（可由腳本重建；renders 約 14 GB）

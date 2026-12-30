@@ -80,7 +80,7 @@ npx vite                  # 開啟 dev server
 
 ## 動態桌布
 
-把模擬器的太空視角當成 macOS 桌布：畫面在桌面圖示下方，涵蓋每個螢幕（含選單列後方），鏡頭緩慢環繞，行星墜毀、天體被甩出或播放滿 10 分鐘就淡出換下一組起始條件。需要 macOS 14 以上；建置需要 Node.js 與 Xcode 或 Command Line Tools，不需要準備素材。
+macOS 桌布 app：三個亮點拖著細長的軌跡，沿即時推演的三體軌道運行。每次都是新的隨機系統；有天體被甩出或近距交會讓數值不再可信時，淡出並換下一組。畫面在桌面圖示下方，涵蓋每個螢幕（含選單列後方）。需要 macOS 14 以上與 Apple 晶片；建置只需要 Xcode 或 Command Line Tools。
 
 ```bash
 wallpaper/build.sh
@@ -92,28 +92,23 @@ open wallpaper/build/ThreeBodyWallpaper.app
 | 選單 | 作用 |
 |---|---|
 | 暫停／繼續 | 暫停時保留靜止畫面 |
-| 下一組 | 立即換下一組；固定某一組時改為「重播這一組」 |
-| 起始條件 | 自動輪播，或固定某一組。會記住 |
+| 換一組 | 淡出後換一組新的隨機系統 |
+| 配色 | 餘燼（預設）、冰藍、墨金、單色、三色、紙本。立即套用，會記住 |
 | 速度 | 慢、標準、快（0.5、1、2 倍）。會記住 |
 | 登入時啟動 | 預設關閉。開啟前先把 app 移到固定位置（例如「應用程式」），之後不要搬動 |
 | 結束 | 關閉後恢復原本的桌布 |
 
-上限 30 fps。桌布完全被遮住、螢幕鎖定、睡眠或低耗電模式時停止繪製，之後自動繼續。
+跟隨螢幕更新率，上限 60 fps。桌布被遮住或只露出選單列後方、螢幕鎖定、睡眠或低耗電模式時停止推演與繪製，之後從停下的地方繼續。
 
-存下目前設定的畫面（播放到第 20 秒）後結束：
+不開視窗，直接存下一張畫面後結束：
 
 ```bash
-wallpaper/build/ThreeBodyWallpaper.app/Contents/MacOS/ThreeBodyWallpaper --snapshot out.png --after 20
+wallpaper/build/ThreeBodyWallpaper.app/Contents/MacOS/ThreeBodyWallpaper --snapshot out.png --after 20 --palette 冰藍 --seed 7
 ```
 
-app 內的網頁是單一檔案、不連網，由 `web/` 的 `npm run build:wallpaper` 產出 `web/dist-wallpaper/index.html`，也可直接用瀏覽器開啟預覽，網址參數可合用：
+`--after` 是播放秒數（預設 0），`--palette` 省略時用目前設定的配色，`--seed` 省略時隨機；同一個種子得到同一組軌道。平常執行時加 `--stats` 會每 10 秒印出幀數與掉幀數。
 
-| 參數 | 作用 |
-|---|---|
-| `?preset=figure8` | 固定同一組，結束後重播。可用 `chaotic_era`、`figure8`、`moth1`、`butterfly1`、`binary_distant`、`three_suns`、`random`（每次重播都是新的隨機解）；省略時輪播 |
-| `?speed=1` | 推演倍速，0.05~4，預設 0.5 |
-
-開發時以 `http://localhost:5173/?scene=simulator&wallpaper` 開啟同一畫面；測試用 `npm run test:wallpaper`。
+測試：`wallpaper/test.sh`。
 
 ## 操作：亂紀元與人列計算機共用
 

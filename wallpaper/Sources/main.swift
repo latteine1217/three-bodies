@@ -1,5 +1,6 @@
-// 三體動態桌布：每個螢幕一個桌面層視窗，內容是 app 內的桌布網頁（web/ 的 npm run build:wallpaper）。
-// 命令列：--snapshot <檔案.png> [--after <秒>]：存下播放到第幾秒的畫面後結束（預設 5 秒）。
+// 三體動態桌布：每個螢幕一個桌面層視窗，畫同一份即時推演的隨機三體。
+// 命令列：--snapshot <檔案.png> [--after <秒>] [--palette <名稱>] [--seed <整數>]：存下播放到第幾秒的畫面後結束。
+//         --stats：每 10 秒在標準輸出印出幀數與掉幀數。
 import AppKit
 import ServiceManagement
 
@@ -8,19 +9,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Hold { case user, locked, displaySleep, systemSleep, session, lowPower }
 
     private var windows: [CGDirectDisplayID: WallpaperWindow] = [:]
-    private var holds: Set<Hold> = [] { didSet { windows.values.forEach { $0.suspended = !holds.isEmpty } } }
-    private var presets: [Preset] = []
+    private var holds: Set<Hold> = [] { didSet { syncPause() } }
+    private var watcher: Timer?
     private var statusItem: NSStatusItem!
-    private var settings = Settings(preset: UserDefaults.standard.string(forKey: "preset"), speed: UserDefaults.standard.object(forKey: "speed") as? Double ?? 1) {
+    private let renderer: Renderer, engine: Engine
+    private var palette = Palette.named(UserDefaults.standard.string(forKey: "palette")) ?? Palette.all[0] {
         didSet {
-            UserDefaults.standard.set(settings.preset, forKey: "preset")
-            UserDefaults.standard.set(settings.speed, forKey: "speed")
-            windows.values.forEach { $0.apply(settings) }
+            UserDefaults.standard.set(palette.id, forKey: "palette")
+            windows.values.forEach { $0.palette = palette }
+        }
+    }
+    private var speed = UserDefaults.standard.object(forKey: "speed") as? Double ?? 1 {
+        didSet {
+            UserDefaults.standard.set(speed, forKey: "speed")
+            engine.rate = speed
         }
     }
 
+    init(renderer: Renderer) {
+        let supply = Supply(seed: UInt64.random(in: 0...UInt64.max))
+        self.renderer = renderer
+        engine = renderer.makeEngine(first: supply.first()) { supply.take() }
+        super.init()
+        supply.prepare()
+        if !Self.speeds.contains(where: { $0.ratio == speed }) { speed = 1 }
+        engine.rate = speed
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if !Self.speeds.contains(where: { $0.ratio == settings.speed }) { settings.speed = 1 }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "circles.hexagonpath", accessibilityDescription: "三體動態桌布")
         statusItem.menu = NSMenu()
@@ -47,6 +63,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hold(system, .init("com.apple.screenIsLocked"), .init("com.apple.screenIsUnlocked"), .locked)
         app.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [unowned self] _ in syncPower() }
         app.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [unowned self] _ in syncScreens() }
+        app.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [unowned self] _ in syncPause() }
+        // 切換 app 或 Space 時立即檢查，不等下一次輪詢
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [unowned self] _ in syncPause() }
+        }
+    }
+
+    /// 有共同的暫停原因時全部停止，否則各螢幕看桌面有沒有露出來。桌布連選單列後方都被完全蓋住時會收到通知，連輪詢也停；
+    /// 還露出一條時，其他視窗的移動沒有通知可用，所以每 0.5 秒查一次
+    private func syncPause() {
+        let active = holds.isEmpty && windows.values.contains { $0.occlusionState.contains(.visible) }
+        if active != (watcher != nil) {
+            watcher?.invalidate()
+            watcher = active ? Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [unowned self] _ in syncPause() } : nil
+            watcher?.tolerance = 0.1
+        }
+        let covers = active ? coveringRects() : []
+        for screen in NSScreen.screens {
+            guard let id = screen.displayID, let window = windows[id] else { continue }
+            let show = active && window.occlusionState.contains(.visible) && !isCovered(screen.visibleFrame, by: covers)
+            if show, windows.values.allSatisfy(\.paused) { engine.resume() }   // 全部停過之後第一個恢復的：不追趕
+            window.paused = !show
+        }
     }
 
     private func syncPower() {
@@ -57,23 +96,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func syncScreens() {
         var gone = windows
         for screen in NSScreen.screens {
-            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { continue }
+            guard let id = screen.displayID else { continue }
             if let window = gone.removeValue(forKey: id) {
-                window.setFrame(screen.frame, display: true)
+                window.fit(to: screen)
                 continue
             }
-            let window = WallpaperWindow(screen: screen, settings: settings)
-            window.suspended = !holds.isEmpty
-            window.onReady = { [unowned self] list in
-                presets = list
-                if let id = settings.preset, !list.contains(where: { $0.id == id }) { settings.preset = nil }   // 記住的那組在新版已移除：改回自動輪播
-            }
+            let window = WallpaperWindow(screen: screen, engine: engine, renderer: renderer, palette: palette)
+            if args.contains("--stats") { window.stats = FrameStats() }
             windows[id] = window
         }
         for (id, window) in gone {
             window.close()
             windows[id] = nil
         }
+        syncPause()
     }
 
     // MARK: 選單（每次打開時重建，狀態一律取當下的）
@@ -100,16 +136,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
         add(holds.contains(.user) ? "繼續" : "暫停", #selector(togglePause), to: menu)
-        // 固定某組時「下一組」仍是同一組，照實標示
-        add(settings.preset == nil || settings.preset == "random" ? "下一組" : "重播這一組", #selector(next), to: menu)
+        add("換一組", #selector(next), to: menu)
         menu.addItem(.separator())
 
-        let choices = submenu("起始條件")
-        add("自動輪播", #selector(choosePreset), checked: settings.preset == nil, to: choices)
-        choices.addItem(.separator())
-        for p in presets { add(p.name, #selector(choosePreset), checked: settings.preset == p.id, value: p.id, to: choices) }
+        let colors = submenu("配色")
+        for p in Palette.all { add(p.name, #selector(choosePalette), checked: palette.id == p.id, value: p.id, to: colors) }
         let pace = submenu("速度")
-        for s in Self.speeds { add(s.name, #selector(chooseSpeed), checked: settings.speed == s.ratio, value: s.ratio, to: pace) }
+        for s in Self.speeds { add(s.name, #selector(chooseSpeed), checked: speed == s.ratio, value: s.ratio, to: pace) }
         menu.addItem(.separator())
 
         add("登入時啟動", #selector(toggleLogin), checked: SMAppService.mainApp.status == .enabled, to: menu)
@@ -117,9 +150,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func togglePause() { if holds.remove(.user) == nil { holds.insert(.user) } }
-    @objc private func next() { windows.values.forEach { $0.next() } }
-    @objc private func choosePreset(_ item: NSMenuItem) { settings.preset = item.representedObject as? String }
-    @objc private func chooseSpeed(_ item: NSMenuItem) { settings.speed = item.representedObject as! Double }
+    @objc private func next() {
+        // 停止中沒有動畫可以淡出，直接換好並重畫；還沒準備好下一組時改為恢復後再換
+        if windows.values.allSatisfy(\.paused), engine.nextImmediately() { windows.values.forEach { $0.redraw() } } else { engine.next() }
+    }
+    @objc private func choosePalette(_ item: NSMenuItem) { palette = Palette.named(item.representedObject as? String)! }
+    @objc private func chooseSpeed(_ item: NSMenuItem) { speed = item.representedObject as! Double }
 
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp
@@ -133,28 +169,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
-}
-
-/// --snapshot：只開主螢幕一個視窗，不建立選單列圖示
-final class SnapshotDelegate: NSObject, NSApplicationDelegate {
-    private let url: URL, seconds: Double
-    private var window: WallpaperWindow?
-
-    init(url: URL, seconds: Double) { (self.url, self.seconds) = (url, seconds) }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let screen = NSScreen.main else { fail("沒有螢幕") }
-        window = WallpaperWindow(screen: screen, settings: Settings(preset: UserDefaults.standard.string(forKey: "preset"), speed: 1))
-        window!.onReady = { [unowned self] _ in
-            window!.onReady = nil
-            window!.snapshot(after: seconds, to: url) { [unowned self] error in
-                if let error { fail("快照失敗：\(error)") }
-                print(url.path)
-                exit(0)
-            }
-        }
-        Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { _ in fail("快照逾時") }
-    }
 }
 
 func fail(_ message: String) -> Never {
@@ -178,15 +192,25 @@ func option(_ name: String) -> String? {
     return args[i + 1]
 }
 
+if let path = option("--snapshot") {
+    guard let seconds = Double(option("--after") ?? "0"), seconds >= 0, seconds <= 36000 else { fail("--after 要是 0 到 36000 的秒數") }
+    guard let seed = option("--seed").map({ UInt64($0) }) ?? UInt64.random(in: 0...UInt64.max) else { fail("--seed 要是 0 以上的整數") }
+    let name = option("--palette") ?? UserDefaults.standard.string(forKey: "palette") ?? Palette.all[0].id
+    guard let palette = Palette.named(name) else { fail("沒有這個配色：\(name)。可用：\(Palette.all.map { "\($0.id)（\($0.name)）" }.joined(separator: "、"))") }
+    let screen = NSScreen.main, scale = screen?.backingScaleFactor ?? 2, size = screen?.frame.size ?? CGSize(width: 1470, height: 956)
+    do {
+        let shot = try Offscreen(seed: seed, width: Int(size.width * scale), height: Int(size.height * scale))
+        shot.run(seconds)
+        try shot.writePNG(palette, to: URL(fileURLWithPath: path))
+    } catch { fail("快照失敗：\(error)") }
+    print("\(path)（種子 \(seed)）")
+    exit(0)
+}
+
+guard acquireInstanceLock() else { fail("三體動態桌布已在執行") }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate: NSApplicationDelegate
-if let path = option("--snapshot") {
-    guard let seconds = Double(option("--after") ?? "5"), seconds >= 0, seconds <= 3600 else { fail("--after 要是 0 到 3600 的秒數") }
-    delegate = SnapshotDelegate(url: URL(fileURLWithPath: path), seconds: seconds)
-} else {
-    guard acquireInstanceLock() else { fail("三體動態桌布已在執行") }
-    delegate = AppDelegate()
-}
+let delegate: AppDelegate
+do { delegate = AppDelegate(renderer: try Renderer()) } catch { fail("無法使用 Metal：\(error)") }
 app.delegate = delegate
 app.run()

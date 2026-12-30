@@ -1,29 +1,29 @@
 import AppKit
-import WebKit
+import QuartzCore
 
-struct Preset: Equatable { let id, name: String }
+/// 一個螢幕的桌布視窗：Metal 圖層加上跟著該螢幕更新率的計時器。模擬與繪製資源由所有螢幕共用。
+/// 播放時的 CPU 幾乎都花在系統送出畫布的流程，與畫了什麼無關。試過自備 IOSurface 直接當圖層內容：兩張會隔幀才畫，
+/// 三張多 22 MB 且偶爾掉幀，CPU 沒有明顯較低
+final class WallpaperWindow: NSWindow {
+    private static let maxFrameRate: Float = 60
+    private let layer = CAMetalLayer()
+    private let engine: Engine, renderer: Renderer
+    private var link: CADisplayLink?
+    private var zoom = Zoom()
+    var palette: Palette { didSet { if paused { draw(0) } } }
+    var stats: FrameStats?
 
-/// 選單的選擇，所有螢幕共用
-struct Settings { var preset: String?; var speed: Double }
+    /// 停止計時器與繪製，保留靜止畫面
+    var paused = true {
+        didSet {
+            guard paused != oldValue else { return }
+            link?.isPaused = paused
+            stats?.pause()
+        }
+    }
 
-/// 一個螢幕的桌布視窗。網頁畫好第一幀之前（含當掉後重新載入期間）完全透明，露出使用者原本的桌布。
-final class WallpaperWindow: NSWindow, WKNavigationDelegate, WKScriptMessageHandler {
-    private static let page = Bundle.main.url(forResource: "index", withExtension: "html")!
-    private let webView: WKWebView
-    private var settings: Settings
-    private var ready = false
-    private var failures = 0
-    private var retry: Timer?
-    private var occlusion: NSObjectProtocol?
-    var onReady: (([Preset]) -> Void)?
-    /// 整個 app 共同的暫停原因（使用者、鎖定、睡眠、低耗電）；被遮住則由各視窗自行判斷
-    var suspended = false { didSet { syncPause() } }
-
-    init(screen: NSScreen, settings: Settings) {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        webView = WKWebView(frame: NSRect(origin: .zero, size: screen.frame.size), configuration: config)
-        self.settings = settings
+    init(screen: NSScreen, engine: Engine, renderer: Renderer, palette: Palette) {
+        (self.engine, self.renderer, self.palette) = (engine, renderer, palette)
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
 
         // 系統桌布在 desktopWindow 這一層以下，桌面圖示在它上方 20 層
@@ -35,18 +35,26 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate, WKScriptMessageHand
         canHide = false
         isExcludedFromWindowsMenu = true
         animationBehavior = .none
-        backgroundColor = .black
-        alphaValue = 0
+        backgroundColor = NSColor(red: CGFloat(palette.background.x), green: CGFloat(palette.background.y), blue: CGFloat(palette.background.z), alpha: 1)
 
-        webView.autoresizingMask = [.width, .height]
-        webView.underPageBackgroundColor = .black
-        webView.navigationDelegate = self
-        config.userContentController.add(self, name: "wallpaper")   // 強引用 self，close() 時移除
-        contentView = webView
-        occlusion = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: self, queue: .main) { [weak self] _ in self?.syncPause() }
-        setFrame(screen.frame, display: true)
+        layer.device = renderer.device
+        layer.pixelFormat = Renderer.pixelFormat
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        layer.framebufferOnly = true
+        layer.isOpaque = true
+        layer.maximumDrawableCount = 2   // 每張全螢幕畫布約 22 MB，用最少的張數
+        let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        view.layer = layer               // 先設 layer 再設 wantsLayer：由這裡提供圖層，AppKit 不另建畫布
+        view.wantsLayer = true
+        contentView = view
+        fit(to: screen)
         orderFrontRegardless()
-        load()
+
+        link = view.displayLink(target: self, selector: #selector(tick))
+        link!.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: Self.maxFrameRate, preferred: Self.maxFrameRate)
+        link!.isPaused = true
+        link!.add(to: .main, forMode: .common)   // common：打開選單時也繼續動
+        draw(0)
     }
 
     override var canBecomeKey: Bool { false }
@@ -55,85 +63,54 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate, WKScriptMessageHand
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
     override func close() {
-        retry?.invalidate()
-        if let occlusion { NotificationCenter.default.removeObserver(occlusion) }
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "wallpaper")
+        link?.invalidate()   // 計時器強引用 self
+        link = nil
         super.close()
     }
 
-    // MARK: 操作（網頁還沒準備好時只記住設定，準備好後一次套用）
-
-    func apply(_ new: Settings) {
-        settings = new
-        guard ready else { return }
-        call("setPreset", settings.preset.map { "'\($0)'" } ?? "null")
-        call("setSpeed", "\(settings.speed)")
+    func fit(to screen: NSScreen) {
+        let size = CGSize(width: screen.frame.width * screen.backingScaleFactor, height: screen.frame.height * screen.backingScaleFactor)
+        if frame != screen.frame { setFrame(screen.frame, display: false) }
+        guard layer.drawableSize != size else { return }
+        layer.contentsScale = screen.backingScaleFactor
+        layer.drawableSize = size
+        if paused, link != nil { draw(0) }
     }
 
-    func next() { if ready { call("next", "") } }
+    /// 停止期間換組或換配色後重畫一幀
+    func redraw() { draw(0) }
 
-    private func syncPause() {
-        if ready { call("setPaused", "\(suspended || !occlusionState.contains(.visible))") }
+    @objc private func tick(_ link: CADisplayLink) {
+        stats?.record(link)
+        draw(engine.advance(to: link.targetTimestamp))
     }
 
-    private func call(_ function: String, _ argument: String) {
-        // 末尾的 0：不把函式回傳值傳回來
-        webView.evaluateJavaScript("window.trisolaris.wallpaper.\(function)(\(argument)); 0") { _, error in
-            if let error { NSLog("%@(%@) 失敗：%@", function, argument, "\(error)") }
+    private func draw(_ dt: Double) {
+        autoreleasepool {
+            guard let drawable = layer.nextDrawable() else { stats?.skip(); return }
+            zoom.update(dt, engine.positions, aspect: layer.drawableSize.width / layer.drawableSize.height, generation: engine.generation)
+            renderer.draw(engine, zoom: zoom, palette: palette, to: drawable.texture, present: drawable)
         }
     }
+}
 
-    // MARK: 載入與恢復
+/// --stats：每 10 秒印出幀數與掉幀數：回呼晚到而錯過的，加上拿不到畫布的
+final class FrameStats {
+    private var last: Double?, start = 0.0, frames = 0, dropped = 0
 
-    private func load() {
-        var url = URLComponents(url: Self.page, resolvingAgainstBaseURL: false)!
-        if let preset = settings.preset { url.queryItems = [URLQueryItem(name: "preset", value: preset)] }
-        webView.loadFileURL(url.url!, allowingReadAccessTo: Self.page)
-    }
+    func pause() { last = nil; frames = 0; dropped = 0 }
 
-    /// 網頁程序當掉或載入失敗：重新載入，連續失敗時間隔加倍（1 秒到 1 分鐘）。WebGL 失敗由網頁自己重載
-    private func recover(_ why: String) {
-        ready = false
-        alphaValue = 0
-        let delay = min(pow(2, Double(failures)), 60)
-        failures += 1
-        NSLog("%@，%.0f 秒後重新載入", why, delay)
-        schedule(after: delay) { [weak self] in self?.load() }
-    }
+    func skip() { dropped += 1 }
 
-    private func schedule(after delay: TimeInterval, _ body: @escaping () -> Void) {
-        retry?.invalidate()
-        retry = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in body() }
-    }
-
-    /// 唯一的訊息：第一幀已畫好，內容是起始條件清單。網頁自行重載後也會再送一次
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let list = message.body as? [[String: String]] else { return }
-        ready = true
-        alphaValue = 1
-        schedule(after: 60) { [weak self] in self?.failures = 0 }   // 穩定執行一分鐘才算恢復，避免一載入就當掉時不斷重試
-        onReady?(list.compactMap { p in p["id"].flatMap { id in p["name"].map { Preset(id: id, name: $0) } } })
-        apply(settings)
-        syncPause()
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { recover("網頁程序結束") }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        recover("載入失敗：\(error.localizedDescription)")
-    }
-
-    // MARK: 快照
-
-    /// 直接推進 seconds 秒（不必等待，也不受視窗被遮住影響）並存成 PNG
-    func snapshot(after seconds: Double, to url: URL, done: @escaping (Error?) -> Void) {
-        webView.evaluateJavaScript("window.trisolaris.wallpaper.setPaused(true); window.trisolaris.debug.advance(\(seconds)); 0") { [webView] _, error in
-            if let error { return done(error) }
-            webView.takeSnapshot(with: nil) { image, error in
-                guard let tiff = image?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
-                    return done(error ?? CocoaError(.fileWriteUnknown))
-                }
-                do { try png.write(to: url); done(nil) } catch { done(error) }
-            }
-        }
+    func record(_ link: CADisplayLink) {
+        let now = link.timestamp, period = link.targetTimestamp - link.timestamp
+        guard let last else { (self.last, start) = (now, now); return }
+        self.last = now
+        frames += 1
+        dropped += max(Int(((now - last) / period).rounded()) - 1, 0)
+        guard now - start >= 10 else { return }
+        print(String(format: "%.1f fps，%d 幀，掉 %d 幀", Double(frames) / (now - start), frames, dropped))
+        fflush(stdout)
+        (start, frames, dropped) = (now, 0, 0)
     }
 }
