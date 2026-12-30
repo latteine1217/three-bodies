@@ -27,6 +27,8 @@ await page.goto(url);
 await page.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 180000 })
   .catch((e) => { console.log(errors.join('\n')); throw e; });
 console.log(`=== ready in ${((Date.now() - t0) / 1000).toFixed(1)} s; GPU: ${await page.evaluate(() => {
+  const B = window.trisolaris.backend;
+  if (B.isWebGPUBackend) return `WebGPU ${B.adapterInfo?.vendor ?? ''} ${B.adapterInfo?.architecture ?? ''}`;
   const gl = document.querySelector('#view').getContext('webgl2'); const d = gl.getExtension('WEBGL_debug_renderer_info');
   return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'unknown'; })} ===`);
 

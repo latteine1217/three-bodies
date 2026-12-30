@@ -45,7 +45,7 @@ if (!entry) {
   document.title = sc.title;
   document.querySelector('#title').textContent = sc.title;
   sc.update(eng.startFrame, true, 0);
-  document.body.classList.add('ready');
+  if (!eng.deviceLost) document.body.classList.add('ready');
 
   window.trisolaris = {
     frames: sc.frames,
@@ -67,6 +67,6 @@ if (!entry) {
   };
   if (!eng.record) {
     const shell = await import('./engine/shell.js');
-    shell.start(sc, { camera: eng.camera, renderer: eng.renderer, initialFrame: eng.startFrame });
+    shell.start(sc, { camera: eng.camera, renderer: eng.renderer, initialFrame: eng.startFrame, isStopped: () => !!eng.deviceLost });
   }
 }

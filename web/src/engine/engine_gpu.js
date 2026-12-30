@@ -19,7 +19,9 @@ export async function createWebGPUEngine() {
   const H = record ? +(params.get('h') || 1080) : innerHeight;
 
   const status = document.querySelector('#loading');
-  const say = (s) => { if (status) status.textContent = s; };
+  let deviceLost = false;
+  // 裝置中斷後保留中斷訊息，不讓還在進行的載入進度蓋掉
+  const say = (s) => { if (status && !deviceLost) status.textContent = s; };
 
   if (typeof navigator === 'undefined' || !navigator.gpu) {
     failWebGPU(isSecureContext ? '此瀏覽器未提供 navigator.gpu（WebGPU）' : '目前頁面非安全來源（請使用 https 或 localhost）');
@@ -62,13 +64,14 @@ export async function createWebGPUEngine() {
   };
   device.addEventListener?.('uncapturederror', onUncapturedError);
 
-  const deviceLostListeners = new Set();
+  // 原本的 handler 會記錄錯誤並讓 renderer 之後的 render 直接返回，必須保留；main.js 與 shell.js 依 deviceLost 停止啟動與更新
+  const onDeviceLost = renderer.onDeviceLost;
   renderer.onDeviceLost = (info) => {
-    const msg = info?.message || info?.reason || 'unknown';
-    console.error(`[WebGPU device lost] ${msg}`);
-    say(`WebGPU 裝置中斷（${msg}），請重新整理頁面。`);
+    onDeviceLost.call(renderer, info);
+    if (deviceLost) return;
+    say(`WebGPU 裝置中斷（${info?.message || info?.reason || 'unknown'}），請重新整理頁面。`);
+    deviceLost = true;
     document.body.classList.remove('ready');
-    for (const fn of deviceLostListeners) fn(info);
   };
 
   renderer.setPixelRatio(record ? 1 : Math.min(devicePixelRatio, 1.5));
@@ -108,6 +111,6 @@ export async function createWebGPUEngine() {
     isWebGPU: true,
     backendInfo,
     gpuSync,
-    onDeviceLost: (fn) => { deviceLostListeners.add(fn); return () => deviceLostListeners.delete(fn); },
+    get deviceLost() { return deviceLost; },
   };
 }

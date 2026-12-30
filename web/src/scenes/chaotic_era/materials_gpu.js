@@ -3,23 +3,24 @@
 // 並提供場景級空氣透視＋近地沙塵 fogNode（scene.fogNode）。
 import * as THREE from 'three/webgpu';
 import {
-  Fn, wgsl, wgslFn, uniform, attribute, varying, float, int, vec2, vec3, vec4, dot, cross, exp, pow,
+  Fn, fract, sin, wgsl, wgslFn, uniform, attribute, varying, float, int, vec2, vec3, vec4, dot, cross, exp, pow,
   max, min, mix, clamp, abs, sqrt, sign, smoothstep, step, reflect, dFdx, dFdy, fwidth,
-  texture, cubeTexture, fog, If, positionGeometry, normalGeometry, positionWorld, normalWorld,
+  texture, cubeTexture, fog, If, positionGeometry, normalGeometry, positionWorld, normalWorldGeometry,
   positionView, normalView, cameraPosition, cameraViewMatrix, faceDirection, materialColor,
-  materialRoughness, uv,
+  materialRoughness, uv, renderGroup,
 } from 'three/tsl';
 import { tex } from '../../engine/shaderlib.js';
 
 export const MAPS_BYTES = 2048 * 2048 * 3 * 4;
 
-// 共用動態 uniform（與 materials.js / shaderlib.js 同語義）
+// 共用動態 uniform（與 materials.js / shaderlib.js 同語義）。放在 renderGroup：每次 render 更新一次、所有材質共用。
+// 預設的 object group 只在物件自己有變動時更新，沒有掛 node 的材質（門洞）會一直用舊的霧量
 export const sharedGPU = {
   skyCube: { value: null },
-  hazeLength: uniform(4000.0),
+  hazeLength: uniform(4000.0).setGroup(renderGroup),
 };
-export const tempGPU = uniform(0.0);
-export const dustGPU = uniform(new THREE.Vector4(0, 80, 0, 0));
+export const tempGPU = uniform(0.0).setGroup(renderGroup);
+export const dustGPU = uniform(new THREE.Vector4(0, 80, 0, 0)).setGroup(renderGroup);
 export const contactGPU = {
   map: { value: null },
   half: uniform(64.0),
@@ -302,7 +303,7 @@ export function groundMaterialGPU(aniso, maps, meta, contactTex) {
     const nmX = tm.x.mul(2.0).sub(1.0);
     const nmZ = tm.y.mul(2.0).sub(1.0).negate();
     const nmY = sqrt(max(float(1.0).sub(nmX.mul(nmX).add(nmZ.mul(nmZ))), 0.02));
-    const Ng = mix(normalWorld.normalize(), vec3(nmX, nmY, nmZ), inMid).normalize().toVar('gNg');
+    const Ng = mix(normalWorldGeometry.normalize(), vec3(nmX, nmY, nmZ), inMid).normalize().toVar('gNg');
     const relief = mix(float(0.5), tm.w, inMid);
     const openness = clamp(relief.sub(0.22).div(0.40), 0.0, 1.0).toVar('gOpen');
 
@@ -470,7 +471,7 @@ export function stoneMaterialGPU(aniso, id, size, tint, normalScale = 1.0, weath
   const res = Fn(() => {
     const baseCol = texture(diffTex, uvScaled).rgb.mul(materialColor);
     const P = vec3(positionWorld.x, positionWorld.z.negate(), positionWorld.y);
-    const nwY = normalWorld.normalize().y;
+    const nwY = normalWorldGeometry.normalize().y;
     return stoneWeatherWGSL({ baseCol, P, nwY, uTemp: tempGPU, weather: float(weathering ? 1.0 : 0.0) });
   })().toConst('stoneRes');
 
@@ -514,10 +515,10 @@ export function rockMaterialGPU(aniso) {
   const rockD = tex('rock_face_03', 'diff', aniso);
   const rockR = tex('rock_face_03', 'rough', aniso);
 
-  const aRock = attribute('aRock', 'vec2');
+  const aRock = attribute('aRock', 'vec3');   // 岩塊落地點（instanceMatrix 的平移）
   const vLocal = varying(positionGeometry, 'vRockLocal');
   const vLocalN = varying(normalGeometry, 'vRockLocalN');
-  const vRnd = varying(aRock.x, 'vRockRnd');
+  const vRnd = varying(fract(sin(dot(aRock, vec3(12.9898, 78.233, 37.719))).mul(43758.5453)), 'vRockRnd');
   const vBase = varying(positionWorld.y.sub(aRock.y), 'vRockBase');
 
   const triplanar = (t, p, w) => texture(t, p.yz).mul(w.x).add(texture(t, p.xz).mul(w.y)).add(texture(t, p.xy).mul(w.z));
@@ -529,7 +530,7 @@ export function rockMaterialGPU(aniso) {
     const rcIn = triplanar(rockD, rp, tw).rgb;
     const rockRVal = triplanar(rockR, rp, tw).r;
     const P = vec3(positionWorld.x, positionWorld.z.negate(), positionWorld.y);
-    const nwY = normalWorld.normalize().y;
+    const nwY = normalWorldGeometry.normalize().y;
     return rockFullWGSL({ rcIn, rockRVal, vLocal, P, nwY, vRnd, vBase, uTemp: tempGPU });
   })().toConst('rockPack');
 
@@ -597,7 +598,7 @@ export function bronzeMaterialGPU() {
   const mat = new THREE.MeshStandardNodeMaterial({ color: 0x4d3d24, metalness: 0.72, roughness: 0.46 });
   const res = Fn(() => {
     const P = vec3(positionWorld.x, positionWorld.z.negate(), positionWorld.y);
-    return bronzeShadeWGSL({ baseCol: materialColor, P, nwY: normalWorld.normalize().y, uTemp: tempGPU });
+    return bronzeShadeWGSL({ baseCol: materialColor, P, nwY: normalWorldGeometry.normalize().y, uTemp: tempGPU });
   })().toConst('bronzeRes');
   mat.colorNode = vec4(res.rgb, 1.0);
   mat.roughnessNode = mix(materialRoughness, float(0.62), res.a);
@@ -681,7 +682,7 @@ export function woodMaterialGPU() {
   const mat = new THREE.MeshStandardNodeMaterial({ color: 0x3b2f24, metalness: 0, roughness: 0.92 });
   const res = Fn(() => {
     const P = vec3(positionWorld.x, positionWorld.z.negate(), positionWorld.y);
-    return woodShadeWGSL({ baseCol: materialColor, P, nwY: normalWorld.normalize().y, uTemp: tempGPU });
+    return woodShadeWGSL({ baseCol: materialColor, P, nwY: normalWorldGeometry.normalize().y, uTemp: tempGPU });
   })().toConst('woodRes');
   mat.colorNode = vec4(res.rgb, 1.0);
   mat.roughnessNode = mix(materialRoughness, float(0.65), res.a);
@@ -704,7 +705,7 @@ export function dryFiberMaterialGPU() {
   const mat = new THREE.MeshStandardNodeMaterial({ color: 0x7a6248, metalness: 0, roughness: 0.88, side: THREE.DoubleSide });
   const res = Fn(() => {
     const P = vec3(positionWorld.x, positionWorld.z.negate(), positionWorld.y);
-    return fiberShadeWGSL({ baseCol: materialColor, P, absNwY: abs(normalWorld.normalize().y), uTemp: tempGPU });
+    return fiberShadeWGSL({ baseCol: materialColor, P, absNwY: abs(normalWorldGeometry.normalize().y), uTemp: tempGPU });
   })().toConst('fiberRes');
   mat.colorNode = vec4(res.rgb, 1.0);
   mat.roughnessNode = mix(materialRoughness, float(0.62), res.a);

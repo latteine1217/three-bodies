@@ -438,7 +438,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   await fp.click('[data-tab="log"]');
   const look = async () => { await fp.waitForTimeout(400); return fp.evaluate(() => { const D = window.trisolaris.debug, q = (s) => document.querySelector(s), run = q('[data-act="run"]');
     return { t: D.sim.t, running: D.running, era: q('#era').textContent, btn: run.textContent, title: run.title, off: run.disabled, log: q('[data-log]').innerText, body: document.body.innerText }; }); };
-  await fp.evaluate(() => { document.querySelector('[data-act="reset"]').click(); window.trisolaris.debug.advance(15.4); });
+  await fp.evaluate(() => { document.querySelector('[data-act="reset"]').click(); window.trisolaris.debug.advance(15.3); });   // 距失效點 t ≈ 15.45 留 0.15：look() 先播放 400 ms 才取樣，機器快時會走 0.05 以上，before 必須仍在失效之前
   const before = await look();
   await fp.waitForFunction(() => !window.trisolaris.debug.running, null, { timeout: 60000 });
   const a = await look();
@@ -468,6 +468,19 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   const e = await gp.evaluate(() => { const D = window.trisolaris.debug, s = D.groundState; return { t: D.sim.t, flux: [...s.flux], energy: [...s.energy], dist: s.dist && [...s.dist], dash: D.telemetry.latest.flux }; });
   check('全食時地面與儀表板都扣掉被遮的太陽', e.t === 0 && e.flux[0] === 0 && e.energy[0] === 0 && e.flux[1] > 0 && Math.abs(e.flux[0] + e.flux[1] + e.flux[2] - e.dash) < 1e-9, `地面 ${e.flux.map((f) => f.toFixed(3)).join(' / ')}，儀表板合計 ${e.dash.toFixed(3)}`);
   check('地面畫面使用真實距離', !!e.dist && [2, 0.3, 4].every((d, i) => Math.abs(e.dist[i] - d) < 1e-9), JSON.stringify(e.dist));
+
+  // 7d-1. 與 WebGL 版相同的資源設定：四層陰影 bias 一致；岩塊 chunk 共用頂點、索引與 BVH（12 款岩石）
+  const res = await page.evaluate(() => {
+    const { scene, ground } = window.trisolaris.debug, rocks = [];
+    scene.traverse((o) => { if (o.isInstancedMesh && o.geometry.attributes.aRock) rocks.push(o.geometry); });
+    return {
+      bias: ground.csm.lights.map((l) => l.shadow.bias), rocks: rocks.length,
+      vertices: new Set(rocks.map((g) => g.attributes.position)).size, indices: new Set(rocks.map((g) => g.index)).size,
+      bvh: rocks.filter((g) => g.boundsTree).length, kinds: ground.meta.rock_counts.length,
+    };
+  });
+  check('四層陰影 bias 一致，岩塊 chunk 共用幾何與 BVH', res.bias.length === 4 && res.bias.every((b) => b === -0.0002)
+    && res.rocks > res.kinds && res.vertices === res.kinds && res.indices === res.kinds && res.bvh === res.rocks, JSON.stringify(res));
 
   // 7d-2. 地表 CSM 陰影按需更新：以 renderFrame 同步推進並檢查 4 層 light.shadow.autoUpdate（不依賴絕對時間或 FPS）
   {
@@ -730,6 +743,37 @@ if (!DEPLOY) {
     await ctx.close();
   }
   check('亂紀元與人列計算機不建立觸控搖桿', made.join() === 'true:false,true:false', `自由視角:有搖桿 = ${made.join('、')}`);
+}
+
+// 10. WebGPU 裝置中斷：以替換 GPUDevice.lost 注入。就緒後中斷要停止推演與繪製；載入中中斷時訊息不可被載入進度或 ready 蓋掉
+for (const early of [false, true]) {
+  const dp = await browser.newPage({ viewport: { width: 640, height: 360 } });   // 中斷會記錄 console.error，不計入 errs
+  const crashes = [];
+  dp.on('pageerror', (e) => crashes.push(e.message));
+  await dp.addInitScript((early) => {
+    const lost = new Promise((r) => { window.__lose = () => r({ reason: 'unknown', message: 'injected loss' }); });
+    Object.defineProperty(GPUDevice.prototype, 'lost', { get() { if (early) setTimeout(window.__lose, 50); return lost; } });
+    window.__submits = 0;
+    const { submit } = GPUQueue.prototype;
+    GPUQueue.prototype.submit = function (...a) { window.__submits++; return submit.apply(this, a); };
+  }, early);
+  await dp.goto(`${BASE}/?scene=simulator&view=ground`);
+  await dp.waitForFunction(() => window.trisolaris, null, { timeout: 120000 });
+  await dp.waitForTimeout(500);
+  const state = () => dp.evaluate(() => ({
+    submits: window.__submits, t: window.trisolaris.debug.sim.t, ready: document.body.classList.contains('ready'),
+    shown: getComputedStyle(document.querySelector('#loading')).opacity, msg: document.querySelector('#loading').textContent,
+  }));
+  const live = await state();
+  if (!early) { await dp.evaluate(() => window.__lose()); await dp.waitForTimeout(500); }
+  const a = await state();
+  await dp.waitForTimeout(800);
+  const b = await state();
+  check(`${early ? '載入中' : '就緒後'}裝置中斷：停止推演與繪製，保留中斷訊息`,
+    (early || (live.ready && live.submits > 0 && live.t > 0)) && a.submits === b.submits && a.t === b.t
+      && !b.ready && b.shown === '1' && b.msg.includes('裝置中斷') && crashes.length === 0,
+    JSON.stringify({ live, a, b, crashes }));
+  await dp.close();
 }
 
 check('全程無主控台錯誤', errs.length === 0, errs.join('；') || '0 errors');

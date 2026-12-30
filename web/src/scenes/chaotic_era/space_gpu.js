@@ -253,7 +253,8 @@ export function makeLabelGPU(text, color, px, anchor) {
   const map = new THREE.CanvasTexture(c);
   // 標籤直接繪製到已經過後製色空間轉換的畫布（不觸發 WebGPU 內部 frameBufferTarget），保留原始 sRGB 位元組
   map.colorSpace = THREE.NoColorSpace;
-  map.minFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearFilter;   // 2:1 縮小剛好取平均
+  map.generateMipmaps = false;          // WebGPU 的 sampler 只要有 mip 就會選用，LinearFilter 擋不住，小字會發糊
   const s = new THREE.Sprite(new THREE.SpriteNodeMaterial({
     map, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, fog: false,
   }));

@@ -21,7 +21,7 @@ const MAX_STEPS = 5000;
 const N = Math.ceil(TRAIL / (SAMPLE * STEP)) + 2;
 const toView = (a, i, out) => out.set(a[i], a[i + 2], -a[i + 1]);
 
-export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say, backendInfo, gpuSync, onDeviceLost }) {
+export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say, backendInfo, gpuSync }) {
   document.body.classList.add('simulator');
   say('初始化三體模擬器…');
 
@@ -59,7 +59,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let shadowLit = false;
   let shadowSunPrev = -1;
   let shadowFrame = NaN;
-  onDeviceLost?.(() => { shadowInited = false; shadowLit = false; stale = true; });
 
   let curCfg = null;
   let sim = null;

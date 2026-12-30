@@ -86,6 +86,7 @@
 | `node scripts/test_hc_look.mjs [段名…]` | 需要 | 顏色、軍陣微擾、顯示陣列、標註、揚塵、布料透光 |
 | `node scripts/test_hc_render.mjs [段名…]` | 需要 | 陰影、跨載入確定性、遠近景 LOD 亮度、地平線、旗色、貼圖、摩爾紋、電影感效果 |
 | `node scripts/walk_test.mjs [DIR] [場景]` | 需要 | 自由視角煙霧測試：走、跑、跳（印出位置，不判定 PASS） |
+| `node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址> [--views …] [--rounds 5] [--out DIR]` | 兩個（各自的版本） | 兩個後端逐輪交錯量測並比對同一幀：各輪 ms／幀、中位數、比值、平均差、PSNR、並排圖與放大差異圖；超過 `--max`（1.05）或有主控台錯誤時結束碼為 1。GPU 必須空閒 |
 | `node scripts/bench.mjs [W H 起始幀]`、`node scripts/bench_hc.mjs [W H]` | 需要 | 亂紀元、人列計算機的交錯效能剖析；GPU 必須空閒 |
 | `node scripts/measure_hc_lod.mjs [DIR] [標籤]`、`node scripts/views_hc.mjs 前綴 'JSON'` | 需要 | 近景士兵 LOD 跳變量測；自由視角固定機位截圖 |
 
@@ -271,6 +272,13 @@
 - 沙盒的飛星判定（`sky.js` `flying()`）以固定太陽半徑 0.02 由視半徑反推距離；沙盒半徑隨質量改變，大質量太陽要更遠才算飛星。地面與太空判斷一致，暫不改。 模擬器依真實距離判斷，不受影響。
 
 ## 歷程
+
+### 2026-12-31 模擬器改用原生 WebGPU（第 1 階段，未併入 `main`）
+- 三體模擬器只用 WebGPU，不支援時顯示原因，不退回 WebGL；亂紀元與人列計算機仍用 WebGL。錄影的運動模糊（`renderAccum`）留給第 2 階段。
+- Apple M3、無頭 Chrome、1080p，與 WebGL 版五輪交錯，中位數比值 0.46~0.84；九個視角平均差 ≤ 0.71／255。量測中途有桌面程式占用 GPU，受影響的六個視角已重跑。
+- 剩餘差異：陰影濾波的逐像素雜訊方向（兩個後端的螢幕 y 軸相反）、MSAA 與 1 px 線的光柵化。地面低頻明暗差來自 WebGL 版 `bakeContact` 把雪花 `Points` 烘進接觸陰影，WebGPU 版沒有這個錯誤，不複製。
+- 第 2 階段待辦（亂紀元遷移時處理）：上述 `web/src/scenes/chaotic_era/ground.js` 的 `bakeContact` 只隱藏 Mesh 與 Light，烘焙時也要隱藏 `Points`。
+- WebGPU 的坑：貼圖有 mip 時 `LinearFilter` 仍會取用，要關 `generateMipmaps`；跨物件共用的 uniform 要放 `renderGroup`，否則只有第一個物件更新；`CSMShadowNode` 會把 bias 乘上層數。
 
 ### 2026-12-30 模擬器地表陰影按需更新
 - `bf9adb4` 已併入 `main`。模擬器互動地表在暫停且視角與光源不變時重用 4 層 CSM 陰影貼圖，無直射光時略過重繪。首次進入、WebGL 恢復、日出與有光時的移動、轉頭、重設、恢復推演會重繪。錄影仍逐幀更新。

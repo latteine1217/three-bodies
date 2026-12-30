@@ -73,20 +73,16 @@ export async function loadGroundMetaGPU(dir) {
   throw new Error(`載入失敗：找不到 ${dir}ground_meta.json 或 timeline.json`);
 }
 
-// 為每個岩塊 chunk 補上 per-instance 的 (vRnd, originY)，讓 rockMaterialGPU 以單一材質正確計算每塊石頭的亂數與落地高度
+// 為每個岩塊 chunk 補上 per-instance 的落地點；亂數與落地高度在 rockMaterialGPU 由它算出，與 WebGL 版的 instanceMatrix[3] 同式。
+// 頂點、索引與 BVH 由同款岩石的所有 chunk 共用，只有 aRock 是各自的
 function attachRockInstanceData(im, matrices, indices) {
-  const g = im.geometry.clone();
-  const data = new Float32Array(indices.length * 2);
-  for (let i = 0; i < indices.length; i++) {
-    const o = indices[i];
-    const x = matrices[o + 12];
-    const y = matrices[o + 13];
-    const z = matrices[o + 14];
-    const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
-    data[i * 2] = s - Math.floor(s);
-    data[i * 2 + 1] = y;
-  }
-  g.setAttribute('aRock', new THREE.InstancedBufferAttribute(data, 2));
+  const src = im.geometry, g = new THREE.BufferGeometry();
+  g.setIndex(src.index);
+  for (const [name, attr] of Object.entries(src.attributes)) g.setAttribute(name, attr);
+  g.boundsTree = src.boundsTree;
+  const data = new Float32Array(indices.length * 3);
+  indices.forEach((o, i) => data.set(matrices.subarray(o + 12, o + 15), i * 3));
+  g.setAttribute('aRock', new THREE.InstancedBufferAttribute(data, 3));
   im.geometry = g;
 }
 
@@ -215,7 +211,9 @@ export async function createGroundWorldGPU({
   shadowLight.shadow.shadowNode = csmNode;
   // 立即初始化 4 層級聯燈光陣列，使外部與按需陰影更新邏輯在首幀前即可存取 csm.lights
   csmNode._init({ camera, renderer });
+  // CSMShadowNode 會把 bias 乘上層數，WebGL 版的 CSM 四層相同
   for (const l of csmNode.lights) {
+    l.shadow.bias = shadowLight.shadow.bias;
     l.shadow.normalBias = 0.3;
   }
 

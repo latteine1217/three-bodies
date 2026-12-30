@@ -2,7 +2,7 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, uniform, uv, float, vec2, vec3, vec4, dot, exp, sin, cos, max, min, pow, mix, clamp,
-  smoothstep, sqrt, abs, fract, screenCoordinate, Loop, int, If, pass, perspectiveDepthToViewZ,
+  smoothstep, sqrt, abs, fract, screenCoordinate, screenSize, Loop, int, If, pass, rtt, perspectiveDepthToViewZ,
 } from 'three/tsl';
 import { bloom as createBloomNode } from 'three/examples/jsm/tsl/display/BloomNode.js';
 
@@ -24,8 +24,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
 
   // 可選景深（薄透鏡 64 點黃金角螺旋 gather，與 post.js DofShader 數學等價）
   let dof = null;
-  let uDofOn = null;
-  let colorAfterDof = null;
+  let sceneTex = scenePassColor;   // bloom 與 lens 的輸入：有景深時是景深後的影像（與 post.js 的 pass 順序相同）
   if (opts.dof) {
     const depthTex = scenePass.getTextureNode('depth');
     const uNear = uniform(0.1);
@@ -36,7 +35,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
     const uMinC = uniform(0);
     const uNearOnly = uniform(0);
     const uTexel = uniform(new THREE.Vector2(1 / Math.max(w, 1), 1 / Math.max(h, 1)));
-    uDofOn = uniform(0);
+    const uDofOn = uniform(0);
 
     const viewZAt = Fn(([sampleUv]) => {
       const d = depthTex.sample(sampleUv).r;
@@ -49,7 +48,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
       return min(uK.mul(err), uMaxR);
     });
 
-    colorAfterDof = Fn(() => {
+    sceneTex = rtt(Fn(() => {
       const baseUv = uv();
       const centerCol = scenePassColor.sample(baseUv).rgb.toVar();
       If(uDofOn.greaterThan(0.5), () => {
@@ -76,7 +75,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
         centerCol.assign(blurred);
       });
       return vec4(centerCol, 1.0);
-    })();
+    })(), null, null, { type: THREE.HalfFloatType, depthBuffer: false });
 
     dof = {
       uniforms: { uNear, uFar, uFocus, uK, uMaxR, uMinC, uNearOnly, uTexel },
@@ -88,7 +87,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
   // Bloom（半解析度 5 層分離高斯模糊，門檻由場景依曝光動態更新）
   // WebGL UnrealBloomPass 的合成階段有內建 3.0× 係數（BloomNode 移除該常數），此處換算 ×3 以維持等價光暈強度
   const BLOOM_SCALE = 3.0;
-  const bloomNode = createBloomNode(scenePassColor, 0.25 * BLOOM_SCALE, 0.6, 3.0);
+  const bloomNode = createBloomNode(sceneTex, 0.25 * BLOOM_SCALE, 0.6, 3.0);
   const bloomTex = bloomNode.getTextureNode();
   let bloomEnabled = true;
 
@@ -124,20 +123,10 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
     const uB = c.add(0.5);
 
     const col = vec3(
-      scenePassColor.sample(uR).r.add(uBloom.mul(bloomTex.sample(uR).r)),
-      scenePassColor.sample(uG).g.add(uBloom.mul(bloomTex.sample(uG).g)),
-      scenePassColor.sample(uB).b.add(uBloom.mul(bloomTex.sample(uB).b)),
+      sceneTex.sample(uR).r.add(uBloom.mul(bloomTex.sample(uR).r)),
+      sceneTex.sample(uG).g.add(uBloom.mul(bloomTex.sample(uG).g)),
+      sceneTex.sample(uB).b.add(uBloom.mul(bloomTex.sample(uB).b)),
     ).toVar();
-
-    if (opts.dof && colorAfterDof && uDofOn) {
-      If(uDofOn.greaterThan(0.5), () => {
-        col.assign(colorAfterDof.rgb.add(vec3(
-          uBloom.mul(bloomTex.sample(uR).r),
-          uBloom.mul(bloomTex.sample(uG).g),
-          uBloom.mul(bloomTex.sample(uB).b),
-        )));
-      });
-    }
 
     // 暗角：柔邊橢圓遮罩
     const e = c.div(vec2(0.475, 0.425));
@@ -154,7 +143,9 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
 
     // 底片顆粒（同時打散天空漸層 8-bit 色帶）
     If(uGrain.greaterThan(0.0), () => {
-      const g = grainHash(screenCoordinate.xy.add(fract(uTime.mul(7.13)).mul(511.0))).sub(0.5);
+      // y 由下往上，與 WebGL 的 gl_FragCoord 相同：同一幀的顆粒圖樣兩個後端一致
+      const px = vec2(screenCoordinate.x, screenSize.y.sub(screenCoordinate.y));
+      const g = grainHash(px.add(fract(uTime.mul(7.13)).mul(511.0))).sub(0.5);
       col.mulAssign(float(1.0).add(uGrain.mul(g)));
     });
 
@@ -204,6 +195,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
     },
     dispose() {
       scenePass.dispose();
+      if (sceneTex !== scenePassColor) sceneTex.dispose();
       bloomNode.dispose();
       pipeline.dispose();
     },
