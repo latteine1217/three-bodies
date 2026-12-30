@@ -1,7 +1,7 @@
 """週期解資料庫（src/scenes/simulator/periodic.js）的獨立驗證，不使用模擬器的 nbody.js。
 
 用法（在 web/）：uv run --with scipy python scripts/verify_periodic.py [--no-planet]
-初始條件取自 buildPreset()，即模擬器實際使用的值。以 DOP853（rtol 1e-12）對三顆太陽積分一個週期，輸出：
+初始條件取自 buildPreset()，即模擬器實際使用的值。以 DOP853 積分（閉合 rtol 1e-13，含行星的長時間推演 1e-12）對三顆太陽推演一個週期，輸出：
   回歸誤差  終點與起點的 (位置, 速度) 12 維向量差的長度；上限為 periodic.js 的 tol（未填為 1e-6）
   能量      初始總能量，以及積分前後的相對誤差（確認回歸誤差不是積分器造成的）
   最近距離  一個週期內任兩顆太陽的最小距離
@@ -53,8 +53,9 @@ def energy(mass, y):
     return 0.5 * mass @ (v**2).sum(1) - pot
 
 
-def integrate(mass, y0, t, events=None):
-    s = solve_ivp(rhs(mass), (0, t), y0, method="DOP853", rtol=1e-12, atol=1e-13, events=events)
+# 閉合檢查用 rtol 1e-13：1e-12 時 iia_4 途中交會到 1.7e-3，積分誤差被放大到 1.0e-6，與門檻同量級；初始條件本身在 30 位數積分下閉合到 4e-13
+def integrate(mass, y0, t, rtol, events=None):
+    s = solve_ivp(rhs(mass), (0, t), y0, method="DOP853", rtol=rtol, atol=rtol / 10, events=events)
     if not s.success:
         raise RuntimeError(s.message)
     return s
@@ -64,7 +65,7 @@ def check(o):
     mass = np.array(o["init"]["mass"], float)
     x, v = (np.array(o["init"][k], float) for k in ("pos", "vel"))
     y0 = np.concatenate([x[:3].ravel(), v[:3].ravel()])
-    s = integrate(mass, y0, o["T"])
+    s = integrate(mass, y0, o["T"], 1e-13)
     p = s.y[:9].reshape(3, 3, -1)
     e0 = energy(mass, y0)
     out = {
@@ -82,7 +83,7 @@ def check(o):
         events.append(lambda t, y, i=i, burn=burn: np.linalg.norm(y[9:12] - y[3 * i : 3 * i + 3]) - burn)
     for e in events:
         e.terminal = True
-    s = integrate(mass, np.concatenate([x.ravel(), v.ravel()]), PLANET_PERIODS * o["T"], events)
+    s = integrate(mass, np.concatenate([x.ravel(), v.ravel()]), PLANET_PERIODS * o["T"], 1e-12, events)
     d = [np.linalg.norm(s.y[9:12] - s.y[3 * i : 3 * i + 3], axis=0).min() for i in range(3)]
     out |= {"planet": s.t[-1] / o["T"], "alive": s.status == 0, "pmin": float(min(d))}
     return o, out

@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { buildPreset, encodeConfigHash } from '../src/scenes/simulator/presets.js';
-import { PERIODIC, periodicSuns } from '../src/scenes/simulator/periodic.js';
+import { PERIODIC, SOURCES, STABILITY_SOURCE, periodicSuns } from '../src/scenes/simulator/periodic.js';
 import { DEFAULTS } from '../src/scenes/chaotic_era/nbody.js';
 
 const BASE = process.env.HC_URL ?? 'http://localhost:5173';
@@ -141,38 +141,109 @@ const p3 = await page.evaluate(() => ({
 }));
 check('切換三日凌空預設並推演', p3.preset === 'three_suns', `events=${p3.events.slice(0, 2).join('｜')}`);
 
-// 4b. 週期解選單：選取即套用並顯示週期與來源；不算未套用的變更；改選情境預設後清空；分享連結可還原
+// 4b. 週期解圖鑑：在懸浮窗點選即套用並關閉，面板顯示週期與來源；不算未套用的變更；改選情境預設後清空；分享連結可還原
+const openGallery = async (pg) => { await pg.click('#sim-orbit'); await pg.waitForFunction(() => [...document.querySelectorAll('#orbit-gallery[open] .track')].every((t) => t.querySelectorAll('path').length === 3) && document.querySelector('#orbit-gallery').open); };
+const pick = async (pg, id) => { await openGallery(pg); await pg.click(`[data-orbit-id="${id}"]`); await pg.waitForFunction(() => !document.querySelector('#orbit-gallery').open && document.activeElement === document.body); };
 const orbit = (pg) => pg.evaluate(() => {
   const D = window.trisolaris.debug, info = document.querySelector('[data-orbit-info]');
-  return { preset: D.config.preset, selected: document.querySelector('[data-orbit]').value, contain: D.config.params.contain, collide: D.config.params.collide, point: document.querySelector('[data-key="pointMass"]').checked, vel: D.config.init.vel, running: D.running,
-    info: info.hidden ? '' : info.innerText.replace(/\s+/g, ' '), href: info.querySelector('small a')?.href, focused: document.activeElement.matches('[data-orbit]'),
+  return { preset: D.config.preset, selected: [...document.querySelectorAll('.cell[aria-pressed="true"]')].map((b) => b.dataset.orbitId).join(), label: document.querySelector('#sim-orbit').innerText.trim(), thumb: document.querySelectorAll('#sim-orbit path').length, contain: D.config.params.contain, collide: D.config.params.collide, point: document.querySelector('[data-key="pointMass"]').checked, vel: D.config.init.vel, running: D.running,
+    info: info.hidden ? '' : info.innerText.replace(/\s+/g, ' '), links: [...info.querySelectorAll('a')].map((a) => a.href), open: document.querySelector('#orbit-gallery').open,
     dirty: !document.querySelector('[data-act="apply-foot"]').hidden, pressed: document.querySelectorAll('[data-preset][aria-pressed="true"]').length };
 });
-const ids = await page.$$eval('[data-orbit] option:not([disabled])', (l) => l.map((o) => o.value));
-const missed = [], unlabeled = [];
+const o0 = await orbit(page), lazy = await page.evaluate(() => !performance.getEntriesByType('resource').some((e) => e.name.includes('orbit_paths')));
+check('未選週期解時按鈕顯示提示，軌跡資料尚未載入', o0.label === '選擇週期解…' && o0.selected === '' && !o0.thumb && lazy, JSON.stringify({ label: o0.label, lazy }));
+const ids = await page.$$eval('#orbit-gallery [data-orbit-id]', (l) => l.map((o) => o.dataset.orbitId));
+const missed = [], unlabeled = [], unsourced = [];
 for (const id of ids) {
-  await page.selectOption('[data-orbit]', id);
-  const s = await orbit(page);
-  if (s.preset !== id || s.selected !== id || s.contain || s.collide !== false || !s.point || !s.running || s.dirty || s.focused || s.pressed || !/週期 \d/.test(s.info) || !s.href) missed.push(id);
-  const { holds } = PERIODIC.find((o) => o.id === id);
+  await pick(page, id);
+  const s = await orbit(page), o = PERIODIC.find((q) => q.id === id), { holds } = o;
+  if (s.preset !== id || s.selected !== id || s.contain || s.collide !== false || !s.point || !s.running || s.dirty || s.open || s.pressed || s.label !== o.name || s.thumb !== 3 || !/週期 \d/.test(s.info) || !s.links.includes(SOURCES[o.src].url)) missed.push(id);
+  if (o.data ? !(s.info.includes('數值：Three Body Orbits（CC BY 4.0）') && s.links.some((l) => l.startsWith('https://www.threebodyorbits.com/')) && s.links.includes('https://creativecommons.org/licenses/by/4.0/')) : s.info.includes('Three Body Orbits')) unsourced.push(id);
+  if (o.stable !== undefined && !s.links.includes(o.stableSrc ? SOURCES[o.stableSrc].url : STABILITY_SOURCE.url)) unsourced.push(id);
   if (holds ? !s.info.includes(`不穩定解，約 ${holds} 個週期後偏離`) : s.info.includes('不穩定')) unlabeled.push(id);
 }
-check('每一組週期解都能從選單套用，並顯示週期與來源', ids.length >= 12 && missed.length === 0, missed.join('、') || `${ids.length} 組`);
+check('每一組週期解都能從懸浮窗點選套用，並顯示週期與來源', ids.length === PERIODIC.length && missed.length === 0, missed.join('、') || `${ids.length} 組`);
 check('不穩定的週期解標示可維持的週期數', unlabeled.length === 0 && PERIODIC.some((o) => o.holds), unlabeled.join('、') || `${PERIODIC.filter((o) => o.holds).length} 組有標示`);
-await page.selectOption('[data-orbit]', 'moth2');
+check('Three Body Orbits 的 5 組標示數值來源與授權，穩定性連到各自出處', unsourced.length === 0 && PERIODIC.filter((o) => o.data).length === 5, unsourced.join('、') || 'ok');
+{
+  // 格子的可讀名稱與短標示；開啟時焦點在目前的格子且看得到；鍵盤可選；Esc、關閉鈕、點背景不改變軌道，焦點不留在按鈕上
+  await pick(page, 'freefall55');
+  const cells = await page.$$eval('#orbit-gallery .cell', (l) => l.map((b) => [b.dataset.orbitId, b.tagName, b.querySelector('b').textContent, b.querySelector('small').textContent]));
+  const wrong = cells.filter(([id, tag, name, note]) => { const o = PERIODIC.find((q) => q.id === id); return tag !== 'BUTTON' || name !== o.name || note !== (o.stable ? '穩定' : o.holds ? `約 ${o.holds} 個週期` : ''); });
+  check('每格是按鈕，標示名稱與「穩定／約 N 個週期」', wrong.length === 0, wrong.map((c) => c.join(' ')).join('；') || `${cells.length} 格`);
+  const before = await page.evaluate(() => { window.trisolaris.debug.config.probe = true; return window.trisolaris.debug.config.preset; });   // 重新套用會換掉 config 物件，標記就不見
+  const kept = () => page.evaluate(() => { const D = window.trisolaris.debug; return !document.querySelector('#orbit-gallery').open && D.config.probe === true && document.activeElement === document.body; });
+  await openGallery(page);
+  const at = await page.evaluate(() => { const c = document.activeElement, r = c.getBoundingClientRect(), l = document.querySelector('#orbit-gallery .list').getBoundingClientRect(); return { id: c.dataset.orbitId, seen: r.top >= l.top && r.bottom <= l.bottom }; });
+  check('開啟時捲動到目前軌道並取得焦點', at.id === before && at.seen, JSON.stringify(at));
+  if (OUT) await page.screenshot({ path: `${OUT}/gallery_desktop.png` });
+  const closed = {};
+  await page.keyboard.press('Escape'); await page.waitForTimeout(100); closed.esc = await kept();
+  await openGallery(page); await page.click('#orbit-gallery [data-close]'); await page.waitForTimeout(100); closed.button = await kept();
+  await openGallery(page); await page.mouse.click(8, 450); await page.waitForTimeout(100); closed.backdrop = await kept();
+  await openGallery(page); const h = await page.locator('#orbit-gallery h2').boundingBox();
+  await page.mouse.move(h.x + 5, h.y + 5); await page.mouse.down(); await page.mouse.move(8, 450); await page.mouse.up(); await page.waitForTimeout(100);
+  closed.dragOut = await page.evaluate(() => document.querySelector('#orbit-gallery').open);   // 窗內按下、窗外放開不算點背景
+  await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+  check('Esc、關閉鈕、點背景都能關閉，不改變軌道也不留焦點', Object.values(closed).every(Boolean), JSON.stringify(closed));
+  await openGallery(page);
+  await page.keyboard.press('Shift+Tab'); const prev = await page.evaluate(() => document.activeElement.dataset.orbitId);
+  await page.keyboard.press('Enter'); await page.waitForTimeout(150);
+  const typed = await orbit(page);
+  check('Tab 與 Enter 可選取', prev === 'freefall44' && typed.preset === prev && !typed.open, `${prev} → ${typed.preset}`);
+}
+{
+  // 按住 Enter／Space 開窗：重複的按鍵不會立刻選取（重跑）目前的軌道；放開後再按才選取
+  const seen = {};
+  for (const key of ['Enter', 'NumpadEnter', 'Space']) {
+    await page.evaluate(() => { window.trisolaris.debug.config.probe = true; });
+    await page.focus('#sim-orbit');
+    await page.keyboard.down(key);
+    for (let k = 0; k < 4; k++) { await page.waitForTimeout(60); await page.keyboard.down(key); }   // 已按下時再 down 為重複事件
+    if (key !== 'Space') await page.waitForFunction(() => !document.querySelector('.cell .track:empty'));
+    await page.keyboard.up(key); await page.waitForTimeout(100);
+    seen[key] = await page.evaluate(() => document.querySelector('#orbit-gallery').open && window.trisolaris.debug.config.probe === true);
+    if (seen[key]) await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+  }
+  await page.focus('#sim-orbit'); await page.keyboard.press('Enter'); await page.waitForTimeout(100); await page.keyboard.press('Enter'); await page.waitForTimeout(100);
+  seen.pick = await page.evaluate(() => !document.querySelector('#orbit-gallery').open && !window.trisolaris.debug.config.probe);
+  check('按住 Enter 或 Space 開窗不會立刻選取，放開再按才選取', Object.values(seen).every(Boolean), JSON.stringify(seen));
+
+  // 太空視角：拖曳進行中開窗，繼續拖也不轉鏡頭；放開、關窗後移動滑鼠也不轉。先等拖曳本身的阻尼慣性停下
+  const offset = () => page.evaluate(() => window.trisolaris.debug.stage.stateCam.offset.toArray());
+  const gap = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const c0 = await offset();
+  await page.mouse.move(500, 450); await page.mouse.down(); await page.mouse.move(560, 450, { steps: 5 });
+  await page.evaluate(() => document.querySelector('#sim-orbit').click());
+  await page.waitForTimeout(100); const open0 = await offset();
+  let c1 = open0;
+  for (let k = 0, prev = null; k < 60 && !(prev && gap(prev, c1) < 1e-5); k++) { prev = c1; await page.waitForTimeout(300); c1 = await offset(); }   // 慣性按幀衰減，低幀率時較久，不能等固定時間
+  await page.mouse.move(760, 500, { steps: 10 }); await page.waitForTimeout(400);
+  const c2 = await offset();
+  await page.mouse.up(); await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+  await page.mouse.move(500, 450, { steps: 5 }); await page.waitForTimeout(400);
+  const c3 = await offset();
+  await page.mouse.down(); await page.mouse.move(560, 450, { steps: 5 }); await page.mouse.up(); await page.waitForTimeout(300);
+  const c4 = await offset();
+  check('太空視角拖曳中開窗後，繼續拖曳與關窗後移動都不轉鏡頭，之後可再拖曳', gap(c0, c1) > 0.05 && gap(c1, c2) < 1e-3 && gap(c2, c3) < 1e-3 && gap(c3, c4) > 0.05,
+    `繼續拖 ${gap(c1, c2).toFixed(4)}、關窗後 ${gap(c2, c3).toFixed(4)}、再拖 ${gap(c3, c4).toFixed(2)}；開窗後慣性 ${gap(open0, c1).toFixed(3)}`);
+}
+await pick(page, 'moth2');
 const o1 = await orbit(page);
 if (OUT) { await page.evaluate(() => window.trisolaris.debug.advance(3)); await page.waitForTimeout(300); await page.screenshot({ path: `${OUT}/periodic_desktop.png` }); }
 await page.click('[data-act="share"]');
 const orbitUrl = page.url();
 await page.click('[data-preset="three_suns"]');
 const o2 = await orbit(page);
-check('改選情境預設後週期解選單清空', o2.selected === '' && o2.info === '' && o2.pressed === 1, JSON.stringify({ selected: o2.selected, info: o2.info, pressed: o2.pressed }));
+check('改選情境預設後週期解清空', o2.selected === '' && o2.label === '選擇週期解…' && !o2.thumb && o2.info === '' && o2.pressed === 1, JSON.stringify({ selected: o2.selected, info: o2.info, pressed: o2.pressed }));
 const shared = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 shared.on('pageerror', (e) => errs.push(`shared pageerror: ${e.message}`));
 await shared.goto(orbitUrl);
 await shared.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
+await shared.waitForSelector('#sim-orbit path', { state: 'attached' });
 const o3 = await orbit(shared);
-check('週期解的分享連結還原選單、資訊與初值', o3.selected === 'moth2' && o3.info === o1.info && !o3.contain && o3.collide === false && o3.point
+check('週期解的分享連結還原按鈕、資訊與初值', o3.selected === 'moth2' && o3.label === '飛蛾 II' && o3.thumb === 3 && o3.info === o1.info && !o3.contain && o3.collide === false && o3.point
   && JSON.stringify(o3.vel) === JSON.stringify(o1.vel), o3.info);
 await shared.close();
 
@@ -203,7 +274,7 @@ check('修正後套用新初值生效', Math.abs(appliedMass - 1.25) < 1e-5, `ma
     document.querySelector('[data-act="apply"]').click();
   }, [key, f]);
   const normal = await state();
-  await page.selectOption('[data-orbit]', 'butterfly1');
+  await pick(page, 'butterfly1');
   const a = await state();
   await edit('latDeg', '10');
   const b = await state();
@@ -317,6 +388,52 @@ await page.keyboard.down('KeyW'); await page.waitForTimeout(500); await page.key
 await page.waitForTimeout(500);
 check('選完倍速後按 W 立即移動', moved(s0, await pose(page)) > 1, `前進 ${moved(s0, await pose(page)).toFixed(2)} m`);
 await page.selectOption('#speed', '1');
+
+// 圖鑑開啟時鍵盤與滑鼠都不傳到場景：玩家不動不轉、不暫停、不鎖定游標、不切視角；關閉後 WASD 立即有效，Space 是跳躍而不是再開窗
+{
+  await openGallery(page);
+  const run = () => page.evaluate(() => ({ running: window.trisolaris.debug.running, view: window.trisolaris.debug.view, locked: !!document.pointerLockElement, open: document.querySelector('#orbit-gallery').open }));
+  const g0 = await pose(page), r0 = await run();
+  const keys = async () => {
+    for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD']) { await page.keyboard.down(k); await page.waitForTimeout(150); await page.keyboard.up(k); }
+    for (const k of ['KeyP', 'KeyV', 'KeyR', 'BracketRight']) await page.keyboard.press(k);
+  };
+  await keys();
+  await page.click('#orbit-gallery h2');   // 點不可聚焦的地方後，按鍵事件的目標是 body
+  await keys();
+  const h = await page.locator('#orbit-gallery h2').boundingBox();
+  await page.mouse.move(h.x + 5, h.y + 5); await page.mouse.down(); await page.mouse.move(h.x + 200, h.y + 60, { steps: 5 }); await page.mouse.up();
+  await page.mouse.wheel(0, 300);
+  await page.mouse.move(8, 450); await page.mouse.wheel(0, 300); await page.waitForTimeout(300);
+  const g1 = await pose(page), r1 = await run(), speed = await page.$eval('#speed', (e) => e.value);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+  await page.keyboard.down('KeyW'); await page.waitForTimeout(500); await page.keyboard.up('KeyW'); await page.keyboard.press('Space'); await page.waitForTimeout(500);
+  const g2 = await pose(page), r2 = await run();
+  check('圖鑑開啟時 WASD、P 等按鍵與拖曳、滾輪不影響場景', r0.open && r1.open && moved(g0, g1) < 1e-6 && turned(g0, g1) < 1e-6 && r0.running && r1.running && r1.view === 'ground' && !r1.locked && speed === '1', `位移 ${moved(g0, g1).toFixed(4)} m；${JSON.stringify(r1)}`);
+  check('關閉圖鑑後按 W 立即移動，Space 不會再開窗', moved(g1, g2) > 1 && !r2.open && !r2.locked, `前進 ${moved(g1, g2).toFixed(2)} m`);
+}
+
+// 開窗前已在進行的輸入：按住 W、游標鎖定，開窗時都要停下
+{
+  await page.keyboard.down('KeyW'); await page.waitForTimeout(300);
+  await openGallery(page);
+  const h0 = await pose(page);
+  for (let k = 0; k < 5; k++) { await page.waitForTimeout(100); await page.keyboard.down('KeyW'); }   // 系統的重複按鍵
+  const h1 = await pose(page);
+  await page.keyboard.up('KeyW'); await page.keyboard.press('Escape'); await page.waitForTimeout(400);
+  check('按住 W 時開窗，玩家停住，關窗後不會自己走', moved(h0, h1) < 1e-6 && moved(h1, await pose(page)) < 1e-6, `開窗後位移 ${moved(h0, h1).toFixed(3)} m`);
+
+  await page.mouse.click(500, 450);
+  await page.waitForFunction(() => window.trisolaris.debug.ground.player.controls.isLocked, null, { timeout: 5000 });
+  await page.focus('#sim-orbit'); await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+  const l0 = await pose(page), locked = await page.evaluate(() => !!document.pointerLockElement);
+  await page.mouse.move(700, 500, { steps: 5 }); await page.waitForTimeout(200);
+  const l1 = await pose(page);
+  if (locked) await page.evaluate(() => document.exitPointerLock());
+  await page.click('#orbit-gallery [data-close]');
+  await page.waitForTimeout(1500);   // 解鎖後約 1 秒內瀏覽器拒絕再次鎖定
+  check('游標鎖定時以鍵盤開窗會解除鎖定，移動滑鼠不轉視角', !locked && turned(l0, l1) < 1e-6, `鎖定 ${locked}、轉動 ${turned(l0, l1).toFixed(3)} rad`);
+}
 
 // 靈敏度：滑桿改變同一段滑鼠位移的轉角，不算未套用的初值變更
 const turn = async (sens) => {
@@ -630,13 +747,32 @@ const mobState = await mob.evaluate(() => ({
 check('行動端預設收合抽屜與儀表板且無水平捲動', mobState.panelClosed && mobState.dashClosed && !mobState.overflow, JSON.stringify(mobState));
 if (OUT) await mob.screenshot({ path: `${OUT}/mobile_space.png` });
 await mob.click('#sim-panel-toggle');
-await mob.selectOption('[data-orbit]', 'unequal_b1');
+// 圖鑑在直向與橫向手機都不溢出，至少 2 欄，捲到底時關閉鈕仍在畫面內
+for (const [name, width, height] of [['portrait', 390, 844], ['landscape', 844, 390]]) {
+  await mob.setViewportSize({ width, height });
+  await openGallery(mob);
+  const g = await mob.evaluate(() => {
+    const d = document.querySelector('#orbit-gallery'), l = d.querySelector('.list'), box = (e) => e.getBoundingClientRect();
+    l.scrollTop = 1e6;
+    const c = box(d.querySelector('[data-close]')), r = box(d), last = box([...d.querySelectorAll('.cell')].at(-1));
+    const out = { columns: getComputedStyle(d.querySelector('.grid')).gridTemplateColumns.split(' ').length, scrolls: l.scrollTop > 0,
+      overflow: document.documentElement.scrollWidth > innerWidth || l.scrollWidth > l.clientWidth || r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight,
+      close: c.top >= 0 && c.bottom <= innerHeight && c.right <= innerWidth, last: last.bottom <= r.bottom };
+    l.scrollTop = 0;
+    return out;
+  });
+  check(`圖鑑在 ${width}×${height} 可捲動、無溢出，關閉鈕可見`, g.columns >= 2 && g.scrolls && !g.overflow && g.close && g.last, JSON.stringify(g));
+  if (OUT) await mob.screenshot({ path: `${OUT}/gallery_${name}.png` });
+  await mob.keyboard.press('Escape');
+}
+await mob.setViewportSize({ width: 390, height: 844 });
+await pick(mob, 'unequal_b1');
 const mobOrbit = await mob.evaluate(() => {
   const box = (s) => document.querySelector(s).getBoundingClientRect(), p = box('#sim-panel');
   return { preset: window.trisolaris.debug.config.preset, overflow: document.documentElement.scrollWidth > innerWidth,
-    inside: ['[data-orbit]', '[data-orbit-info]'].every((s) => { const r = box(s); return r.width > 0 && r.left >= p.left && r.right <= p.right && r.bottom <= p.bottom; }) };
+    inside: ['#sim-orbit', '[data-orbit-info]'].every((s) => { const r = box(s); return r.width > 0 && r.left >= p.left && r.right <= p.right && r.bottom <= p.bottom; }) };
 });
-check('手機寬度可選週期解，選單與資訊不超出面板', mobOrbit.preset === 'unequal_b1' && mobOrbit.inside && !mobOrbit.overflow, JSON.stringify(mobOrbit));
+check('手機寬度可選週期解，按鈕與資訊不超出面板', mobOrbit.preset === 'unequal_b1' && mobOrbit.inside && !mobOrbit.overflow, JSON.stringify(mobOrbit));
 if (OUT) await mob.screenshot({ path: `${OUT}/periodic_mobile.png` });
 
 // 9. 觸控裝置的地表操作：搖桿移動、拖曳轉頭、兩指同時、跳躍鈕
@@ -688,6 +824,31 @@ const layout = await tp.evaluate(() => {
 if (OUT) await tp.screenshot({ path: `${OUT}/mobile_ground_dash.png` });
 check('觸控跳躍鈕有效，搖桿與按鈕不被播放列或儀表板遮住', hop > 0.5 && layout.clear && layout.clearDash && !layout.overflow && !layout.locked, `跳 ${hop.toFixed(2)} m；${JSON.stringify(layout)}`);
 await phone.close();
+
+// 9a. 平板（面板與搖桿並存）：按住搖桿時開窗，玩家停住；同一根手指繼續拖也不動，關窗後搖桿可再使用
+{
+  const tablet = await browser.newContext({ viewport: { width: 1180, height: 820 }, isMobile: true, hasTouch: true }), bp = await tablet.newPage();
+  bp.on('pageerror', (e) => errs.push(`tablet pageerror: ${e.message}`));
+  bp.on('console', (m) => { if (m.type() === 'error') errs.push(`tablet console: ${m.text()}`); });
+  await bp.goto(`${BASE}/?scene=simulator&view=ground`);
+  await bp.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
+  const bc = await tablet.newCDPSession(bp), at = (type, ...pts) => bc.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y]) => ({ id: 1, x, y })) });
+  const t0 = await pose(bp);
+  await at('touchStart', [80, 500]); await at('touchMove', [80, 455]); await bp.waitForTimeout(400);
+  const t1 = await pose(bp);
+  await bp.evaluate(() => document.querySelector('#sim-orbit').click());
+  const t2 = await pose(bp); await bp.waitForTimeout(400);
+  const t3 = await pose(bp);
+  await at('touchMove', [125, 455]); await bp.waitForTimeout(300); await at('touchMove', [80, 540]); await bp.waitForTimeout(300);
+  const t4 = await pose(bp);
+  await at('touchEnd'); await bp.tap('#orbit-gallery [data-close]'); await bp.waitForTimeout(300);
+  const t5 = await pose(bp);
+  await at('touchStart', [80, 500]); await at('touchMove', [80, 455]); await bp.waitForTimeout(400); await at('touchEnd');
+  const t6 = await pose(bp);
+  check('按住搖桿時開窗，玩家停住，同一指繼續拖也不動，關窗後搖桿可再使用', moved(t0, t1) > 0.3 && moved(t2, t3) < 1e-6 && moved(t3, t4) < 1e-6 && turned(t3, t4) < 1e-6 && moved(t4, t5) < 1e-6 && moved(t5, t6) > 0.3,
+    `開窗前 ${moved(t0, t1).toFixed(2)} m、開窗後 ${moved(t2, t3).toFixed(3)} m、繼續拖 ${moved(t3, t4).toFixed(3)} m、關窗後 ${moved(t5, t6).toFixed(2)} m`);
+  await tablet.close();
+}
 
 // 9b. 橫式手機：儀表板開啟時放不下搖桿，隱藏搖桿與跳躍鈕且不留看不見的移動區；收起後恢復
 const land = await browser.newContext({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
