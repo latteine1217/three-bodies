@@ -30,6 +30,18 @@ struct Zoom {
     private static let relax = 12.0, stiff = 1.2         // 拉近的時間常數（秒）；彈簧的角頻率（臨界阻尼）
     private(set) var halfHeight = 0.0
     private var goal = 0.0, velocity = 0.0, generation = -1
+    private var last: Double?   // 這個螢幕自己的上一幀。模擬由所有螢幕共用，它的時間差會被各螢幕瓜分，不能拿來用
+
+    /// 把共用的模擬推進到 now，再讓這個螢幕的鏡頭跟上
+    mutating func advance(_ engine: Engine, to now: Double, aspect: Double) {
+        engine.advance(to: now)
+        let dt = last.map { min(max(now - $0, 0), Engine.maxFrame) } ?? 0
+        last = now
+        update(dt, engine.positions, aspect: aspect, generation: engine.generation)
+    }
+
+    /// 這個螢幕停止時呼叫：恢復後從當下繼續，不追趕
+    mutating func pause() { last = nil }
 
     mutating func update(_ dt: Double, _ p: (Vec, Vec, Vec), aspect: Double, generation: Int) {
         func need(_ v: Vec) -> Double { max(abs(v.y), abs(v.x) / aspect) }
@@ -99,10 +111,10 @@ final class Renderer {
         Engine(knots: knots.contents().bindMemory(to: Knot.self, capacity: 3 * Engine.capacity), first: first, supply: supply)
     }
 
-    /// 畫一幀到 texture；有 drawable 時畫完後顯示
+    /// 畫一幀到 texture；有 drawable 時畫完後顯示。still：靜止畫面，不管淡入淡出到哪裡都畫成全亮
     @discardableResult
-    func draw(_ engine: Engine, zoom: Zoom, palette: Palette, to texture: MTLTexture, present drawable: CAMetalDrawable? = nil) -> MTLCommandBuffer? {
-        let w = Float(texture.width), h = Float(texture.height), p = engine.positions, n = engine.counts, half = Float(zoom.halfHeight)
+    func draw(_ engine: Engine, zoom: Zoom, palette: Palette, still: Bool = false, to texture: MTLTexture, present drawable: CAMetalDrawable? = nil) -> MTLCommandBuffer? {
+        let w = Float(texture.width), h = Float(texture.height), p = engine.positions, n = engine.counts, opacity = still ? 1 : engine.opacity, half = Float(zoom.halfHeight)
         func head(_ v: Vec) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), 0, 0) }
         func color(_ c: SIMD3<Float>) -> SIMD4<Float> { SIMD4(c, 1) }
         func have(_ c: Int) -> UInt32 { UInt32(min(c, Engine.drawn)) }
@@ -111,13 +123,13 @@ final class Renderer {
             heads: (head(p.0), head(p.1), head(p.2)), colors: (color(palette.bodies.0), color(palette.bodies.1), color(palette.bodies.2)),
             newest: SIMD4(UInt32(n.0 - 1), UInt32(n.1 - 1), UInt32(n.2 - 1), most), available: SIMD4(have(n.0), have(n.1), have(n.2), UInt32(Engine.capacity)),
             background: color(palette.background), scale: SIMD2(h / w, 1) / half, viewport: SIMD2(w, h),
-            now: engine.time, span: Float(Engine.trailSpan), wrap: Float(Engine.timeWrap), unit: min(w, h) / 900, opacity: engine.opacity, light: palette.light ? 1 : 0)
+            now: engine.time, span: Float(Engine.trailSpan), wrap: Float(Engine.timeWrap), unit: min(w, h) / 900, opacity: opacity, light: palette.light ? 1 : 0)
         let bg = palette.background
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(bg.x), green: Double(bg.y), blue: Double(bg.z), alpha: 1)
         defer { pass.colorAttachments[0].texture = nil }   // 不留住畫布
         guard let buffer = queue.makeCommandBufferWithUnretainedReferences(), let e = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        if engine.opacity > 0 {
+        if opacity > 0 {
             e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
             e.setVertexBuffer(knots, offset: 0, index: 1)

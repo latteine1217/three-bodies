@@ -10,7 +10,9 @@ final class WallpaperWindow: NSWindow {
     private let engine: Engine, renderer: Renderer
     private var link: CADisplayLink?
     private var zoom = Zoom()
-    var palette: Palette { didSet { if paused { draw(0) } } }
+    /// 螢幕上的畫面不是全亮：淡入淡出途中，或還沒畫成功過
+    private(set) var dim = true
+    var palette: Palette { didSet { if paused { redraw() } } }
     var stats: FrameStats?
 
     /// 停止計時器與繪製，保留靜止畫面
@@ -19,6 +21,7 @@ final class WallpaperWindow: NSWindow {
             guard paused != oldValue else { return }
             link?.isPaused = paused
             stats?.pause()
+            zoom.pause()
         }
     }
 
@@ -54,7 +57,6 @@ final class WallpaperWindow: NSWindow {
         link!.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: Self.maxFrameRate, preferred: Self.maxFrameRate)
         link!.isPaused = true
         link!.add(to: .main, forMode: .common)   // common：打開選單時也繼續動
-        draw(0)
     }
 
     override var canBecomeKey: Bool { false }
@@ -74,22 +76,30 @@ final class WallpaperWindow: NSWindow {
         guard layer.drawableSize != size else { return }
         layer.contentsScale = screen.backingScaleFactor
         layer.drawableSize = size
-        if paused, link != nil { draw(0) }
+        if paused, link != nil { redraw() }
     }
 
-    /// 停止期間換組或換配色後重畫一幀
-    func redraw() { draw(0) }
+    /// 停止期間畫一幀全亮的靜止畫面。等 GPU 畫完才返回：其他螢幕可能接著換組，覆寫正在讀的軌跡
+    func redraw() {
+        zoom.update(0, engine.positions, aspect: aspect, generation: engine.generation)
+        draw(still: true)?.waitUntilCompleted()
+    }
 
     @objc private func tick(_ link: CADisplayLink) {
         stats?.record(link)
-        draw(engine.advance(to: link.targetTimestamp))
+        zoom.advance(engine, to: link.targetTimestamp, aspect: aspect)
+        draw(still: false)
     }
 
-    private func draw(_ dt: Double) {
+    private var aspect: Double { layer.drawableSize.width / layer.drawableSize.height }
+
+    @discardableResult
+    private func draw(still: Bool) -> MTLCommandBuffer? {
         autoreleasepool {
-            guard let drawable = layer.nextDrawable() else { stats?.skip(); return }
-            zoom.update(dt, engine.positions, aspect: layer.drawableSize.width / layer.drawableSize.height, generation: engine.generation)
-            renderer.draw(engine, zoom: zoom, palette: palette, to: drawable.texture, present: drawable)
+            guard let drawable = layer.nextDrawable() else { stats?.skip(); return nil }
+            let buffer = renderer.draw(engine, zoom: zoom, palette: palette, still: still, to: drawable.texture, present: drawable)
+            if buffer != nil { dim = !still && engine.opacity < 1 }
+            return buffer
         }
     }
 }

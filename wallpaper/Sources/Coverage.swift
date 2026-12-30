@@ -6,10 +6,14 @@ import AppKit
 /// 目前畫面上會遮住桌面的視窗外框，座標同 NSScreen（原點在主螢幕左下）。讀外框不需要螢幕錄製權限
 func coveringRects() -> [NSRect] {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
-    let top = NSScreen.screens.first?.frame.maxY ?? 0
-    return list.compactMap { info in
-        // 一般視窗與浮動面板。Dock（20）以上多是系統或工具的透明覆蓋層，不代表真的遮住
-        guard let layer = info[kCGWindowLayer] as? Int, (0..<Int(CGWindowLevelForKey(.dockWindow))).contains(layer),
+    return coveringRects(in: list, top: NSScreen.screens.first?.frame.maxY ?? 0)
+}
+
+/// list 是系統的視窗清單，top 是主螢幕上緣的高度
+func coveringRects(in list: [[CFString: Any]], top: CGFloat) -> [NSRect] {
+    list.compactMap { info in
+        // 只算第 0 層（一般與全螢幕視窗）。更高的層常是螢幕標註之類的透明覆蓋層，而 alpha 是整個視窗的，看不出內容透明
+        guard let layer = info[kCGWindowLayer] as? Int, layer == 0,
               let alpha = info[kCGWindowAlpha] as? Double, alpha > 0.99,
               let bounds = info[kCGWindowBounds] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bounds) else { return nil }
         return NSRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height)
@@ -32,6 +36,13 @@ private func subtract(_ a: NSRect, _ b: NSRect) -> [NSRect] {
         NSRect(x: i.minX, y: a.minY, width: i.width, height: i.minY - a.minY),
         NSRect(x: i.minX, y: i.maxY, width: i.width, height: a.maxY - i.maxY),
     ].filter { $0.width >= 1 && $0.height >= 1 }
+}
+
+/// 選單上顯示的自動暫停原因，沒有就是 nil。held：有任何共同的暫停原因；paused：各螢幕是否停止
+func pauseReason(lowPower: Bool, held: Bool, paused: [Bool]) -> String? {
+    if lowPower { return "低耗電模式中，已自動暫停" }
+    if held || !paused.contains(true) { return nil }
+    return paused.contains(false) ? "部分螢幕的桌面被遮住，已自動暫停" : "桌面被遮住，已自動暫停"
 }
 
 extension NSScreen {

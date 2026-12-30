@@ -59,16 +59,14 @@ final class Engine {
 
     // MARK: 推進
 
-    /// 推進到 now（秒，單調時鐘）。多個螢幕各自呼叫也只會前進一次。回傳實際經過的秒數
-    @discardableResult
-    func advance(to now: Double) -> Double {
-        guard let last = lastTime else { lastTime = now; return 0 }
-        guard now > last else { return 0 }
+    /// 推進到 now（秒，單調時鐘）。多個螢幕各自呼叫也只會前進一次
+    func advance(to now: Double) {
+        guard let last = lastTime else { lastTime = now; return }
+        guard now > last else { return }
         lastTime = now
         let dt = min(now - last, Self.maxFrame)
         updatePhase(dt)
         if !frozen, phase != .waiting { run(to: clock + dt * rate * Self.baseRate) }
-        return dt
     }
 
     /// 暫停後恢復時呼叫：從當下繼續，不追趕
@@ -83,6 +81,14 @@ final class Engine {
         start(s)
         (phase, opacity) = (.play, 1)
         return true
+    }
+
+    /// 所有螢幕都停下時呼叫：收成全亮的畫面。恢復後從這個畫面接著播，不會突然變暗
+    func settle() {
+        guard opacity < 1 else { return }
+        if phase == .fadeIn { (phase, opacity) = (.play, 1); return }
+        // 正要換組：直接換好。下一組還沒準備好時先留住這組，恢復後再淡出
+        if !nextImmediately() { (phase, opacity) = (.fadeOut, 1) }
     }
 
     private func updatePhase(_ dt: Double) {
