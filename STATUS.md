@@ -124,7 +124,7 @@
 
 ### 6. renders/ 現有成品（不進 git）
 - 影片：`web_chaotic_era_v2.mp4`（90 s，1080p30）、`web_human_computer_v8.mp4`（122 s，1080p30）。歷程中提到的其他影片與 PNG 序列都已刪除。
-- 場景檔：`pov_frames.blend`（現用）；`pov_frames_pre_ce.blend`、`pov_frames_pre_terrain.blend`、`pov_frames_pre_camera.blend`、`pov_frames_pre_novel.blend`（各次改版前的備份）；
+- 場景檔：`pov_frames.blend`（現用；各次改版前的備份已於 2026-12-30 依使用者決定刪除）；
   `human_computer.blend`（2026-12-27 的舊檔，匯出前要重建）。
 - 預覽：`ce_preview/`（atmo 大氣光學前後、novel 原著細節、live 地面即時、sandbox）、`sim_preview/` 與 `sim_preview_deploy/`（三體模擬器桌面與行動端截圖）、`tv_preview/board/`（劇照第 1 階段前後）、`v8_preview/`（assets、camera、final）。
 - 參考：`ref_tv_human_computer/`（使用者提供的 13 張劇照）。
@@ -236,7 +236,6 @@
 - 城樓光照是否改用 Blender 烘焙。
 - 亂紀元影片 v2 早於大氣光學與原著細節，是否重錄。
 - 三張手工貼圖變體（`rough_wood_paint`、`clay_plaster` 的 lime、`clay_roof_tiles_02_grey`）沒有產生腳本，遺失無法重建：補腳本或在專案外備份。
-- `renders/pov_frames_pre_{ce,terrain,camera}.blend`（約 28 MB，合併前的舊亂紀元場景，不進 git）是否刪除。
 
 **待做**
 - 人列計算機劇照改版第 2 階段（建築）：觀台擴成東方樣式大金字塔（城樓留在頂上）、垛口、紅毯、羽扇。
