@@ -1,6 +1,7 @@
 // 互動介面（各場景共用）：時間軸播放、電影鏡頭／自由視角切換、資訊列。
 // 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player、onResize 、view（get／set 'ground'｜'space'：太空／地面視角切換）
 // hold()（回傳 true 時時間軸凍結，P 交給場景處理）與 autoCamera()（自由視角時 #mode 按鈕上的文字，預設「電影鏡頭 (C)」）。
+// freeOnly: true：場景沒有電影鏡頭，地面一律是自由視角（沒有 #mode 按鈕與 C 鍵；第一次的機位由場景呼叫 player.enable 決定）。
 import * as THREE from 'three';
 
 const $ = (s) => document.querySelector(s);
@@ -10,7 +11,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
   let frame = initialFrame;
   let playing = true;
   let speed = 1;
-  let cinematic = true;
+  let cinematic = !sc.freeOnly;
   let player = sc.player ?? null;
   const slider = $('#time');
   slider.max = sc.frames;
@@ -19,7 +20,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
 
   const attachPlayer = (p) => {
     player = p;
-    modeBtn.hidden = !player;
+    modeBtn.hidden = !player || !!sc.freeOnly;
     if (!player) return;
     player.controls.addEventListener('lock', () => help.classList.add('dim'));
     player.controls.addEventListener('unlock', () => help.classList.remove('dim'));
@@ -30,7 +31,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     if (modeBtn.textContent !== s) modeBtn.textContent = s;
   };
   const setMode = (cin) => {
-    if (!player) return;
+    if (!player || sc.freeOnly) return;
     cinematic = cin;
     labelMode();
     document.body.classList.toggle('free', !cin);
@@ -48,7 +49,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     document.body.classList.toggle('space', inSpace);
     if (player && !cinematic) {
       player.enabled = !inSpace;
-      if (inSpace) { player.keys.clear(); player.jumpQueued = false; player.controls.unlock(); }
+      if (inSpace) { player.halt(); player.controls.unlock(); }
     }
     canvas.style.opacity = 1;
   };
@@ -89,7 +90,9 @@ export function start(sc, { camera, renderer, initialFrame }) {
   attachPlayer(player);
   speedSel.onchange = () => { speed = +speedSel.value; };
   slider.oninput = () => { frame = +slider.value; };
-  $('#view').addEventListener('click', () => { if (!cinematic && !inSpace && player) player.controls.lock(); });
+  // 選單（倍速、場景面板）選完即交出焦點：焦點留在 select 上時 WASD 與快捷鍵會被略過
+  addEventListener('change', (e) => { if (e.target instanceof HTMLSelectElement) e.target.blur(); });
+  $('#view').addEventListener('click', () => { if (!cinematic && !inSpace && player) player.lock(); });
   addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;   // 場景面板的輸入框
     if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
@@ -127,6 +130,7 @@ export function start(sc, { camera, renderer, initialFrame }) {
     if (fpsAcc > 0.5) { $('#fps').textContent = `${(fpsN / fpsAcc).toFixed(0)} fps`; fpsAcc = 0; fpsN = 0; }
     requestAnimationFrame(tick);
   };
+  document.body.classList.toggle('free', !cinematic);
   setMode(true);
   if (view) applyView();
   setPlaying(true);

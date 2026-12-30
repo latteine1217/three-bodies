@@ -128,6 +128,40 @@ const sprint = await page.evaluate(() => {
 });
 check(sprint >= 0.38, `以 dt = 0.06 s 朝士兵奔跑，最近距離 ${sprint.toFixed(2)} m`);
 
+console.log('=== 方陣中的行進距離與上下樓眼高（review sim-freeview 1、5）===');
+// 8 個起點 × 24 個方向，固定 dt 奔跑／步行 3 s 的平均位移。基準是加入加減速之前的版本（瞬間全速）在同一組起點的結果；
+// 容許差 10%：起步加速本身少走 v·0.1 s（奔跑 1.4 m = 4%），其餘是繞過士兵時轉向的延遲。繞開後改寫速度的版本為 25.0 m，會失敗
+const ranks = await page.evaluate(() => {
+  const d = window.trisolaris.debug, p = d.player, cam = d.camera.clone(), out = {};
+  for (const [name, keys] of [['run', ['KeyW', 'ShiftLeft']], ['walk', ['KeyW']]]) {
+    let sum = 0;
+    for (let s = 0; s < 8; s++) for (let a = 0; a < 24; a++) {
+      cam.position.set(-300 + s * 83.3, 1.7, 2400 + (s % 4) * 97.7);
+      cam.rotation.set(0, (a + 0.37) * Math.PI / 12, 0, 'YXZ');
+      p.enable(cam);
+      for (const k of keys) p.keys.add(k);
+      const x = p.feet.x, z = p.feet.z;
+      for (let k = 0; k < 180; k++) p.update(1 / 60);
+      sum += Math.hypot(p.feet.x - x, p.feet.z - z) / 192;
+    }
+    out[name] = sum;
+  }
+  // 大階梯奔跑：眼睛相對於腳的高度（站立 1.7 m）
+  const eye = [9, -9], track = () => { const e = p.camera.position.y - p.feet.y; eye[0] = Math.min(eye[0], e); eye[1] = Math.max(eye[1], e); };
+  for (const [y, z, yaw] of [[1.7, 3337.5, 0], [29.8, 3287, Math.PI]]) {
+    cam.position.set(0, y, z);
+    cam.rotation.set(0, yaw, 0, 'YXZ');
+    p.enable(cam);
+    p.keys.add('KeyW'); p.keys.add('ShiftLeft');
+    for (let k = 0; k < 240 && (yaw || p.feet.z > 3286); k++) { p.update(1 / 60); track(); }
+  }
+  p.disable();
+  return { ...out, eye };
+});
+for (const [k, name, base] of [['run', '奔跑', 34.24], ['walk', '步行', 9.81]])
+  check(ranks[k] >= 0.9 * base, `方陣中${name} 3 s 平均前進 ${ranks[k].toFixed(1)} m（基準 ${base} m，需 ≥ ${(0.9 * base).toFixed(1)}）`);
+check(ranks.eye[0] >= 1.4 && ranks.eye[1] <= 2, `奔跑上下大階梯，眼高在腳上 ${ranks.eye[0].toFixed(2)}~${ranks.eye[1].toFixed(2)} m（站立 1.70，需 1.4~2.0）`);
+
 console.log('=== 加法器完成後點示範門（review-fix 1）===');
 // HUD、面板與「示範門仍在傳令」要在同一幀取樣；取樣時傳令已結束（幀延遲 > 2τ）就重點一次，否則舊版也會通過
 const notGate = await page.evaluate(() => window.trisolaris.debug.layout.demo.find((g) => g.op === 'NOT'));

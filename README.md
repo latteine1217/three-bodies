@@ -26,7 +26,7 @@ npx vite                  # 開啟 dev server
 
 瀏覽器開啟：
 - http://localhost:5173 ：場景選單
-- http://localhost:5173/?scene=simulator ：三體模擬器（預設即時推演太空視角，按 `V` 按需載入並切換至三體星地表）
+- http://localhost:5173/?scene=simulator ：三體模擬器（預設即時推演太空視角，按 `V` 按需載入並切換至三體星地表，在地表以第一人稱走動）
 - http://localhost:5173/?scene=chaotic_era ：亂紀元（電影分鏡版）
 - http://localhost:5173/?scene=human_computer ：人列計算機
 
@@ -63,7 +63,22 @@ npx vite                  # 開啟 dev server
 | 5 | `blender --background --factory-startup --python blender/scenes/chaotic_era/build.py` | `renders/pov_frames.blend` |
 | 6 | `blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py` | `web/public/scenes/chaotic_era/` 其餘檔案、`web/public/common/textures/` |
 
-## 操作：兩個場景共用
+## 操作：三體模擬器
+
+按 **V** 或右上角按鈕在太空與地表之間切換，**P** 暫停或繼續推演，**[** 和 **]** 調整倍速。太空視角拖曳旋轉、滾輪縮放。
+
+地表一律是第一人稱自由視角。第一次進入時站在原點、面向最亮的太陽（沒有太陽時朝東）；之後來回太空，位置與朝向都會保留。
+
+| 動作 | 桌面 | 觸控 |
+|---|---|---|
+| 轉視角 | 點擊畫面鎖定滑鼠後移動滑鼠，Esc 釋放 | 拖曳畫面 |
+| 移動 | W A S D | 左下搖桿 |
+| 奔跑 | 按住 Shift | 搖桿推到底 |
+| 跳躍 | Space | 右下「跳」 |
+
+「參數」面板的「轉視角靈敏度」可調 0.3~2.5 倍，瀏覽器會記住。
+
+## 操作：亂紀元與人列計算機共用
 
 開啟後自動播放電影鏡頭。底部播放列平時半透明，滑鼠移上去就變清楚。
 

@@ -17,7 +17,6 @@ const GROUND_DIR = 'scenes/chaotic_era/';
 const SAMPLE = 20;
 const MAX_STEPS = 5000;
 const N = Math.ceil(TRAIL / (SAMPLE * STEP)) + 2;
-const LIVE_LENS = 14;
 const toView = (a, i, out) => out.set(a[i], a[i + 2], -a[i + 1]);
 
 export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say }) {
@@ -43,9 +42,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // 核心推演狀態
   const telemetry = new Telemetry();
-  const aim = new AutoAim();
   const groundState = newState();
-  const aimEuler = new THREE.Euler();
   const speedSel = document.querySelector('#speed');
 
   let curCfg = null;
@@ -62,6 +59,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let stale = true;
   let ground = null;
   let groundPromise = null;
+  let spawned = false;
   let shellApi = null;
   let ui = null;
 
@@ -120,7 +118,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     ref = { ...CANONICAL_REF, observer: makeObserver(curCfg.observer) };
     live = new LiveSky(ref);
     live.reset(stars, sim.x, sim.v, 0, null);
-    aim.yaw = null;
     stale = true;
     if (ground) ground.setSunColors(stars.color);
 
@@ -197,6 +194,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
         });
         g.setSunColors(stars.color);
         ground = g;
+        g.player.enableTouch();
+        ui.setPlayer(g.player);
         shellApi?.setPlayer(g.player);
         ui?.setLoading(false);
         return g;
@@ -210,8 +209,19 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     return groundPromise;
   }
 
+  // 第一次進地表的出生點：原點（近景淨空），面向當下最亮的太陽，沒有太陽時朝東等日出。之後位置與朝向由玩家決定，來回太空不重設
+  function spawn() {
+    const aim = new AutoAim();
+    aim.update(live, 0, true);
+    camera.position.set(0, 1.6, 0);
+    camera.quaternion.setFromEuler(new THREE.Euler(aim.pitch, -aim.yaw, 0, 'YXZ'));
+    ground.player.enable(camera);
+    spawned = true;
+  }
+
   const setView = (v) => {
     view = v;
+    if (v === 'ground' && !spawned) spawn();
     stage.setActive(v === 'space');
     stale = v === 'ground';
   };
@@ -271,21 +281,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   }
 
   let dashAcc = 0;
-  function update(frame, cinematic, dt = 0) {
+  function update(frame, _cinematic, dt = 0) {
     if (view === 'space') {
       stage.update(frame, dt);
     } else if (ground) {
       stepFrame(dt);
       if (sim.crashed < 0 && !broken) live.settle(sim.x, sim.v, sim.t, acc);
       live.fill(groundState);
-      aim.update(live, running && !broken ? dt : 0, stale);
-      if (cinematic) {
-        camera.position.set(0, 1.6, 0);
-        camera.quaternion.setFromEuler(aimEuler.set(aim.pitch, -aim.yaw, 0, 'YXZ'));
-        ground.setLens(LIVE_LENS);
-      } else {
-        ground.setFreeLens();
-      }
+      ground.setFreeLens();
       ground.applyState(groundState, clock * 30, ground.shouldEnv(stale));
       stale = false;
       ground.composer.render();
@@ -332,7 +335,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       prepare: async (next) => { if (next === 'ground') await ensureGround(); },
     },
     hold: () => true,
-    autoCamera: () => '對準太陽 (C)',
+    freeOnly: true,
     onShell: (api) => {
       shellApi = api;
       stage.bindUI();

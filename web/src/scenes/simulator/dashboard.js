@@ -5,8 +5,10 @@ import { NAMES, DEFAULTS, blackbody } from '../chaotic_era/nbody.js';
 import { PLANET_COLOR } from '../chaotic_era/space.js';
 import { PRESETS, DEFAULT_OBSERVER, encodeConfigHash, serializeConfig, deserializeConfig } from './presets.js';
 import { ERA_META } from './telemetry.js';
+import { SENS_RANGE } from '../../engine/player.js';
 
 const fmt = (x) => String(+Number(x).toFixed(5));
+const SHORT = 560;   // 低於此高度（px）時，儀表板與觸控搖桿放不下同一側
 const hexRgb = (rgb) => `#${new THREE.Color(...rgb).getHexString()}`;
 
 export function createSimulatorUI({
@@ -82,6 +84,11 @@ export function createSimulatorUI({
           </details>
         </section>
 
+        <section class="sim-sec sim-look" hidden>
+          <div class="sim-sec-head"><label for="sim-sens">轉視角靈敏度</label><output data-sens></output></div>
+          <input id="sim-sens" type="range" min="${SENS_RANGE[0]}" max="${SENS_RANGE[1]}" step="0.1">
+        </section>
+
         <section class="sim-sec sim-share">
           <button type="button" data-act="share">複製連結</button>
           <button type="button" data-act="export">匯出 JSON</button>
@@ -134,7 +141,29 @@ export function createSimulatorUI({
       </div>
     </div>
   `;
+  // --pad-bottom、--pad-right：觸控搖桿與跳躍鈕（engine/player.js）避開儀表板與參數面板
+  const css = document.createElement('style');
+  css.textContent = `body.space .sim-look { display: none; }
+    #sim-panel #sim-sens { padding: 0; accent-color: #e9a45a; }
+    body.sim-dash-open { --pad-bottom: 216px; }
+    @media (min-width: 901px) { body.sim-panel-open { --pad-right: 364px; } }
+    @media (max-width: 900px) { body.sim-dash-open { --pad-bottom: 252px; } body.sim-panel-open #touch-pad { visibility: hidden; } }
+    /* 矮螢幕（橫式手機）開儀表板後，剩下的高度放不下搖桿，收起儀表板才顯示 */
+    @media (max-height: ${SHORT - 1}px) { body.sim-dash-open #touch-pad { visibility: hidden; } }`;
+  document.head.append(css);
   document.body.append(host);
+
+  // 地表操作說明：依輸入裝置顯示；觸控開始操作後變淡
+  const help = document.querySelector('#help');
+  const setHelp = (touch) => {
+    help.innerHTML = touch ? '左下搖桿移動，推到底奔跑<br>拖曳畫面轉視角' : '點擊畫面鎖定滑鼠<br>WASD 移動・Shift 奔跑・Space 跳躍<br>Esc 釋放滑鼠';
+  };
+  setHelp(matchMedia('(pointer: coarse)').matches);
+  const viewCanvas = document.querySelector('#view');
+  viewCanvas.addEventListener('pointerdown', (e) => {
+    setHelp(e.pointerType === 'touch');
+    if (e.pointerType === 'touch' && !document.body.classList.contains('space')) help.classList.add('dim');
+  });
 
   const $ = (s) => host.querySelector(s);
   const panel = $('#sim-panel');
@@ -187,11 +216,12 @@ export function createSimulatorUI({
   const setDashOpen = (open) => {
     dash.classList.toggle('closed', !open);
     dashToggle.setAttribute('aria-expanded', String(open));
+    document.body.classList.toggle('sim-dash-open', open);
   };
 
   // 窄螢幕預設收合抽屜與儀表板，避免遮蔽 3D 畫面
   setPanelOpen(innerWidth >= 1080);
-  setDashOpen(innerWidth >= 760);
+  setDashOpen(innerWidth >= 760 && innerHeight >= SHORT);
 
   panelToggle.onclick = () => setPanelOpen(panel.classList.contains('closed'));
   dashToggle.onclick = () => setDashOpen(dash.classList.contains('closed'));
@@ -290,6 +320,16 @@ export function createSimulatorUI({
     for (const b of presetBtns) b.setAttribute('aria-pressed', 'false');
     onPreviewEdit(readRaw());
   });
+
+  // 轉視角靈敏度：地表載入後才有玩家。不是推演初值，事件不往上傳，以免面板誤判為「有未套用的變更」
+  function setPlayer(player) {
+    const input = $('#sim-sens'), out = $('[data-sens]');
+    const show = () => { out.textContent = `${player.sensitivity.toFixed(1)}×`; };
+    $('.sim-look').hidden = false;
+    input.value = player.sensitivity;
+    input.oninput = (e) => { e.stopPropagation(); player.setSensitivity(+input.value); show(); };
+    show();
+  }
 
   // 分享與匯出入
   panel.querySelector('[data-act="share"]').onclick = async () => {
@@ -477,6 +517,7 @@ export function createSimulatorUI({
     setPanelOpen,
     setDashOpen,
     readRaw,
+    setPlayer,
     showToast,
   };
 }
