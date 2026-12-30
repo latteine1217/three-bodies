@@ -405,6 +405,9 @@ export async function createGroundWorld({
     sunLights.forEach((l, i) => l.color.set(...(colors ?? meta.sun_colors)[i]));
   }
 
+  // 星空的觀測者 { omega, lat }；null = 場景資料的觀測者
+  const setSpin = (spin) => sky.setSpin(spin);
+
   function shouldEnv(force = false) {
     return envCounter++ % (record ? 1 : opts.envEvery) === 0 || !envRT || force;
   }
@@ -425,7 +428,7 @@ export async function createGroundWorld({
 
   return {
     meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, renderAccum, player, opts, novelFx,
-    MB, SHUTTER, setLens, setFreeLens, applyState, setSunColors, shouldEnv, onResize,
+    MB, SHUTTER, setLens, setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize,
     getShadowSun: () => shadowSun,
     setShadowSun: (i) => { shadowSun = i; },
   };

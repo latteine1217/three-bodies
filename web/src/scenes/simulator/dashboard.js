@@ -482,9 +482,11 @@ export function createSimulatorUI({
     }
   }
 
-  function updateDashboard(sum, running, broken) {
-    runBtn.textContent = broken ? '已發散' : running ? '暫停' : '繼續';
-    runBtn.disabled = broken;
+  // collided：太陽相撞的說明，沒有相撞時為空字串
+  function updateDashboard(sum, running, broken, collided = '') {
+    runBtn.textContent = collided ? '已停止' : broken ? '已發散' : running ? '暫停' : '繼續';
+    runBtn.title = collided || (broken ? '數值發散，請重跑或調整初值' : '暫停或繼續 (P)');
+    runBtn.disabled = broken || !!collided;
     if (dash.classList.contains('closed')) return;
     kpiStable.textContent = `${Math.round(sum.stablePct)}%`;
     kpiLongest.textContent = sum.longestStable.toFixed(2);
@@ -492,10 +494,10 @@ export function createSimulatorUI({
     drawRibbon(sum.history);
     if (activeTab === 'temp') {
       drawTempChart(sum.history);
-      tempNow.textContent = `目前 ${Math.round(sum.tempC)} °C（照度 ${sum.flux.toFixed(2)}×）`;
+      tempNow.textContent = `${sum.crashed ? '墜毀前' : '全球平均'} ${Math.round(sum.tempC)} °C（照度 ${sum.flux.toFixed(2)}×）`;
     } else if (activeTab === 'dist') {
       drawDistChart(sum.history);
-      distNow.textContent = sum.sunDists.map((d, i) => `${'ABC'[i]} ${d.toFixed(2)}`).join(' · ');
+      distNow.textContent = (sum.crashed ? '墜毀前 ' : '') + sum.sunDists.map((d, i) => `${'ABC'[i]} ${d.toFixed(2)}`).join(' · ');
       driftEl.textContent = `漂移 ${Math.abs(sum.drift).toExponential(1)}`;
     } else {
       const sig = sum.events.length ? `${sum.events.length}:${sum.events[0].t.toFixed(3)}:${sum.events[0].text}` : '0';

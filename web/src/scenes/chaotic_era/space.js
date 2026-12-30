@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { loadBin, newState } from './timeline.js';
 import { makeComposer } from '../../engine/post.js';
+import { T_RANGE, blackbody } from './nbody.js';
 
 const N_BODY = 4, PLANET = 3;
 // 真實比例下太陽只有幾個像素，藝術化放大。行星最近掠過太陽 0.112，放大後（0.05 + 0.015）仍不相碰
@@ -114,6 +115,18 @@ export function makeTrail(track, body, color, shared) {
   mesh.frustumCulled = false;
   return mesh;
 }
+
+// 太陽表面的顯示亮度（模擬器）：只由溫度決定，與行星位置無關；大小另由半徑表現。
+// 表面亮度 ∝ T⁴，可輸入的 1000~40000 K 相差 256 萬倍，螢幕顯示不了，因此取冪次壓縮：T_RANGE 的兩端對應 SHOWN 的兩端，
+// 中間在對數座標上是直線（顯示亮度 ∝ T^0.58 ∝ 表面亮度^0.145，溫度加倍時 1.50 倍），範圍內沒有截斷。
+// SHOWN 是相對亮度（Rec.709），依實測的螢幕反應選定：再高會進入 tone mapping 的飽和區（日面 8 位元亮度 > 240），再低則常見的太陽偏暗。
+// 增益要除以顏色本身的亮度：正規化後的黑體色，40000 K 的藍只有 7400 K 的約 6 成亮，不補償時較熱的太陽反而較暗。
+// 電影版與其沙盒沿用行星處照度的寫法（畫面已定案）
+const SHOWN = [0.2, 1.7], SHOWN_POW = Math.log(SHOWN[1] / SHOWN[0]) / Math.log(T_RANGE[1] / T_RANGE[0]);
+export const surfaceGain = (T) => {
+  const [r, g, b] = blackbody(T);
+  return SHOWN[0] * Math.pow(T / T_RANGE[0], SHOWN_POW) / (0.2126 * r + 0.7152 * g + 0.0722 * b);
+};
 
 export function makeSun(color, radius) {
   const u = { uColor: { value: new THREE.Color(...color) }, uGain: { value: 1 }, uTime: { value: 0 } }, g = new THREE.Group();
