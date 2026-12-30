@@ -237,6 +237,10 @@
 - 2026-12-28 晚，Herdr Core 底下的程式一度讀不到 ~/Documents（macOS 隱私權限失效），使用者在系統設定重設後恢復。
 
 ## 下一步
+- WebGPU 全面遷移（2026-12-30 起）：目標是三個場景都只用原生 WebGPU（不支援時顯示原因、不退回 WebGL），功能、錄影、部署測試通過，Apple M3 無頭 Chrome 1080p 開發版五輪中位數不比 WebGL 慢超過 5%，核對畫面後才合併。回滾以合併提交為單位。
+  第 1 階段三體模擬器已併入 `main`（`7488444`，2026-12-31），見歷程「2026-12-31 模擬器改用原生 WebGPU」。量測與畫面比對一律用 `bench_backend.mjs` 對照 `~/.herdr/worktrees/three-bodies/baseline-webgl`（WebGL 版 main `d8b479f` 的 detached 副本，唯讀，第 3 階段結束前保留）；前任以讀回像素量的舊基準數字不再使用。
+  第 2 階段亂紀元（含錄影運動模糊 `renderAccum`、`bakeContact` 雪花錯誤）與第 3 階段人列計算機並行進行；兩者都合併後，第 4 階段移除 WebGL 引擎與 `*_gpu` 以外的舊模組。
+
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
 - 第一輪唯讀稽核（結果在 `~/.local/state/agent-team/runs/<id>/result.md`）：`audit-sim-orbit`（軌道積分與預設初始條件）、`audit-sim-planet`（恆星性質、照度與溫度、紀元判定、地平座標）、
   `audit-sim-render`（物理量到太空、地表、儀表板畫面）、`research-sim-physics`（週期解原始數值、正則化積分、主序星關係、行星溫度、黑體色的文獻）。
@@ -273,8 +277,8 @@
 
 ## 歷程
 
-### 2026-12-31 模擬器改用原生 WebGPU（第 1 階段，未併入 `main`）
-- 三體模擬器只用 WebGPU，不支援時顯示原因，不退回 WebGL；亂紀元與人列計算機仍用 WebGL。錄影的運動模糊（`renderAccum`）留給第 2 階段。
+### 2026-12-31 模擬器改用原生 WebGPU（第 1 階段）
+- `7488444` 已併入 `main`（agy 移植 `241c9b6`，審查 8 項修正與量測 `9378a43`）。三體模擬器只用 WebGPU，不支援時顯示原因，不退回 WebGL；亂紀元與人列計算機仍用 WebGL。錄影的運動模糊（`renderAccum`）留給第 2 階段。
 - Apple M3、無頭 Chrome、1080p，與 WebGL 版五輪交錯，中位數比值 0.46~0.84；九個視角平均差 ≤ 0.71／255。量測中途有桌面程式占用 GPU，受影響的六個視角已重跑。
 - 剩餘差異：陰影濾波的逐像素雜訊方向（兩個後端的螢幕 y 軸相反）、MSAA 與 1 px 線的光柵化。地面低頻明暗差來自 WebGL 版 `bakeContact` 把雪花 `Points` 烘進接觸陰影，WebGPU 版沒有這個錯誤，不複製。
 - 第 2 階段待辦（亂紀元遷移時處理）：上述 `web/src/scenes/chaotic_era/ground.js` 的 `bakeContact` 只隱藏 Mesh 與 Light，烘焙時也要隱藏 `Points`。
