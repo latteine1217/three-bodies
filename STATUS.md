@@ -183,6 +183,15 @@
 - **效能**：v8 合併後 GPU 空閒、1080p、record 模式（幀：ms）：120：22.1、720：42.8（錄影專用景深）、1170：25.5、1650：38.3、2160：35.0、2760：27.6、3000：36.8、3500：33.4。
   劇照第 1 階段之後尚未在空閒時量測。
 
+## 公開發布（GitHub）
+- 線上版：https://latteine1217.github.io/three-bodies/（`gh-pages` 分支＝`web/dist-deploy` 內容）；原始碼：https://github.com/latteine1217/three-bodies（`main`）。
+- 本機 repo 沒有設 remote，也不改本機 git email（使用者決定）。每次發布都在暫存複本中改寫後推送：
+  `git clone --no-local --single-branch --branch main <本 repo> repo && cd repo && git filter-repo --mailmap ../mailmap --replace-text ../replace.txt`，
+  規則檔在 `.git/publish/`（mailmap：作者與提交者 email 換成 GitHub noreply；replace.txt：清掉歷史中 `.gitignore` 的小說資料夾名稱）。改寫是確定性的，同一份歷史得到同樣的 hash，所以之後的推送可以直接快轉。
+- 因此公開 repo 的 commit hash 與本機不同；STATUS 內引用的 hash 指本機歷史。
+- 部署：`cd web && npm run build:deploy`，把 `dist-deploy/` 的內容（含 `.nojekyll`）以單一 commit 推到 `gh-pages`（作者同樣用 noreply）。
+- 舊的同名 repo（另一個三體專案，9 個 commit）已於 2026-12-30 刪除，完整備份在 `../three-bodies-github-backup-20261230.git`。
+
 ## 已知陷阱
 **模擬**
 - 搜尋與最終輸出必須用相同積分設定（RTOL = 1e-10），否則混沌軌道無法重現。
@@ -335,6 +344,11 @@
 - **大氣光學**（aaa1c8c）：依第一部原著細節，維持寫實太陽、不做極光。1080p 交錯量測成本 f872 +0.06 ms、f1882 +0.48 ms、f2597 +0.51 ms。
   沙盒的地面視角改用即時太陽顏色（6163350）。
 - **原著細節**（42e2378、2350a6b）：依第一部原著補齊 C1（三座巨擺同步）、C2（嚴寒三階段降雪）、C4（恆紀元篝火）、C6（乾倉）、C7（溫控湖泊與蒸氣雲；1.6 m 眼高下湖面多在中景脊後，以蒸氣雲與高視角呈現）、C8（麻繩索、金字塔基座洞門火炬與開放式青銅觀星台）、C9（枯樹與脫水人皮卷）。1080p 交錯量測成本 f70 −0.66 ms、f1882 +0.22 ms、f2490 −0.09 ms。
+
+### 2026-12-30 公開發布
+- 使用者決定公開三體模擬器：刪除舊的同名 GitHub repo（先完整備份）、新 repo 設公開、MIT 授權、commit email 改用 noreply（只在發布複本中改寫）、部署版只含模擬器、人列計算機原始碼一併公開。
+- 發布前稽核：追蹤檔、git 歷史與部署版無金鑰、本機路徑與 email；部署版素材皆 CC0（Poly Haven 原檔 md5 核對）或自產；附 three.js、three-mesh-bvh 的 MIT 聲明；電視劇劇照不在 git 與部署版。
+- 線上驗證：`DEPLOY=1 HC_URL=https://latteine1217.github.io/three-bodies node scripts/test_simulator_ui.mjs` 15/15 PASS，0 主控台錯誤；切到地表載入成功。
 
 ### 2026-12-30 獨立三體模擬器（已併入 `main`）
 - 使用者決定暫不重錄影片，保留選單架構並將專案改建為可公開部署的「三體模擬器」（Phase 1 → 2 → 4）。
