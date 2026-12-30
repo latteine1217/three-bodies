@@ -1,6 +1,12 @@
-# 三體場景
+# 三體模擬器
 
-把《三體》的場景在 Blender 建模，再用 three.js 做成可互動的網頁，並由網頁逐幀錄製影片。只在本機使用，不公開發布。
+在瀏覽器裡即時推演三顆太陽與一顆行星的運動：調整質量、位置與速度，看恆紀元與亂紀元交替，再切換到行星地表看同一片天空。以 three.js 製作，場景在 Blender 建模。
+
+線上版：https://latteine1217.github.io/three-bodies/ （需要支援 WebGL 2 的瀏覽器；首次切換到地表約下載 37 MB）
+
+> 非官方聲明：本專案是粉絲自製作品，靈感來自劉慈欣的小說《三體》，與劉慈欣及《三體》版權方無關。
+
+線上版只有三體模擬器；亂紀元電影版、人列計算機與錄影流程的原始碼也在這裡，但只在本機使用。
 
 | 場景 | 內容 |
 |---|---|
@@ -44,7 +50,18 @@ npx vite                  # 開啟 dev server
 | Blender | 只有重建模型、`test_hc_figures` 需要 | 5.3.1 |
 | ffmpeg | 只有合成影片需要 | — |
 
-模型、貼圖與模擬資料不進 git。新的 clone 或 worktree 要從主 repo 複製，或依 [STATUS.md](STATUS.md) 的「不進 git 的素材」重建，否則網頁無法載入。
+### 準備素材
+
+模型、貼圖與模擬資料不進 git，剛 clone 下來時場景無法載入。已有素材的機器可直接複製下表的資料夾；否則在專案根目錄依序重建模擬器與亂紀元所需的部分（`blender` 指 Blender 的執行檔，人列計算機的步驟見 [STATUS.md](STATUS.md) 的「流程」）：
+
+| 順序 | 指令或動作 | 產生 |
+|---|---|---|
+| 1 | 從 [Poly Haven](https://polyhaven.com/textures)（CC0）下載 2k JPG 的 diff、nor_gl、rough，清單見 STATUS.md「不進 git 的素材」 | `assets/textures/<id>/` |
+| 2 | `uv run python sim/simulate.py --seed 352 143`，再執行 `uv run python sim/sky.py` | `data/*.npz` |
+| 3 | `uv run python sim/orbits.py` | `web/public/scenes/chaotic_era/orbits.*` |
+| 4 | `blender --background --factory-startup --python blender/tools/export_sky_lut.py` | `web/public/common/sky_lut.*` |
+| 5 | `blender --background --factory-startup --python blender/scenes/chaotic_era/build.py` | `renders/pov_frames.blend` |
+| 6 | `blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py` | `web/public/scenes/chaotic_era/` 其餘檔案、`web/public/common/textures/` |
 
 ## 操作：兩個場景共用
 
@@ -182,10 +199,12 @@ ffmpeg -framerate 30 -start_number 1 -i ../renders/web_frames/f_%04d.png \
 在 `web/` 執行：
 
 ```bash
-npm run build:deploy                    # 輸出 web/dist-deploy/（模擬器＋亂紀元，約 41 MB，單檔 < 19 MB）
-npm run build:deploy -- --include-hc    # 另包含人列計算機
+npm run build:deploy                    # 輸出 web/dist-deploy/（只有模擬器，約 39 MB，單檔 < 19 MB）
+npm run build:deploy -- --include-hc    # 另包含人列計算機，首頁改為選單
 npm run preview:deploy                  # 本機預覽打包結果
 ```
+
+部署版的首頁直接進入模擬器，不含亂紀元電影版；輸出另附 `THIRD_PARTY_LICENSES.txt`（three.js、three-mesh-bvh）與 GitHub Pages 用的 `.nojekyll`。
 
 `web/dist-deploy/` 可直接部署至 Cloudflare Pages、Vercel、Netlify 或 GitHub Pages（已使用相對路徑 `base: './'`）；太空模擬器啟動不需先下載地表大檔，切換地表時才按需載入並顯示進度條。
 
@@ -203,7 +222,7 @@ node scripts/test_ce_look.mjs         # 亂紀元外觀
 node scripts/test_hc_interact.mjs     # 人列計算機互動
 ```
 
-`npm test` 以外的這幾項要先開 dev server；server 不在 5173 時，在指令前加 `HC_URL=http://localhost:5174`。全部測試與效能腳本的清單、已知失敗見 STATUS.md「網頁開發、測試、錄影」。
+`npm test` 以外的這幾項要先開 dev server；server 不在 5173 時，在指令前加 `HC_URL=http://localhost:5174`。`test_simulator_ui` 要測部署版時，把 `HC_URL` 指向它並加 `DEPLOY=1`。全部測試與效能腳本的清單、已知失敗見 STATUS.md「網頁開發、測試、錄影」。
 
 ## 重建資料與素材
 
@@ -215,3 +234,9 @@ node scripts/test_hc_interact.mjs     # 人列計算機互動
 4. Blender 建模與匯出：亂紀元 `build.py` → `export_web.py`；人列計算機 `build.py` → `export_web.py`，另加 `extras.py`
 
 Python 腳本在專案根目錄以 `uv run python sim/<檔名>` 執行。Blender 在 macOS 的執行檔是 `/Applications/Blender.app/Contents/MacOS/Blender`，不在 PATH 時要寫完整路徑。
+
+## 授權
+
+- 程式碼：[MIT](LICENSE)。
+- 貼圖與天空照片：來自 [Poly Haven](https://polyhaven.com/license)，CC0；人列計算機另用 [ambientCG](https://docs.ambientcg.com/license/) 的貼圖，也是 CC0。
+- 《三體》的名稱與設定屬原權利人所有，不在本專案的授權範圍內。

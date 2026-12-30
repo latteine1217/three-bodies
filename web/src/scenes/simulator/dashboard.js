@@ -89,6 +89,7 @@ export function createSimulatorUI({
           <input type="file" accept="application/json,.json" data-file hidden>
         </section>
         <div class="sim-toast" role="status" aria-live="polite"></div>
+        <p class="sim-note">非官方粉絲作品，與劉慈欣及《三體》版權方無關。</p>
       </div>
       <footer hidden>
         <div class="error" role="alert"></div>

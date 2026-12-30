@@ -1,20 +1,18 @@
-// 進入點：?scene=<id> 載入該場景；沒有指定時顯示場景選單。
+// 進入點：?scene=<id> 載入該場景；沒有指定時顯示場景選單。只打包一個場景時（部署版）沒有選單，直接進入該場景。
 // 錄影 API：window.trisolaris.renderFrame(f)（見 engine/engine.js 的網址參數與 scripts/shoot.mjs）
 import { createEngine } from './engine/engine.js';
 import { SCENES } from './scenes/index.js';
 
-const availableScenes = Array.isArray(__DEPLOY_SCENES__)
-  ? SCENES.filter((s) => __DEPLOY_SCENES__.includes(s.id))
-  : SCENES;
-
 const params = new URLSearchParams(location.search);
 const id = params.get('scene');
-const entry = availableScenes.find((s) => s.id === id);
+const single = SCENES.length === 1;
+const entry = single ? SCENES[0] : SCENES.find((s) => s.id === id);
+document.body.classList.toggle('single', single);
 
 if (!entry) {
   document.body.classList.add('menu');
   const list = document.querySelector('#menu ul');
-  for (const s of availableScenes) {
+  for (const s of SCENES) {
     const li = document.createElement('li');
     li.innerHTML = `<a href="?scene=${s.id}"><b></b><span></span></a>`;
     li.querySelector('b').textContent = s.title;

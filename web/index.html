@@ -80,6 +80,7 @@
     body.menu #loading, body.menu #hud, body.menu #bar, body.menu #view-toggle, body.menu #sandbox-open { display: none; }
     #menu h1 { font-weight: 400; letter-spacing: 0.4em; font-size: 28px; margin: 0 0 6px; }
     #menu p { opacity: 0.6; margin: 0 0 32px; }
+    #menu p.notice { margin: 28px 0 0; font-size: 12px; opacity: 0.45; }
     #menu ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; max-width: 720px; }
     #menu a { display: block; padding: 16px 20px; border: 1px solid #fff2; border-radius: 6px; color: inherit;
       text-decoration: none; transition: background 0.2s, border-color 0.2s; }
@@ -105,6 +106,8 @@
     body.simulator #help { top: 106px; right: 20px; }
     #sim-back { position: fixed; top: 14px; left: 20px; color: #e8e2d8aa; text-decoration: none; font-size: 12px;
       padding: 3px 8px; border: 1px solid #fff2; border-radius: 4px; background: #0b0d1099; backdrop-filter: blur(8px); }
+    body.single #sim-back { display: none; }   /* 部署版只有模擬器，沒有選單可回 */
+    body.simulator.single #hud { top: 16px; }
     #sim-back:hover { color: #fff; border-color: #fff5; }
     #sim-top-tools { position: fixed; top: 60px; right: 20px; display: flex; gap: 6px; z-index: 4; }
     body.simulator.sim-panel-open #sim-top-tools { right: 356px; }
@@ -148,6 +151,7 @@
     #sim-panel .sim-check { display: flex; align-items: center; gap: 6px; margin: 2px 0; cursor: pointer; }
     #sim-panel .sim-share { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
     #sim-panel .sim-toast { font-size: 11.5px; color: #9be8cd; min-height: 16px; }
+    #sim-panel .sim-note { margin: 0; font-size: 11px; opacity: 0.5; }
     #sim-panel footer { padding: 8px 12px; border-top: 1px solid #fff2; display: flex; flex-direction: column; gap: 6px; }
     #sim-panel footer[hidden] { display: none; }
     #sim-panel .error { color: #ff9a8c; font-size: 12px; }
@@ -203,7 +207,7 @@
 <body>
   <canvas id="view"></canvas>
   <div id="loading">載入中…</div>
-  <div id="menu"><h1>三體</h1><p>選擇場景</p><ul></ul></div>
+  <div id="menu"><h1>三體</h1><p>選擇場景</p><ul></ul><p class="notice">非官方粉絲作品，與劉慈欣及《三體》版權方無關。</p></div>
   <div id="hud">
     <div id="title"></div>
     <div id="era"></div>

@@ -22,6 +22,3 @@ web/public/**/*.bin
 web/public/**/timeline.json
 web/public/**/meta.json
 web/public/**/textures/
-
-
-
