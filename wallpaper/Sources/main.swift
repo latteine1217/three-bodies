@@ -86,6 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if show, windows.values.allSatisfy(\.paused) { engine.resume() }   // 全部停過之後第一個恢復的：不追趕
             window.paused = !show
         }
+        // 停下的螢幕都要留著全亮的畫面。上次沒畫成功的也在這裡補
+        if !windows.isEmpty, windows.values.allSatisfy(\.paused) { engine.settle() }
+        for window in windows.values where window.paused && window.dim { window.redraw() }
     }
 
     private func syncPower() {
@@ -131,8 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add(title, nil, to: menu).submenu = sub
             return sub
         }
-        if holds.contains(.lowPower) {
-            add("低耗電模式中，已自動暫停", nil, to: menu).isEnabled = false
+        if let reason = pauseReason(lowPower: holds.contains(.lowPower), held: !holds.isEmpty, paused: windows.values.map(\.paused)) {
+            add(reason, nil, to: menu).isEnabled = false
             menu.addItem(.separator())
         }
         add(holds.contains(.user) ? "繼續" : "暫停", #selector(togglePause), to: menu)
