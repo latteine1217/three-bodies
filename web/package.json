@@ -8,7 +8,9 @@
     "build:deploy": "node scripts/build_deploy.mjs",
     "preview": "vite preview",
     "preview:deploy": "vite preview --outDir dist-deploy",
-    "test": "node scripts/test_circuit.mjs && node scripts/test_hc_shots.mjs && node scripts/test_ce_sky.mjs && node scripts/test_ce_nbody.mjs && node scripts/test_ce_live.mjs --node && node scripts/test_simulator.mjs"
+    "test": "node scripts/test_circuit.mjs && node scripts/test_hc_shots.mjs && node scripts/test_ce_sky.mjs && node scripts/test_ce_nbody.mjs && node scripts/test_ce_live.mjs --node && node scripts/test_simulator.mjs && node scripts/test_wallpaper.mjs",
+    "build:wallpaper": "node scripts/build_wallpaper.mjs",
+    "test:wallpaper": "npm run build:wallpaper && node scripts/test_wallpaper.mjs && node scripts/test_wallpaper_ui.mjs"
   },
   "dependencies": {
     "three": "^0.188.0",

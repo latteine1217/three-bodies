@@ -78,6 +78,30 @@ npx vite                  # 開啟 dev server
 
 「參數」面板的「轉視角靈敏度」可調 0.3~2.5 倍，瀏覽器會記住。
 
+## 動態桌布
+
+把模擬器的太空視角當成 macOS 桌布：沒有任何介面，鏡頭緩慢環繞，行星墜毀、天體被甩出或播放滿 10 分鐘就淡出換下一組起始條件。上限 30 fps，桌布被完全遮住時停止運算。
+
+1. 建置（不需要準備素材）：
+
+   ```bash
+   cd web
+   npx -y pnpm@9 install     # 第一次才需要
+   npm run build:wallpaper   # 產出 web/dist-wallpaper/index.html
+   ```
+
+   產物是單一檔案，不連網，可直接用瀏覽器開啟預覽。
+2. 用能把網頁設為桌布的 app 開啟它，例如 [Plash](https://sindresorhus.com/plash)：在 Plash 新增網站，選擇本機檔案或資料夾，指到 `web/dist-wallpaper/`。**此步驟尚未在 Plash 實測**，選單名稱以 Plash 的畫面為準；已實測的是以同一種元件（WKWebView）從 `file://` 開啟。
+
+網址可加的參數（選用；Plash 的本機網站能否加參數未實測）：
+
+| 參數 | 作用 |
+|---|---|
+| `?preset=figure8` | 固定同一組，結束後重播。可用 `chaotic_era`、`figure8`、`moth1`、`butterfly1`、`binary_distant`、`three_suns`、`random`（每次重播都是新的隨機解）；省略時輪播 |
+| `?speed=1` | 推演倍速，0.05~4，預設 0.5 |
+
+兩個參數可合用：`?preset=figure8&speed=1`。開發時以 `http://localhost:5173/?scene=simulator&wallpaper` 開啟同一畫面；測試用 `npm run test:wallpaper`。
+
 ## 操作：亂紀元與人列計算機共用
 
 開啟後自動播放電影鏡頭。底部播放列平時半透明，滑鼠移上去就變清楚。
