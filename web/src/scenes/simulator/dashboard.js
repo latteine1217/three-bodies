@@ -1,0 +1,481 @@
+// 三體模擬器介面：右側參數與預設抽屜、左下即時紀元儀表板（Canvas2D 折線圖＋紀元時間帶＋事件日誌）、分享與 JSON 匯出入。
+// 設計依循 glanceable-ui：只留必要標籤、預選預設立即運行、不靠大段說明文字引導、窄螢幕自動收合。
+import * as THREE from 'three';
+import { NAMES, DEFAULTS, blackbody } from '../chaotic_era/nbody.js';
+import { PLANET_COLOR } from '../chaotic_era/space.js';
+import { PRESETS, DEFAULT_OBSERVER, encodeConfigHash, serializeConfig, deserializeConfig } from './presets.js';
+import { ERA_META } from './telemetry.js';
+
+const fmt = (x) => String(+Number(x).toFixed(5));
+const hexRgb = (rgb) => `#${new THREE.Color(...rgb).getHexString()}`;
+
+export function createSimulatorUI({
+  onSelectPreset,
+  onApply,
+  onPreviewEdit,
+  onToggleRun,
+  onReset,
+  onResetView,
+  onImportConfig,
+  getConfig,
+}) {
+  const host = document.createElement('div');
+  host.id = 'sim-ui';
+  host.innerHTML = `
+    <a id="sim-back" href="./" aria-label="返回場景選單">← 選單</a>
+    <div id="sim-top-tools">
+      <button type="button" id="sim-panel-toggle" aria-expanded="true">參數</button>
+      <button type="button" id="sim-dash-toggle" aria-expanded="true">儀表板</button>
+    </div>
+
+    <aside id="sim-panel" aria-label="模擬器參數">
+      <header>
+        <b>三體模擬器</b>
+        <div class="sim-actions">
+          <button type="button" data-act="run" title="暫停或繼續 (P)">暫停</button>
+          <button type="button" data-act="reset" title="重跑目前初值">重跑</button>
+          <button type="button" data-act="fold" aria-label="收合參數面板">收合</button>
+        </div>
+      </header>
+      <div class="sim-body">
+        <section class="sim-sec">
+          <div class="sim-sec-head"><span>經典與情境預設</span></div>
+          <div class="sim-presets">
+            ${PRESETS.map((p) => `<button type="button" data-preset="${p.id}" title="${p.summary}">${p.name}</button>`).join('')}
+          </div>
+        </section>
+
+        <section class="sim-sec">
+          <div class="sim-sec-head"><span>天體初值</span><button type="button" class="sim-link" data-act="apply" hidden>套用變更</button></div>
+          <div class="sim-bodies">
+            ${NAMES.map((n, i) => `
+              <details class="sim-body-card" ${i === 0 ? 'open' : ''}>
+                <summary><i class="dot" data-dot="${i}"></i><span>${n}</span><small data-mini="${i}"></small></summary>
+                <div class="sim-fields">
+                  ${i < 3 ? `<div class="row two"><span>質量</span><input inputmode="decimal" data-key="mass.${i}" aria-label="${n} 質量"><span>溫度 K</span><input inputmode="decimal" data-key="temp.${i}" aria-label="${n} 溫度"></div>` : ''}
+                  <div class="row"><span>位置 xyz</span>${[0, 1, 2].map((k) => `<input inputmode="decimal" data-key="pos.${i}.${k}" aria-label="${n} 位置 ${'xyz'[k]}">`).join('')}</div>
+                  <div class="row"><span>速度 xyz</span>${[0, 1, 2].map((k) => `<input inputmode="decimal" data-key="vel.${i}.${k}" aria-label="${n} 速度 ${'xyz'[k]}">`).join('')}</div>
+                </div>
+              </details>
+            `).join('')}
+          </div>
+        </section>
+
+        <section class="sim-sec">
+          <details class="sim-body-card">
+            <summary><span>行星觀測與邊界收束</span></summary>
+            <div class="sim-fields">
+              <div class="row two">
+                <span>自轉倍率</span><input inputmode="decimal" data-key="spinScale" aria-label="行星自轉倍率">
+                <span>緯度 °</span><input inputmode="decimal" data-key="latDeg" aria-label="觀測者緯度">
+              </div>
+              <label class="sim-check"><input type="checkbox" data-key="contain" checked>飛太遠時減速折返</label>
+              <div class="row two">
+                <span>半徑</span><input inputmode="decimal" data-key="containR" aria-label="收束半徑">
+                <span>強度</span><input inputmode="decimal" data-key="containK" aria-label="收束強度">
+              </div>
+              <div class="row two">
+                <span>阻尼</span><input inputmode="decimal" data-key="containDamp" aria-label="收束阻尼">
+                <span></span><span></span>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section class="sim-sec sim-share">
+          <button type="button" data-act="share">複製連結</button>
+          <button type="button" data-act="export">匯出 JSON</button>
+          <button type="button" data-act="import">匯入 JSON</button>
+          <input type="file" accept="application/json,.json" data-file hidden>
+        </section>
+        <div class="sim-toast" role="status" aria-live="polite"></div>
+      </div>
+      <footer hidden>
+        <div class="error" role="alert"></div>
+        <button type="button" class="primary" data-act="apply-foot" hidden>套用並推演</button>
+      </footer>
+    </aside>
+
+    <section id="sim-dash" aria-label="紀元儀表板">
+      <header>
+        <div class="dash-kpis">
+          <div><span>恆紀元</span><b data-kpi="stable">0%</b></div>
+          <div><span>最長恆紀元</span><b data-kpi="longest">0.00</b></div>
+          <div><span>主星易手</span><b data-kpi="handoff">0</b></div>
+        </div>
+        <div class="dash-tabs" role="tablist">
+          <button type="button" role="tab" data-tab="temp" aria-selected="true">溫度</button>
+          <button type="button" role="tab" data-tab="dist" aria-selected="false">距離</button>
+          <button type="button" role="tab" data-tab="log" aria-selected="false">事件</button>
+        </div>
+      </header>
+      <div class="dash-ribbon" aria-label="紀元時間帶"><canvas data-canvas="ribbon"></canvas></div>
+      <div class="dash-body">
+        <div class="dash-pane" data-pane="temp">
+          <canvas data-canvas="temp"></canvas>
+          <div class="dash-foot"><span data-stat="temp-now">—</span><span class="muted">宜居帶 −20 ~ 60 °C</span></div>
+        </div>
+        <div class="dash-pane" data-pane="dist" hidden>
+          <canvas data-canvas="dist"></canvas>
+          <div class="dash-foot"><span data-stat="dist-now">—</span><span class="muted" data-stat="drift">漂移 0</span></div>
+        </div>
+        <div class="dash-pane" data-pane="log" hidden>
+          <ul class="dash-log" data-log></ul>
+        </div>
+      </div>
+    </section>
+
+    <div id="sim-loader" hidden>
+      <div class="loader-card">
+        <div class="loader-title">載入三體星地表場景</div>
+        <div class="loader-bar"><i data-bar></i></div>
+        <div class="loader-msg" data-msg>準備中…</div>
+      </div>
+    </div>
+  `;
+  document.body.append(host);
+
+  const $ = (s) => host.querySelector(s);
+  const panel = $('#sim-panel');
+  const dash = $('#sim-dash');
+  const loader = $('#sim-loader');
+  const panelToggle = $('#sim-panel-toggle');
+  const dashToggle = $('#sim-dash-toggle');
+  const inputs = [...panel.querySelectorAll('[data-key]')];
+  const field = Object.fromEntries(inputs.map((e) => [e.dataset.key, e]));
+  const dots = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-dot="${i}"]`));
+  const minis = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-mini="${i}"]`));
+  const presetBtns = [...panel.querySelectorAll('[data-preset]')];
+  const runBtn = panel.querySelector('[data-act="run"]');
+  const resetBtn = panel.querySelector('[data-act="reset"]');
+  const applyBtns = [panel.querySelector('[data-act="apply"]'), panel.querySelector('[data-act="apply-foot"]')];
+  const footEl = panel.querySelector('footer');
+  const errEl = panel.querySelector('.error');
+  const toastEl = panel.querySelector('.sim-toast');
+  const fileInput = panel.querySelector('[data-file]');
+  const kpiStable = dash.querySelector('[data-kpi="stable"]');
+  const kpiLongest = dash.querySelector('[data-kpi="longest"]');
+  const kpiHandoff = dash.querySelector('[data-kpi="handoff"]');
+  const tempNow = dash.querySelector('[data-stat="temp-now"]');
+  const distNow = dash.querySelector('[data-stat="dist-now"]');
+  const driftEl = dash.querySelector('[data-stat="drift"]');
+  const logEl = dash.querySelector('[data-log]');
+  const cvRibbon = dash.querySelector('[data-canvas="ribbon"]');
+  const cvTemp = dash.querySelector('[data-canvas="temp"]');
+  const cvDist = dash.querySelector('[data-canvas="dist"]');
+  const barEl = loader.querySelector('[data-bar]');
+  const msgEl = loader.querySelector('[data-msg]');
+
+  let activeTab = 'temp';
+  let dirty = false;
+  let toastTimer = 0;
+  let sunHex = ['#ffd18c', '#ff732e', '#99bfff'];
+  let lastLogSig = '';
+
+  const showToast = (msg) => {
+    toastEl.textContent = msg;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.textContent = ''; }, 2400);
+  };
+
+  const setPanelOpen = (open) => {
+    panel.classList.toggle('closed', !open);
+    panelToggle.setAttribute('aria-expanded', String(open));
+    document.body.classList.toggle('sim-panel-open', open);
+  };
+  const setDashOpen = (open) => {
+    dash.classList.toggle('closed', !open);
+    dashToggle.setAttribute('aria-expanded', String(open));
+  };
+
+  // 窄螢幕預設收合抽屜與儀表板，避免遮蔽 3D 畫面
+  setPanelOpen(innerWidth >= 1080);
+  setDashOpen(innerWidth >= 760);
+
+  panelToggle.onclick = () => setPanelOpen(panel.classList.contains('closed'));
+  dashToggle.onclick = () => setDashOpen(dash.classList.contains('closed'));
+  panel.querySelector('[data-act="fold"]').onclick = () => setPanelOpen(false);
+  runBtn.onclick = () => onToggleRun();
+  resetBtn.onclick = () => onReset();
+
+  for (const b of presetBtns) {
+    b.onclick = () => onSelectPreset(b.dataset.preset);
+  }
+  for (const b of applyBtns) {
+    b.onclick = () => onApply(readRaw());
+  }
+
+  for (const tabBtn of dash.querySelectorAll('[data-tab]')) {
+    tabBtn.onclick = () => {
+      activeTab = tabBtn.dataset.tab;
+      for (const b of dash.querySelectorAll('[data-tab]')) {
+        b.setAttribute('aria-selected', String(b === tabBtn));
+      }
+      for (const pane of dash.querySelectorAll('[data-pane]')) {
+        pane.hidden = pane.dataset.pane !== activeTab;
+      }
+    };
+  }
+
+  function readRaw() {
+    const row = (f, i) => [0, 1, 2].map((k) => field[`${f}.${i}.${k}`].value);
+    return {
+      mass: [0, 1, 2].map((i) => field[`mass.${i}`].value),
+      temp: [0, 1, 2].map((i) => field[`temp.${i}`].value),
+      pos: [0, 1, 2, 3].map((i) => row('pos', i)),
+      vel: [0, 1, 2, 3].map((i) => row('vel', i)),
+      contain: field.contain.checked,
+      containR: field.containR.value,
+      containK: field.containK.value,
+      containDamp: field.containDamp.value,
+      spinScale: field.spinScale.value,
+      latDeg: field.latDeg.value,
+    };
+  }
+
+  const syncFooter = () => { footEl.hidden = !dirty && !errEl.textContent; };
+
+  function setDirty(flag) {
+    dirty = flag;
+    for (const b of applyBtns) b.hidden = !dirty;
+    syncFooter();
+  }
+
+  function populate({ init, params, observer = DEFAULT_OBSERVER, preset = null }) {
+    for (let i = 0; i < 4; i++) {
+      if (i < 3) {
+        field[`mass.${i}`].value = fmt(init.mass[i]);
+        field[`temp.${i}`].value = String(Math.round(init.temp[i]));
+        const col = hexRgb(blackbody(init.temp[i]));
+        sunHex[i] = col;
+        dots[i].style.background = col;
+        minis[i].textContent = `${fmt(init.mass[i])}M · ${Math.round(init.temp[i])}K`;
+      } else {
+        dots[3].style.background = hexRgb(PLANET_COLOR);
+        minis[3].textContent = '試驗行星';
+      }
+      for (const f of ['pos', 'vel']) {
+        init[f][i].forEach((v, k) => { field[`${f}.${i}.${k}`].value = fmt(v); });
+      }
+    }
+    field.contain.checked = !!params.contain;
+    for (const k of ['containR', 'containK', 'containDamp']) {
+      field[k].value = fmt(params[k] ?? DEFAULTS[k]);
+      field[k].disabled = !params.contain;
+    }
+    field.spinScale.value = fmt(observer.spinScale ?? DEFAULT_OBSERVER.spinScale);
+    field.latDeg.value = fmt(observer.latDeg ?? DEFAULT_OBSERVER.latDeg);
+    for (const b of presetBtns) b.setAttribute('aria-pressed', String(b.dataset.preset === preset));
+    showErrors([]);
+    setDirty(false);
+  }
+
+  function showErrors(errors) {
+    for (const e of inputs) {
+      const bad = errors.some((x) => x.key === e.dataset.key);
+      e.classList.toggle('bad', bad);
+      e.setAttribute('aria-invalid', String(bad));
+    }
+    errEl.textContent = errors.length
+      ? errors[0].msg + (errors.length > 1 ? `（另有 ${errors.length - 1} 處）` : '')
+      : '';
+    for (const b of applyBtns) b.disabled = errors.length > 0;
+    syncFooter();
+  }
+
+  panel.addEventListener('input', () => {
+    for (const k of ['containR', 'containK', 'containDamp']) field[k].disabled = !field.contain.checked;
+    setDirty(true);
+    for (const b of presetBtns) b.setAttribute('aria-pressed', 'false');
+    onPreviewEdit(readRaw());
+  });
+
+  // 分享與匯出入
+  panel.querySelector('[data-act="share"]').onclick = async () => {
+    const cfg = getConfig();
+    const token = encodeConfigHash(cfg);
+    const url = `${location.origin}${location.pathname}?scene=simulator#cfg=${token}`;
+    history.replaceState(null, '', `?scene=simulator#cfg=${token}`);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('已複製分享連結');
+    } catch {
+      showToast('已更新網址列連結');
+    }
+  };
+  panel.querySelector('[data-act="export"]').onclick = () => {
+    const data = JSON.stringify(serializeConfig(getConfig()), null, 2);
+    const blob = new Blob([data], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `trisolaris-${getConfig().preset || 'custom'}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    showToast('已匯出組態 JSON');
+  };
+  panel.querySelector('[data-act="import"]').onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    try {
+      const obj = JSON.parse(await file.text());
+      const res = deserializeConfig(obj);
+      if (res.errors.length) {
+        showToast(res.errors[0].msg);
+        return;
+      }
+      onImportConfig(res);
+      showToast('已匯入組態');
+    } catch {
+      showToast('無法解析 JSON 檔案');
+    }
+  };
+
+  // 重設太空視角按鈕掛在底部 #space-tools
+  const spaceTools = document.querySelector('#space-tools');
+  let resetCamBtn = null;
+  if (spaceTools) {
+    resetCamBtn = document.createElement('button');
+    resetCamBtn.type = 'button';
+    resetCamBtn.id = 'reset-view';
+    resetCamBtn.textContent = '重設視角 (R)';
+    resetCamBtn.onclick = () => onResetView();
+    spaceTools.append(resetCamBtn);
+  }
+
+  // === Canvas2D 圖表繪製 ===
+  function prepCanvas(cv) {
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const w = cv.clientWidth || 280, h = cv.clientHeight || 72;
+    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  function drawRibbon(history) {
+    const { ctx, w, h } = prepCanvas(cvRibbon);
+    if (!history.length) return;
+    const n = history.length;
+    const dx = w / Math.max(n, 1);
+    for (let i = 0; i < n; i++) {
+      ctx.fillStyle = ERA_META[history[i].eraKind]?.color ?? '#d9a45b';
+      ctx.fillRect(i * dx, 0, Math.ceil(dx) + 0.5, h);
+    }
+  }
+
+  function drawTempChart(history) {
+    const { ctx, w, h } = prepCanvas(cvTemp);
+    if (history.length < 2) return;
+    let lo = -80, hi = 120;
+    for (const p of history) {
+      if (p.tempC < lo) lo = p.tempC;
+      if (p.tempC > hi) hi = p.tempC;
+    }
+    const pad = Math.max((hi - lo) * 0.1, 10);
+    lo = Math.max(-273, lo - pad);
+    hi += pad;
+    const mapY = (v) => h - 6 - ((v - lo) / Math.max(hi - lo, 1)) * (h - 12);
+
+    // 宜居帶（-20 ~ 60 °C）
+    const yTop = mapY(60), yBot = mapY(-20);
+    ctx.fillStyle = 'rgba(94, 201, 167, 0.14)';
+    ctx.fillRect(0, Math.min(yTop, yBot), w, Math.abs(yBot - yTop));
+
+    // 0°C 參考線
+    const y0 = mapY(0);
+    if (y0 > 4 && y0 < h - 4) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(0, y0); ctx.lineTo(w, y0); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.lineWidth = 1.6;
+    const n = history.length;
+    for (let i = 1; i < n; i++) {
+      const a = history[i - 1], b = history[i];
+      ctx.strokeStyle = ERA_META[b.eraKind]?.color ?? '#e9a45a';
+      ctx.beginPath();
+      ctx.moveTo(((i - 1) / (n - 1)) * w, mapY(a.tempC));
+      ctx.lineTo((i / (n - 1)) * w, mapY(b.tempC));
+      ctx.stroke();
+    }
+  }
+
+  function drawDistChart(history) {
+    const { ctx, w, h } = prepCanvas(cvDist);
+    if (history.length < 2) return;
+    let hi = 2.0;
+    for (const p of history) for (const d of p.sunDists) if (d > hi) hi = Math.min(d, 8);
+    const mapY = (v) => h - 6 - (Math.min(v, hi) / hi) * (h - 12);
+
+    // 飛星參考距離 d = 1.0
+    const y1 = mapY(1.0);
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(0, y1); ctx.lineTo(w, y1); ctx.stroke();
+    ctx.setLineDash([]);
+
+    const n = history.length;
+    ctx.lineWidth = 1.4;
+    for (let s = 0; s < 3; s++) {
+      ctx.strokeStyle = sunHex[s];
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const x = (i / (n - 1)) * w, y = mapY(history[i].sunDists[s]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function updateDashboard(sum, running, broken) {
+    runBtn.textContent = broken ? '已發散' : running ? '暫停' : '繼續';
+    runBtn.disabled = broken;
+    if (dash.classList.contains('closed')) return;
+    kpiStable.textContent = `${Math.round(sum.stablePct)}%`;
+    kpiLongest.textContent = sum.longestStable.toFixed(2);
+    kpiHandoff.textContent = String(sum.hostChanges);
+    drawRibbon(sum.history);
+    if (activeTab === 'temp') {
+      drawTempChart(sum.history);
+      tempNow.textContent = `目前 ${Math.round(sum.tempC)} °C（照度 ${sum.flux.toFixed(2)}×）`;
+    } else if (activeTab === 'dist') {
+      drawDistChart(sum.history);
+      distNow.textContent = sum.sunDists.map((d, i) => `${'ABC'[i]} ${d.toFixed(2)}`).join(' · ');
+      driftEl.textContent = `漂移 ${Math.abs(sum.drift).toExponential(1)}`;
+    } else {
+      const sig = sum.events.length ? `${sum.events.length}:${sum.events[0].t.toFixed(3)}:${sum.events[0].text}` : '0';
+      if (sig !== lastLogSig) {
+        lastLogSig = sig;
+        logEl.innerHTML = sum.events.length
+          ? sum.events.map((ev) => `<li><i style="background:${ERA_META[ev.kind]?.color ?? '#d9a45b'}"></i><b>t=${ev.t.toFixed(2)}</b><span>${ev.text}</span></li>`).join('')
+          : '<li class="empty">尚未發生紀元轉換事件</li>';
+      }
+    }
+  }
+
+  function setLoading(show, ratio = 0, msg = '') {
+    loader.hidden = !show;
+    if (show) {
+      barEl.style.width = `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%`;
+      msgEl.textContent = msg || '載入中…';
+    }
+  }
+
+  return {
+    populate,
+    showErrors,
+    setDirty,
+    updateDashboard,
+    setLoading,
+    setPanelOpen,
+    setDashOpen,
+    readRaw,
+    showToast,
+  };
+}

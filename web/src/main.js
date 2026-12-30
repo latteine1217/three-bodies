@@ -3,14 +3,18 @@
 import { createEngine } from './engine/engine.js';
 import { SCENES } from './scenes/index.js';
 
+const availableScenes = Array.isArray(__DEPLOY_SCENES__)
+  ? SCENES.filter((s) => __DEPLOY_SCENES__.includes(s.id))
+  : SCENES;
+
 const params = new URLSearchParams(location.search);
 const id = params.get('scene');
-const entry = SCENES.find((s) => s.id === id);
+const entry = availableScenes.find((s) => s.id === id);
 
 if (!entry) {
   document.body.classList.add('menu');
   const list = document.querySelector('#menu ul');
-  for (const s of SCENES) {
+  for (const s of availableScenes) {
     const li = document.createElement('li');
     li.innerHTML = `<a href="?scene=${s.id}"><b></b><span></span></a>`;
     li.querySelector('b').textContent = s.title;

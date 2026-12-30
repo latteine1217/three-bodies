@@ -44,7 +44,11 @@ const hook = (mat, csm, fn, key) => baseHook(mat, csm, fn, key, TEMP);
 // maps：export_web.py 的 terrain_maps.bin（第 0、1 層 = 俯視法線 xy／積沙／凹處，第 2 層 = 可重複的龜裂網），meta 見 timeline
 export const MAPS_BYTES = 2048 * 2048 * 3 * 4;
 export function terrainMaps(buf, aniso) {
-  const t = new THREE.DataArrayTexture(new Uint8Array(buf), 2048, 2048, 3);
+  const dim = Math.round(Math.sqrt(buf.byteLength / 12));
+  if (dim * dim * 12 !== buf.byteLength || (dim !== 2048 && dim !== 1024)) {
+    throw new Error(`terrain_maps 大小不符：${buf.byteLength} 位元組`);
+  }
+  const t = new THREE.DataArrayTexture(new Uint8Array(buf), dim, dim, 3);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;

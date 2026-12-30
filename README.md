@@ -4,7 +4,8 @@
 
 | 場景 | 內容 |
 |---|---|
-| 亂紀元 | 站在三體星地表看三顆太陽不規則升落；可切到太空視角，也可自訂三顆太陽即時推演 |
+| 三體模擬器 | 即時三體軌道推演：7 組經典與原著預設、即時紀元儀表板與溫度／距離折線圖，一鍵切換太空與三體星寫實地表，支援連結分享與靜態網站部署 |
+| 亂紀元 | 站在三體星地表看三顆太陽不規則升落；可切到太空視角，也可自訂三顆太陽即時推演（電影分鏡版） |
 | 人列計算機 | 秦始皇的三千萬大軍舉旗組成計算機；可走進方陣，親手對 8 位元加法器下令 |
 
 本檔說明安裝、操作與錄影。素材重建、陷阱、決策與下一步見 [STATUS.md](STATUS.md)。
@@ -19,7 +20,8 @@ npx vite                  # 開啟 dev server
 
 瀏覽器開啟：
 - http://localhost:5173 ：場景選單
-- http://localhost:5173/?scene=chaotic_era ：亂紀元
+- http://localhost:5173/?scene=simulator ：三體模擬器（預設即時推演太空視角，按 `V` 按需載入並切換至三體星地表）
+- http://localhost:5173/?scene=chaotic_era ：亂紀元（電影分鏡版）
 - http://localhost:5173/?scene=human_computer ：人列計算機
 
 直接開 `web/index.html`（`file://`）無法載入。port 5173 被占用時 vite 會直接報錯，可用 `npx vite --port 5174` 換一個。
@@ -175,12 +177,25 @@ ffmpeg -framerate 30 -start_number 1 -i ../renders/web_frames/f_%04d.png \
 
 現有影片：`renders/web_chaotic_era_v2.mp4`（90 秒）、`renders/web_human_computer_v8.mp4`（122 秒）。
 
+## 靜態網站打包（公開部署）
+
+在 `web/` 執行：
+
+```bash
+npm run build:deploy                    # 輸出 web/dist-deploy/（模擬器＋亂紀元，約 41 MB，單檔 < 19 MB）
+npm run build:deploy -- --include-hc    # 另包含人列計算機
+npm run preview:deploy                  # 本機預覽打包結果
+```
+
+`web/dist-deploy/` 可直接部署至 Cloudflare Pages、Vercel、Netlify 或 GitHub Pages（已使用相對路徑 `base: './'`）；太空模擬器啟動不需先下載地表大檔，切換地表時才按需載入並顯示進度條。
+
 ## 測試
 
 在 `web/` 執行：
 
 ```bash
-npm test                              # 電路、分鏡、天象、沙盒物理；不需 dev server
+npm test                              # 電路、分鏡、天象、沙盒物理、模擬器核心；不需 dev server
+node scripts/test_simulator_ui.mjs    # 三體模擬器瀏覽器整合測試
 node scripts/test_ce_space.mjs        # 太空視角
 node scripts/test_ce_sandbox.mjs      # 沙盒面板
 node scripts/test_ce_live.mjs         # 沙盒的地面天象

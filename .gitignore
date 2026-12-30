@@ -5,6 +5,7 @@ __pycache__/
 .DS_Store
 web/node_modules/
 web/dist/
+web/dist-deploy/
 
 # 產出物（可由腳本重建；renders 約 14 GB）
 renders/

@@ -5,8 +5,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:deploy": "node scripts/build_deploy.mjs",
     "preview": "vite preview",
-    "test": "node scripts/test_circuit.mjs && node scripts/test_hc_shots.mjs && node scripts/test_ce_sky.mjs && node scripts/test_ce_nbody.mjs && node scripts/test_ce_live.mjs --node"
+    "preview:deploy": "vite preview --outDir dist-deploy",
+    "test": "node scripts/test_circuit.mjs && node scripts/test_hc_shots.mjs && node scripts/test_ce_sky.mjs && node scripts/test_ce_nbody.mjs && node scripts/test_ce_live.mjs --node && node scripts/test_simulator.mjs"
   },
   "dependencies": {
     "three": "^0.188.0",
