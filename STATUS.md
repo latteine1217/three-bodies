@@ -195,6 +195,9 @@
 ## 已知陷阱
 **模擬**
 - 搜尋與最終輸出必須用相同積分設定（RTOL = 1e-10），否則混沌軌道無法重現。
+- `NBody` 相撞後 `step()` 不再前進，`sim.t` 停住：以 `while (sim.t < T)` 推演的程式必須同時檢查 `sim.collision`，否則是無窮迴圈。
+- 點質量模式（`collide: false`）每個基準步長最多 250 個內部步，質量 1 時最近距離小於約 1e-3 就解析不了（1e-4 時能量誤差約 9%），質量越大門檻越遠，正面相撞的初值沒有意義。
+- 量週期解的閉合誤差時要內插到最接近起點的時刻：取樣間隔 1e-4 本身就有約 5e-5 的位置差。
 
 **Blender**
 - Sky 節點 sun_rotation：0 → +Y，90° → +X（EXR 實測；sun_direction 屬性不隨之更新，不可用來推算）。
@@ -368,6 +371,15 @@
 - **Phase 2**：`presets.js` 內建 7 組預設（原著亂紀元、8 字形解、Moth I、Butterfly I、雙星＋遠星、三日凌空、隨機束縛）、行星自轉倍率與觀測緯度、URL `#cfg=` 分享與 JSON 匯出入；`telemetry.js`＋`dashboard.js` 提供即時紀元時間帶、溫度／太陽距離 Canvas2D 折線圖、最長恆紀元／主星易手統計與事件日誌。
 - **Phase 4**：`build_deploy.mjs`（`npm run build:deploy`）以 1024px JPEG q80 貼圖＋1024² `terrain_maps_1k.bin.gz`＋`scene.glb.gz` 產出 `web/dist-deploy/`（323 MB → 41.26 MB，最大單檔 18.84 MB < Cloudflare Pages 25 MB 上限）；`ground.js` 依前兩位元組 gzip magic（`0x1f 0x8b`）自動相容有無 `Content-Encoding: gzip` 的靜態主機；補齊行動端窄螢幕收合與單行底部列。
 - **驗證**：`npm test` 6 套全過、`test_ce_sandbox.mjs` 全過（md5 不變）、`test_simulator_ui.mjs` 於 dev server 與 `vite preview --outDir dist-deploy` 兩環境皆 14/14 PASS、0 console errors。
+
+### 2026-12-30 模擬器軌道改為純牛頓點質量（物理優化第一批，sim-orbit）
+- `nbody.js` 的軟化預設改 0，太陽相碰即停止推演（`sim.collision`），取代軟化 0.005 與「重疊直接穿過」。基準步長 1e-4，依接觸距離的自由落體時間等分。
+- 週期解（8 字形、Moth I、Butterfly I）改為點質量示範（`collide: false`、不收束），以近似時間可逆的自適應步長計算：8 字形 5 週期閉合 7e-10、Moth I 1 週期 3e-6、Butterfly I 1 週期 2e-7（原為 1e-4、3e-2、0.4）。
+  未採用 TTL／對數 Hamiltonian：行星無質量，時間變換函數要另外納入，且輸出要落在固定時刻；本法只需重選步長。Butterfly I 本身不穩定，約 15 週期後偏離。
+- 分享連結與 JSON 改存完整 double，舊的 5 位小數連結仍可解。`collide` 是可省略的欄位（判定碰撞時不輸出），沒有此欄位時由預設名稱還原；面板以「點質量（忽略碰撞）」勾選切換。
+- 相撞後：模擬器與沙盒都停住（沙盒顯示是哪兩顆），動態桌布立即換下一組。
+- 「雙星＋遠星」總動量歸零、行星半長軸 0.34 → 0.25：40 單位內不墜毀，全程恆紀元（原在 t = 7.7 墜毀）。`ejected()` 加上「不受任何一顆太陽束縛」，且只在該太陽的勢力範圍內（與最近鄰太陽間距的一半）才算束縛；不限距離時飛遠的行星會反覆翻轉。
+- 輸入質量下限 0.001：更小的太陽接觸距離短於最小步長的位移，會互相穿過而判定不到相撞。
 
 ### 2026-12-30 模擬器地表改為自由視角
 - 使用者決定模擬器地表直接用自由視角，移除自動鏡頭與 C 鍵（`shell.js` 的 `freeOnly`）；亂紀元沙盒仍保留「對準太陽」。`AutoAim` 在模擬器只用來決定第一次的朝向。

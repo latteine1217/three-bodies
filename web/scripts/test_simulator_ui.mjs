@@ -136,6 +136,38 @@ await page.waitForTimeout(150);
 const appliedMass = await page.evaluate(() => window.trisolaris.debug.config.init.mass[0]);
 check('修正後套用新初值生效', Math.abs(appliedMass - 1.25) < 1e-5, `mass0=${appliedMass}`);
 
+// 5b. 點質量預設：勾選反映組態；只改緯度後套用仍忽略碰撞、軌道初值逐位元不變，分享後亦同；取消勾選則恢復碰撞
+{
+  const state = () => page.evaluate(() => { const D = window.trisolaris.debug, c = D.config; return { collide: D.sim.p.collide, box: document.querySelector('[data-key="pointMass"]').checked, lat: c.observer.latDeg, preset: c.preset, orbit: JSON.stringify([c.init.mass, c.init.pos, c.init.vel]) }; });
+  const edit = (key, f) => page.evaluate(([k, v]) => {
+    const e = document.querySelector(`[data-key="${k}"]`);
+    if (typeof v === 'boolean') e.checked = v; else e.value = v;
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[data-act="apply"]').click();
+  }, [key, f]);
+  const normal = await state();
+  await page.click('[data-preset="butterfly1"]');
+  const a = await state();
+  await edit('latDeg', '10');
+  const b = await state();
+  await page.click('[data-act="share"]');
+  await page.waitForTimeout(150);
+  const url = page.url();
+  await page.goto('about:blank');
+  await page.goto(url);
+  await page.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
+  const c = await state();
+  await edit('pointMass', false);
+  const d = await state();
+  check('點質量預設改緯度後套用仍忽略碰撞，分享亦同', normal.collide && !normal.box && [a, b, c].every((s) => s.collide === false && s.box && s.orbit === a.orbit) && b.lat === 10 && c.lat === 10 && b.preset === null,
+    JSON.stringify([a, b, c].map((s) => [s.collide, s.box, s.lat, s.preset])));
+  check('取消「點質量」後套用恢復碰撞', d.collide === true && !d.box, `collide=${d.collide}`);
+  await page.click('[data-preset="chaotic_era"]');   // 還原成下一段分享測試的自訂初值
+  await page.fill('[data-key="mass.0"]', '1.25');
+  await page.click('[data-act="apply-foot"]');
+  await page.waitForTimeout(150);
+}
+
 // 6. 分享連結編碼與重載還原
 await page.click('[data-act="share"]');
 await page.waitForTimeout(150);

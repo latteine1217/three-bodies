@@ -71,6 +71,7 @@ export function createSimulatorUI({
                 <span>自轉倍率</span><input inputmode="decimal" data-key="spinScale" aria-label="行星自轉倍率">
                 <span>緯度 °</span><input inputmode="decimal" data-key="latDeg" aria-label="觀測者緯度">
               </div>
+              <label class="sim-check"><input type="checkbox" data-key="pointMass">點質量（忽略碰撞）</label>
               <label class="sim-check"><input type="checkbox" data-key="contain" checked>飛太遠時減速折返</label>
               <div class="row two">
                 <span>半徑</span><input inputmode="decimal" data-key="containR" aria-label="收束半徑">
@@ -248,19 +249,25 @@ export function createSimulatorUI({
     };
   }
 
+  // 輸入框只顯示 5 位小數；沒有編輯過的欄位送出原始 double，否則按「套用」就會換成另一條軌道
+  const original = {};
+  const show = (key, x) => { original[key] = { text: field[key].value = fmt(x), x }; };
+  const read = (key) => (field[key].value === original[key]?.text ? original[key].x : field[key].value);
+
   function readRaw() {
-    const row = (f, i) => [0, 1, 2].map((k) => field[`${f}.${i}.${k}`].value);
+    const row = (f, i) => [0, 1, 2].map((k) => read(`${f}.${i}.${k}`));
     return {
-      mass: [0, 1, 2].map((i) => field[`mass.${i}`].value),
-      temp: [0, 1, 2].map((i) => field[`temp.${i}`].value),
+      mass: [0, 1, 2].map((i) => read(`mass.${i}`)),
+      temp: [0, 1, 2].map((i) => read(`temp.${i}`)),
       pos: [0, 1, 2, 3].map((i) => row('pos', i)),
       vel: [0, 1, 2, 3].map((i) => row('vel', i)),
+      collide: !field.pointMass.checked,
       contain: field.contain.checked,
-      containR: field.containR.value,
-      containK: field.containK.value,
-      containDamp: field.containDamp.value,
-      spinScale: field.spinScale.value,
-      latDeg: field.latDeg.value,
+      containR: read('containR'),
+      containK: read('containK'),
+      containDamp: read('containDamp'),
+      spinScale: read('spinScale'),
+      latDeg: read('latDeg'),
     };
   }
 
@@ -275,7 +282,7 @@ export function createSimulatorUI({
   function populate({ init, params, observer = DEFAULT_OBSERVER, preset = null }) {
     for (let i = 0; i < 4; i++) {
       if (i < 3) {
-        field[`mass.${i}`].value = fmt(init.mass[i]);
+        show(`mass.${i}`, init.mass[i]);
         field[`temp.${i}`].value = String(Math.round(init.temp[i]));
         const col = hexRgb(blackbody(init.temp[i]));
         sunHex[i] = col;
@@ -286,16 +293,17 @@ export function createSimulatorUI({
         minis[3].textContent = '試驗行星';
       }
       for (const f of ['pos', 'vel']) {
-        init[f][i].forEach((v, k) => { field[`${f}.${i}.${k}`].value = fmt(v); });
+        init[f][i].forEach((v, k) => show(`${f}.${i}.${k}`, v));
       }
     }
+    field.pointMass.checked = params.collide === false;
     field.contain.checked = !!params.contain;
     for (const k of ['containR', 'containK', 'containDamp']) {
-      field[k].value = fmt(params[k] ?? DEFAULTS[k]);
+      show(k, params[k] ?? DEFAULTS[k]);
       field[k].disabled = !params.contain;
     }
-    field.spinScale.value = fmt(observer.spinScale ?? DEFAULT_OBSERVER.spinScale);
-    field.latDeg.value = fmt(observer.latDeg ?? DEFAULT_OBSERVER.latDeg);
+    show('spinScale', observer.spinScale ?? DEFAULT_OBSERVER.spinScale);
+    show('latDeg', observer.latDeg ?? DEFAULT_OBSERVER.latDeg);
     for (const b of presetBtns) b.setAttribute('aria-pressed', String(b.dataset.preset === preset));
     showErrors([]);
     setDirty(false);
