@@ -7,7 +7,9 @@ import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { Timeline, loadBin, newState, hudText } from './timeline.js';
 import { Sky, sunHaze, atmoDensity } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
-import { temp, dust, contact, groundMaterial, terrainMaps, MAPS_BYTES, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
+import { temp, dust, contact, groundMaterial, terrainMaps, MAPS_BYTES, stoneMaterial, rockMaterial,
+  cableMaterial, portalVoidMaterial, bronzeMaterial, lakeMaterial, woodMaterial, dryFiberMaterial } from './materials.js';
+import { createNovelFx } from './novel_fx.js';
 import { createSpace } from './space.js';
 import { AutoAim } from './live.js';
 import { createSandbox } from './sandbox.js';
@@ -92,9 +94,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const mats = {
     ground: groundMaterial(csm, aniso, terrainMaps(mapBuf, Math.min(8, aniso)), tl.meta.terrain_maps),
     pyramid: stoneMaterial(csm, aniso, 'sandstone_blocks_05', 3.0, [1.0, 0.85, 0.7]),
+    dryhouse: stoneMaterial(csm, aniso, 'sandstone_blocks_05', 2.5, [0.88, 0.78, 0.66]),
     tower: stoneMaterial(csm, aniso, 'sandstone_blocks_05', 2.0, [0.72, 0.7, 0.72]),
     bob: stoneMaterial(csm, aniso, 'rock_face', 2.38, [0.7, 0.66, 0.66], 1.5, false),
     cable: cableMaterial(csm),
+    portal: portalVoidMaterial(csm),
+    bronze: bronzeMaterial(csm),
+    lake: lakeMaterial(csm),
+    wood: woodMaterial(csm),
+    fiber: dryFiberMaterial(csm),
     rock: rockMaterial(csm, aniso),
   };
   const groundMeshes = [], obstacleMeshes = [], pivots = [];
@@ -116,15 +124,25 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     if (o.name.startsWith('Pivot')) pivots.push(o);
     if (!o.isMesh) return;
     const n = o.name;
-    o.material = n.startsWith('Ground') ? mats.ground : n.startsWith('Pyramid') ? mats.pyramid
-      : n.startsWith('Rope') ? mats.cable : n.startsWith('Bob') ? mats.bob : mats.tower;
-    o.castShadow = o.receiveShadow = true;
+    o.material = n.startsWith('Ground') ? mats.ground
+      : n === 'PyramidPortalVoid' || n.startsWith('DryhousePortal') ? mats.portal
+      : n.startsWith('Pyramid') ? mats.pyramid
+      : n.startsWith('Dryhouse') ? mats.dryhouse
+      : n.startsWith('Bronze') ? mats.bronze
+      : n === 'Lake' ? mats.lake
+      : n.startsWith('DeadTree') ? mats.wood
+      : n.startsWith('Dehydrated') ? mats.fiber
+      : n.startsWith('Rope') ? mats.cable
+      : n.startsWith('Bob') ? mats.bob : mats.tower;
+    o.castShadow = n !== 'Lake';
+    o.receiveShadow = true;
     o.geometry.computeBoundsTree({ maxDepth: 64 });
     groundMeshes.push(o);
-    if (!n.startsWith('Ground')) obstacleMeshes.push(o);
+    if (!n.startsWith('Ground') && n !== 'Lake' && !n.startsWith('Dehydrated')) obstacleMeshes.push(o);
   });
   pivots.sort((a, b) => a.name.localeCompare(b.name));
   scene.add(sceneGlb.scene);
+  const novelFx = createNovelFx(tl.meta, scene);
 
   const rockMats = new Float32Array(rockBuf);
   let off = 0;
@@ -167,7 +185,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // 互動模式每 3 幀更新一次環境光（剖析：每幀 PMREM 在 1080p 約 11 ms；天空在 3 幀內變化很小）
   // nightEV / nightFill：真正暗夜時的額外曝光與補光（使用者：夜晚太黑。v4 的自動曝光在暗夜被 +3 EV 上限卡住）
   const opts = { envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
-    ice: 1, thin: 1, ember: 1, sunAtmo: 1, dual: 1, flyHalo: 1 };
+    ice: 1, thin: 1, ember: 1, sunAtmo: 1, dual: 1, flyHalo: 1, snow: 1, fires: 1, steam: 1 };
   const fwd = new THREE.Vector3();
   const hfovToV = (lens) => {
     const h = 2 * Math.atan(tl.meta.sensor_width_mm / 2 / lens);   // Blender sensor fit AUTO：橫向
@@ -365,12 +383,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       envRT = pmrem.fromCubemap(shared.skyCube.value, envRT);   // 重用同一個 render target，不每幀配置
       scene.environment = envRT.texture;
     }
-    // 巨擺：與 build_pendulums 相同公式（frame 為 Blender 幀號）
+    // 巨擺：與 build_pendulums 相同公式（frame 為 Blender 幀號）；原著所有巨擺同步擺動（phase_step = 0）
     const pd = tl.meta.pendulum;
     pivots.forEach((p, i) => {
       p.rotation.x = THREE.MathUtils.degToRad(pd.amp_deg)
         * Math.sin(2 * Math.PI * frame / (pd.period_s * tl.meta.fps) + i * pd.phase_step);
     });
+    // 原著動態細節：三階段極寒降雪、恆紀元篝火與洞門火炬、湖泊蒸發水蒸氣雲
+    novelFx.update(state, camera, time, renderer.toneMappingExposure, shared.hazeLength.value, H * pr, opts);
   }
 
   say('編譯著色器…');
@@ -386,6 +406,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     autoCamera: () => (sandbox?.active ? '對準太陽 (C)' : '電影鏡頭 (C)'),
     onShell: () => { space.bindUI(); sandbox.bindUI(); },
     // 給 scripts/bench.mjs 做 A/B 剖析用
-    debug: { scene, csm, sunLights, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state },
+    debug: { scene, csm, sunLights, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state, novelFx },
   };
 }

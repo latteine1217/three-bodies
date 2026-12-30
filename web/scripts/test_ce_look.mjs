@@ -324,6 +324,50 @@ console.log('=== atmo ===');
   check(duD.dRB < -2, `f54 雙星冷暖暮光：藍星低空 Δ(R−B) ${duD.dRB.toFixed(2)} < -2`);
 }
 
+console.log('=== novel ===');
+{
+  const info = await page.evaluate(() => {
+    const d = window.trisolaris.debug;
+    window.trisolaris.renderFrame(600);
+    const pivots = [], counts = { dryhouse: 0, lake: 0, bronze: 0, portal: 0, rope: 0, tree: 0, scroll: 0 };
+    d.scene.traverse((o) => {
+      if (o.name.startsWith('Pivot')) pivots.push(o.rotation.x);
+      if (!o.isMesh) return;
+      if (o.name.startsWith('DryhouseBase')) counts.dryhouse++;
+      if (o.name === 'Lake') counts.lake++;
+      if (o.name.startsWith('Bronze')) counts.bronze++;
+      if (o.name === 'PyramidPortalVoid') counts.portal++;
+      if (o.name.startsWith('Rope')) counts.rope++;
+      if (o.name.startsWith('DeadTree')) counts.tree++;
+      if (o.name.startsWith('Dehydrated')) counts.scroll++;
+    });
+    const syncErr = Math.max(...pivots) - Math.min(...pivots);
+    return { pivots: pivots.length, syncErr, counts };
+  });
+  check(info.pivots === 3 && info.syncErr < 1e-6, `C1 三座巨擺完全同步：${info.pivots} 座，相位差 ${info.syncErr.toFixed(6)}`);
+  check(info.counts.dryhouse === 5 && info.counts.lake === 1 && info.counts.bronze >= 4 && info.counts.portal === 1
+    && info.counts.rope >= 21 && info.counts.tree >= 4 && info.counts.scroll >= 8,
+    `C6~C9 場景物件齊備：乾倉 ${info.counts.dryhouse}、湖 ${info.counts.lake}、青銅觀星 ${info.counts.bronze}、洞門 ${info.counts.portal}、麻繩 ${info.counts.rope}、枯樹枝 ${info.counts.tree}、皮卷 ${info.counts.scroll}`);
+  // C2 三階段降雪：酷寒有雪、常溫無雪
+  const maxDiff = (a, b) => { let m = 0, n = 0; for (let i = 0; i < a.length; i += 4) { const e = Math.abs(lum(a.subarray(i, i + 3)) - lum(b.subarray(i, i + 3))); if (e > 4) n++; if (e > m) m = e; } return { m, n }; };
+  const sIce = maxDiff(await shot(page, 1882), await shot(page, 1882, { snow: 0 }));
+  const sDay = maxDiff(await shot(page, 191), await shot(page, 191, { snow: 0 }));
+  check(sIce.n > 80 && sDay.m === 0, `C2 極寒降雪：f1882 影響 ${sIce.n} px（最大差 ${sIce.m.toFixed(1)}），f191 差 ${sDay.m}`);
+  // C4 恆紀元夜篝火：找恆紀元中 night > 0.7 的幀，開關 fires 有差；亂紀元 f1500 篝火全滅
+  const stNightF = await page.evaluate(async () => {
+    const t = await (await fetch('/scenes/chaotic_era/timeline.json')).json();
+    const k = t.frames.findIndex((f) => f.t < t.meta.stable_end - 0.2 && f.night > 0.7);
+    return k + 1;
+  });
+  const fSt = maxDiff(await shot(page, stNightF), await shot(page, stNightF, { fires: 0 }));
+  const campCh = await page.evaluate(() => { window.trisolaris.renderFrame(1500); return window.trisolaris.debug.novelFx.fires.campfires.some((g) => g.sp.visible); });
+  check(stNightF > 0 && fSt.n > 40 && !campCh, `C4 恆紀元夜篝火：f${stNightF} 影響 ${fSt.n} px，亂紀元 f1500 篝火熄滅 (${!campCh})`);
+  // C7 湖泊蒸汽雲：巨日酷熱 f2490 可見、恆紀元 f191 隱藏
+  const stHot = await page.evaluate(() => { window.trisolaris.renderFrame(2490); return window.trisolaris.debug.novelFx.steam.mesh.visible; });
+  const stCold = await page.evaluate(() => { window.trisolaris.renderFrame(191); return window.trisolaris.debug.novelFx.steam.mesh.visible; });
+  check(stHot && !stCold, `C7 湖泊蒸發水蒸氣雲：f2490 可見 (${stHot})、f191 隱藏 (${!stCold})`);
+}
+
 console.log('=== record ===');
 {
   const a = await shot(page, 640), b = await (await shot(page, 1500), shot(page, 640));
