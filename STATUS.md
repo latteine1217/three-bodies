@@ -220,6 +220,8 @@
 
 **自由視角**
 - 擋路射線在腳上 0.5 m，兩階合計須 < 0.5 m 才走得上去；每幀擺動的物件（鼓手手臂）不可加入碰撞。
+- 沿牆滑動有兩種：有網格法線時沿切線；沒有法線的阻擋（士兵、過高的台面）沿兩軸以原速繞開，改成只取分量會讓方陣中的步行慢一半以上。撞擊後改寫速度也只限有法線的牆面，否則方陣中奔跑慢 27%（`test_hc_interact` 有距離檢查）。
+- 地面上的高度變化一律經 `player.setFeetY`（眼高彈簧吸收），直接改 `feet.y` 會讓鏡頭跳動；下坡靠貼地而不是重力，否則鏡頭逐幀抖動。
 
 **量測、測試與錄影**
 - 效能量測時 GPU 不可有其他工作（同機雜訊可達 ±30% 以上）；Chrome/ANGLE 的 gl.finish 不同步，須讀回像素。
@@ -364,6 +366,11 @@
 - **Phase 2**：`presets.js` 內建 7 組預設（原著亂紀元、8 字形解、Moth I、Butterfly I、雙星＋遠星、三日凌空、隨機束縛）、行星自轉倍率與觀測緯度、URL `#cfg=` 分享與 JSON 匯出入；`telemetry.js`＋`dashboard.js` 提供即時紀元時間帶、溫度／太陽距離 Canvas2D 折線圖、最長恆紀元／主星易手統計與事件日誌。
 - **Phase 4**：`build_deploy.mjs`（`npm run build:deploy`）以 1024px JPEG q80 貼圖＋1024² `terrain_maps_1k.bin.gz`＋`scene.glb.gz` 產出 `web/dist-deploy/`（323 MB → 41.26 MB，最大單檔 18.84 MB < Cloudflare Pages 25 MB 上限）；`ground.js` 依前兩位元組 gzip magic（`0x1f 0x8b`）自動相容有無 `Content-Encoding: gzip` 的靜態主機；補齊行動端窄螢幕收合與單行底部列。
 - **驗證**：`npm test` 6 套全過、`test_ce_sandbox.mjs` 全過（md5 不變）、`test_simulator_ui.mjs` 於 dev server 與 `vite preview --outDir dist-deploy` 兩環境皆 14/14 PASS、0 console errors。
+
+### 2026-12-30 模擬器地表改為自由視角
+- 使用者決定模擬器地表直接用自由視角，移除自動鏡頭與 C 鍵（`shell.js` 的 `freeOnly`）；亂紀元沙盒仍保留「對準太陽」。`AutoAim` 在模擬器只用來決定第一次的朝向。
+- 移動改為有加減速、下坡貼地、跨階與落地的眼高緩衝，三個場景共用。觸控（左下搖桿、拖曳轉頭、跳躍鈕）由場景以 `player.enableTouch()` 啟用，只有模擬器使用。轉頭不加平滑：延遲會讓人暈。
+- 朝 24 個方向以 60 fps 各走 15 s，鏡頭每幀垂直速度變化的 p99：步行 2.35 → 1.04 cm、奔跑 7.62 → 4.42 cm。眼高偏移限制在 ±0.3 m 內（奔跑上下大階梯實測 −0.26~+0.25 m）；不設限時更平滑，但上樓眼睛會降到腳上 1.05 m。
 
 ### 2026-12-30 公開發布準備
 - 使用者決定把專案放上 GitHub，並以 GitHub Pages 公開三體模擬器（https://latteine1217.github.io/three-bodies/）。README 改為公開介紹，選單頁與模擬器參數面板加上非官方聲明。

@@ -278,9 +278,11 @@ export async function createGroundWorld({
     csm.updateFrustums();
     lastLens = mm;
   }
+  // 自由視角：垂直 70°；直式手機的水平視角會只剩 36°（像望遠鏡，轉頭容易暈），加寬到水平 50°
+  const freeFov = () => Math.max(70, 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(25)) / camera.aspect)));
   function setFreeLens() {
     if (lastLens === 0) return;
-    camera.fov = 70;
+    camera.fov = freeFov();
     camera.updateProjectionMatrix();
     csm.updateFrustums();
     lastLens = 0;
@@ -410,8 +412,8 @@ export async function createGroundWorld({
   function onResize(nw = innerWidth, nh = innerHeight) {
     curH = nh;
     lens.uniforms.uAspect.value = nw / nh;
-    if (lastLens > 0) {
-      camera.fov = hfovToV(lastLens);
+    if (lastLens >= 0) {
+      camera.fov = lastLens > 0 ? hfovToV(lastLens) : freeFov();
       camera.updateProjectionMatrix();
     }
     csm.updateFrustums();
