@@ -419,6 +419,109 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   const e = await gp.evaluate(() => { const D = window.trisolaris.debug, s = D.groundState; return { t: D.sim.t, flux: [...s.flux], energy: [...s.energy], dist: s.dist && [...s.dist], dash: D.telemetry.latest.flux }; });
   check('全食時地面與儀表板都扣掉被遮的太陽', e.t === 0 && e.flux[0] === 0 && e.energy[0] === 0 && e.flux[1] > 0 && Math.abs(e.flux[0] + e.flux[1] + e.flux[2] - e.dash) < 1e-9, `地面 ${e.flux.map((f) => f.toFixed(3)).join(' / ')}，儀表板合計 ${e.dash.toFixed(3)}`);
   check('地面畫面使用真實距離', !!e.dist && [2, 0.3, 4].every((d, i) => Math.abs(e.dist[i] - d) < 1e-9), JSON.stringify(e.dist));
+
+  // 7d-2. 地表 CSM 陰影按需更新：以 renderFrame 同步推進並檢查 4 層 light.shadow.autoUpdate（不依賴絕對時間或 FPS）
+  {
+    const syncRes = await gp.evaluate(() => {
+      const D = window.trisolaris.debug, { csm, composer, player: P } = D.ground;
+      const pause = () => { if (D.running) document.querySelector('[data-act="run"]').click(); };
+      const resume = () => { if (!D.running) document.querySelector('[data-act="run"]').click(); };
+      const step = () => {
+        window.trisolaris.renderFrame(1);
+        const f = csm.lights.map((l) => l.shadow.autoUpdate);
+        return { on: f.every(Boolean), off: f.every((v) => !v), lit: D.groundState.energy[D.ground.getShadowSun()] > 0 };
+      };
+      const init = {
+        maps: csm.lights.every((l) => !!l.shadow.map),
+        globalOn: composer.renderer.shadowMap.enabled && composer.renderer.shadowMap.autoUpdate,
+      };
+      // 白天（chaotic_era）：切換預設、暫停省繪、移動（含 player.update 貼地浮點雜訊）、轉頭、重設、恢復推演
+      document.querySelector('[data-preset="chaotic_era"]').click();
+      pause();
+      const preset = [step(), step(), step()];
+      const nx = P.feet.x + 0.5, g = P.groundAt(nx, P.feet.y, P.feet.z);
+      P.feet.set(nx, g ?? P.feet.y, P.feet.z); P.eye = P.eyeV = 0; P.sync();
+      const moved = [0, 1, 2].map(() => { P.update(1 / 60); return step(); });
+      P.look(0.25, 0);
+      const turned = [step(), step(), step()];
+      document.querySelector('[data-act="reset"]').click();
+      pause();
+      const reset = [step(), step(), step()];
+      resume();
+      const resumed = [step(), step(), step()];
+      // 夜間省繪與日出（three_suns：t≈0.412 全夜無直射光、t≈0.454 日出）
+      D.selectPreset('three_suns');
+      D.advance(0.408);
+      const night = [];
+      let sunrise = null;
+      for (let k = 0; k < 20; k++) {
+        const r = step();
+        if (r.lit) { sunrise = r; break; }
+        night.push(r);
+      }
+      pause();
+      const afterSunrise = step();
+      // 留待下一段測試縮放與回地面：切回白天 chaotic_era 並暫停穩定
+      document.querySelector('[data-preset="chaotic_era"]').click();
+      pause();
+      step(); step();
+      return { init, preset, moved, turned, reset, resumed, night, sunrise, afterSunrise };
+    });
+
+    // 投影改變（viewport resize）與回地面（KeyV）：以 composer.render 計幀並設上限，避免永遠等待
+    await gp.evaluate(() => {
+      const { composer, csm } = window.trisolaris.debug.ground, orig = composer.render;
+      const spy = { log: [], restore: () => { composer.render = orig; } };
+      composer.render = function (...a) {
+        const f = csm.lights.map((l) => l.shadow.autoUpdate);
+        spy.log.push({ on: f.every(Boolean), off: f.every((v) => !v) });
+        return orig.apply(this, a);
+      };
+      window.__shadowSpy = spy;
+    });
+    await gp.setViewportSize({ width: 820, height: 600 });
+    await gp.waitForFunction(() => {
+      const L = window.__shadowSpy.log, i = L.findLastIndex((x) => x.on);
+      return L.length >= 30 || (i >= 0 && L.length >= i + 3);
+    }, null, { timeout: 5000 });
+    const resized = await gp.evaluate(() => {
+      const L = window.__shadowSpy.log, i = L.findLastIndex((x) => x.on);
+      return i >= 0 && L.length >= i + 3 && L.slice(i + 1, i + 3).every((x) => x.off);
+    });
+    await gp.keyboard.press('KeyV');
+    await gp.waitForFunction(() => window.trisolaris.debug.view === 'space', null, { timeout: 5000 });
+    await gp.evaluate(() => { window.__shadowSpy.log.length = 0; });
+    await gp.keyboard.press('KeyV');
+    await gp.waitForFunction(() => window.trisolaris.debug.view === 'ground' && window.__shadowSpy.log.length >= 3, null, { timeout: 5000 });
+    const back = await gp.evaluate(() => {
+      const out = window.__shadowSpy.log.slice(0, 3);
+      window.__shadowSpy.restore();
+      delete window.__shadowSpy;
+      return out;
+    });
+
+    const pulse = (a) => a[0].on && a.slice(1).every((x) => x.off);
+    check('地表 CSM 陰影按需更新（暫停省繪、移動／轉頭／縮放／預設／重設／回地面／恢復、夜間省繪與日出）',
+      syncRes.init.maps && syncRes.init.globalOn
+      && pulse(syncRes.preset) && pulse(syncRes.moved) && pulse(syncRes.turned) && pulse(syncRes.reset)
+      && syncRes.resumed.every((x) => x.lit && x.on)
+      && syncRes.night.length >= 3 && syncRes.night.every((x) => !x.lit && x.off)
+      && !!syncRes.sunrise?.on && syncRes.afterSunrise.off
+      && resized && pulse(back),
+      JSON.stringify({
+        init: syncRes.init,
+        preset: syncRes.preset.map((x) => x.on),
+        moved: syncRes.moved.map((x) => x.on),
+        turned: syncRes.turned.map((x) => x.on),
+        reset: syncRes.reset.map((x) => x.on),
+        resumed: syncRes.resumed.map((x) => x.on),
+        night: `${syncRes.night.length} 幀全關=${syncRes.night.every((x) => x.off)}`,
+        sunrise: [syncRes.sunrise?.on, syncRes.afterSunrise.off],
+        resized,
+        back: back.map((x) => x.on),
+      }));
+  }
+
   await gp.close();
 }
 
