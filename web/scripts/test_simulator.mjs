@@ -4,6 +4,7 @@ import {
   PRESETS, CANONICAL_REF, buildPreset, parseSimInput, makeObserver,
   serializeConfig, deserializeConfig, encodeConfigHash, decodeConfigHash,
 } from '../src/scenes/simulator/presets.js';
+import { PERIODIC, SOURCES } from '../src/scenes/simulator/periodic.js';
 import { Telemetry } from '../src/scenes/simulator/telemetry.js';
 
 let failed = 0;
@@ -94,6 +95,25 @@ check('損毀分享連結回報錯誤', brokenHash.errors.length > 0, brokenHash
 
 const jsonRound = deserializeConfig(serializeConfig(sample));
 check('JSON 序列化往返一致', jsonRound.errors.length === 0 && jsonRound.params.contain === false, 'ok');
+
+// 4. 週期解：資料完整、舊分享連結用到的 id 都在、點質量參數、質心靜止，分享連結與 JSON 都能還原
+// （週期閉合由 scripts/verify_periodic.py 以獨立積分器驗證）
+check('週期解 id 不重複且保留舊 id', new Set(PRESETS.map((p) => p.id)).size === PRESETS.length
+  && ['figure8', 'moth1', 'butterfly1'].every((id) => PERIODIC.some((o) => o.id === id)), `${PERIODIC.length} 組`);
+const flaws = [];
+for (const o of PERIODIC) {
+  const cfg = buildPreset(o.id), { mass, pos, vel } = cfg.init;
+  if (!SOURCES[o.src] || !o.at || !(o.T > 0)) flaws.push(`${o.id} 缺來源或週期`);
+  if (cfg.params.collide !== false || cfg.params.contain !== false) flaws.push(`${o.id} 不是點質量模式`);
+  for (const q of [pos, vel]) for (const k of [0, 1, 2]) {
+    if (Math.abs(mass.reduce((s, m, i) => s + m * q[i][k], 0)) > 1e-9) flaws.push(`${o.id} 質心不靜止或不在原點`);
+  }
+  for (const back of [decodeConfigHash(encodeConfigHash({ ...cfg, preset: o.id })), deserializeConfig(JSON.parse(JSON.stringify(serializeConfig({ ...cfg, preset: o.id }))))]) {
+    const off = back.errors.length ? Infinity : Math.max(...['pos', 'vel'].flatMap((f) => back.init[f].flat().map((v, i) => Math.abs(v - cfg.init[f].flat()[i]))));
+    if (back.preset !== o.id || back.params.contain !== false || off > 1e-5) flaws.push(`${o.id} 還原不一致`);
+  }
+}
+check('週期解資料完整，分享連結與 JSON 可還原', flaws.length === 0, flaws.join('；') || `${PERIODIC.length} 組`);
 
 console.log(failed ? `\nFAIL (${failed})` : '\nALL PASS');
 process.exit(failed ? 1 : 0);

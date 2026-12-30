@@ -45,7 +45,7 @@ for (const [name, sim, broken, limit] of [['墜毀', crash, false, 30], ['甩出
 
 // 3. 輪播：預設與隨機束縛解交替，每個預設都輪得到；不認得的預設視為輪播
 const order = [], dd = new Director({ preset: 'nope', rnd: () => 0.4, load: (id) => order.push(id) });
-for (let k = 0; k < 11; k++) { dd.phase = 'out'; dd.opacity = 0; dd.update(1, make(), false); }
+for (let k = 0; k < 2 * PRESETS.length - 3; k++) { dd.phase = 'out'; dd.opacity = 0; dd.update(1, make(), false); }
 check('輪播交替預設與隨機解，涵蓋所有預設', order.every((id, i) => (id === 'random') === (i % 2 === 1)) && new Set(order).size === PRESETS.length, order.join(' '));
 dd.phase = 'out'; dd.opacity = 0.3; const before = order.length; dd.settle();
 check('淡出途中暫停：換好下一組並恢復全亮', dd.opacity === 1 && dd.phase === 'play' && order.length === before + 1);

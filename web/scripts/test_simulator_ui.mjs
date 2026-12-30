@@ -119,6 +119,38 @@ const p3 = await page.evaluate(() => ({
 }));
 check('切換三日凌空預設並推演', p3.preset === 'three_suns', `events=${p3.events.slice(0, 2).join('｜')}`);
 
+// 4b. 週期解選單：選取即套用並顯示週期與來源；不算未套用的變更；改選情境預設後清空；分享連結可還原
+const orbit = (pg) => pg.evaluate(() => {
+  const D = window.trisolaris.debug, info = document.querySelector('[data-orbit-info]');
+  return { preset: D.config.preset, selected: document.querySelector('[data-orbit]').value, contain: D.config.params.contain, vel: D.config.init.vel, running: D.running,
+    info: info.hidden ? '' : info.innerText.replace(/\s+/g, ' '), href: info.querySelector('small a')?.href, focused: document.activeElement.matches('[data-orbit]'),
+    dirty: !document.querySelector('[data-act="apply-foot"]').hidden, pressed: document.querySelectorAll('[data-preset][aria-pressed="true"]').length };
+});
+const ids = await page.$$eval('[data-orbit] option:not([disabled])', (l) => l.map((o) => o.value));
+const missed = [];
+for (const id of ids) {
+  await page.selectOption('[data-orbit]', id);
+  const s = await orbit(page);
+  if (s.preset !== id || s.selected !== id || s.contain || !s.running || s.dirty || s.focused || s.pressed || !/週期 \d/.test(s.info) || !s.href) missed.push(id);
+}
+check('每一組週期解都能從選單套用，並顯示週期與來源', ids.length >= 12 && missed.length === 0, missed.join('、') || `${ids.length} 組`);
+await page.selectOption('[data-orbit]', 'moth2');
+const o1 = await orbit(page);
+if (OUT) { await page.evaluate(() => window.trisolaris.debug.advance(3)); await page.waitForTimeout(300); await page.screenshot({ path: `${OUT}/periodic_desktop.png` }); }
+await page.click('[data-act="share"]');
+const orbitUrl = page.url();
+await page.click('[data-preset="three_suns"]');
+const o2 = await orbit(page);
+check('改選情境預設後週期解選單清空', o2.selected === '' && o2.info === '' && o2.pressed === 1, JSON.stringify({ selected: o2.selected, info: o2.info, pressed: o2.pressed }));
+const shared = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+shared.on('pageerror', (e) => errs.push(`shared pageerror: ${e.message}`));
+await shared.goto(orbitUrl);
+await shared.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
+const o3 = await orbit(shared);
+check('週期解的分享連結還原選單、資訊與初值', o3.selected === 'moth2' && o3.info === o1.info && !o3.contain
+  && o3.vel.flat().every((v, i) => Math.abs(v - o1.vel.flat()[i]) < 1e-5), o3.info);
+await shared.close();
+
 // 5. 輸入驗證與套用
 await page.fill('[data-key="mass.0"]', '0');
 await page.waitForTimeout(100);
@@ -280,6 +312,15 @@ const mobState = await mob.evaluate(() => ({
 }));
 check('行動端預設收合抽屜與儀表板且無水平捲動', mobState.panelClosed && mobState.dashClosed && !mobState.overflow, JSON.stringify(mobState));
 if (OUT) await mob.screenshot({ path: `${OUT}/mobile_space.png` });
+await mob.click('#sim-panel-toggle');
+await mob.selectOption('[data-orbit]', 'unequal_b1');
+const mobOrbit = await mob.evaluate(() => {
+  const box = (s) => document.querySelector(s).getBoundingClientRect(), p = box('#sim-panel');
+  return { preset: window.trisolaris.debug.config.preset, overflow: document.documentElement.scrollWidth > innerWidth,
+    inside: ['[data-orbit]', '[data-orbit-info]'].every((s) => { const r = box(s); return r.width > 0 && r.left >= p.left && r.right <= p.right && r.bottom <= p.bottom; }) };
+});
+check('手機寬度可選週期解，選單與資訊不超出面板', mobOrbit.preset === 'unequal_b1' && mobOrbit.inside && !mobOrbit.overflow, JSON.stringify(mobOrbit));
+if (OUT) await mob.screenshot({ path: `${OUT}/periodic_mobile.png` });
 
 // 9. 觸控裝置的地表操作：搖桿移動、拖曳轉頭、兩指同時、跳躍鈕
 const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });

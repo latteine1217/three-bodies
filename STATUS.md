@@ -21,7 +21,7 @@
   `chunks` 分塊、`shaderlib` 貼圖與著色器片段）。
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
   可選 `view`、`hold`、`autoCamera`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
-- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 7 組經典／原著預設與分享連結／JSON 編解碼、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
+- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 19 組週期解的初始條件與來源、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
 - 亂紀元：`ground.js`（地表場景、天空、CSM、原著地標與透明 `.gz` 載入，與模擬器共用）、`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築、湖面）、`novel_fx.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space.js`（太空舞台與資料播放）、`sandbox.js`（電影版內嵌沙盒）、
   `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與自動鏡頭）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
@@ -68,7 +68,8 @@
 | 指令 | dev server | 用途 |
 |---|---|---|
 | `npm test` | 不需 | 依序執行六項：`test_circuit`、`test_hc_shots`、`test_ce_sky`、`test_ce_nbody`、`test_ce_live --node`、`test_simulator` |
-| `node scripts/test_simulator.mjs` | 不需 | 三體模擬器核心：7 組預設守恆、三日凌空與雙星長恆紀元偵測、觀測者參數、URL hash／JSON 組態往返 |
+| `node scripts/test_simulator.mjs` | 不需 | 三體模擬器核心：所有預設守恆、週期解資料完整與還原、三日凌空與雙星長恆紀元偵測、觀測者參數、URL hash／JSON 組態往返 |
+| `uv run --with scipy python scripts/verify_periodic.py` | 不需 | 週期解的獨立驗證（DOP853，約 2 分鐘）：一週期回歸誤差、能量、最近距離、行星存活；改 `periodic.js` 後要跑 |
 | `node scripts/test_simulator_ui.mjs [DIR]` | 需要（測部署版時加 `DEPLOY=1`） | 三體模擬器瀏覽器整合：選單入口（部署版為直接進入）、不預載地表大檔、圖表繪製、預設切換、輸入驗證、分享還原、按需載入地表、行動端收合 |
 | `npm run build:deploy` | 不需 | 打包精簡靜態部署版至 `web/dist-deploy/`（預設只有模擬器，約 39 MB、單檔 < 19 MB；加 `-- --include-hc` 另包人列計算機） |
 | `node scripts/test_circuit.mjs [--ascii]` | 不需 | 加法器電路：佈局、全部 131072 組輸入、轉態、示範門、確定性 |
@@ -368,6 +369,13 @@
 - **Phase 2**：`presets.js` 內建 7 組預設（原著亂紀元、8 字形解、Moth I、Butterfly I、雙星＋遠星、三日凌空、隨機束縛）、行星自轉倍率與觀測緯度、URL `#cfg=` 分享與 JSON 匯出入；`telemetry.js`＋`dashboard.js` 提供即時紀元時間帶、溫度／太陽距離 Canvas2D 折線圖、最長恆紀元／主星易手統計與事件日誌。
 - **Phase 4**：`build_deploy.mjs`（`npm run build:deploy`）以 1024px JPEG q80 貼圖＋1024² `terrain_maps_1k.bin.gz`＋`scene.glb.gz` 產出 `web/dist-deploy/`（323 MB → 41.26 MB，最大單檔 18.84 MB < Cloudflare Pages 25 MB 上限）；`ground.js` 依前兩位元組 gzip magic（`0x1f 0x8b`）自動相容有無 `Content-Encoding: gzip` 的靜態主機；補齊行動端窄螢幕收合與單行底部列。
 - **驗證**：`npm test` 6 套全過、`test_ce_sandbox.mjs` 全過（md5 不變）、`test_simulator_ui.mjs` 於 dev server 與 `vite preview --outDir dist-deploy` 兩環境皆 14/14 PASS、0 console errors。
+
+### 2026-12-30 週期解預設庫
+- 使用者要求放上已知的穩態解。數值取自 Ricky Reusser 的資料集（MIT）並逐一對照 arXiv 論文；不從 threebodyorbits.com 取資料（授權互相矛盾）。Broucke 1975 未取得原文，只核對資料集。
+- 同一條軌道優先用 Li & Liao 的 10 位小數：Šuvakov 圖庫的 6 位小數只能閉合到 1e-5～1e-4。Butterfly II 與 Yarn 沒有更精確的來源，容許 1e-3。
+- Broucke 的初始條件準到約 1e-7，但資料集的週期差 1e-5～1e-3，照原週期積分回歸誤差約 1e-3；改用重新擬合的週期，原值留在 `T0`。
+- 未收錄：Butterfly IV（最近距離小於 1e-4）、Yin-Yang II（最近距離 2e-4，雙精度回歸誤差 8e-6）、Hénon 族（只在旋轉座標中閉合）。
+- 行星：太陽彼此較遠的解繞其中一顆太陽，其餘繞整個系統（半徑 2.2～7，光源溫度調高到照度約 1）；都能活過 5 個週期（獨立積分）。
 
 ### 2026-12-30 模擬器地表改為自由視角
 - 使用者決定模擬器地表直接用自由視角，移除自動鏡頭與 C 鍵（`shell.js` 的 `freeOnly`）；亂紀元沙盒仍保留「對準太陽」。`AutoAim` 在模擬器只用來決定第一次的朝向。
