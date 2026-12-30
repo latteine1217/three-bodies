@@ -9,6 +9,7 @@ import { Sky, sunHaze, atmoDensity } from '../../engine/sky.js';
 import { shared, texturesLoaded } from '../../engine/shaderlib.js';
 import { temp, dust, contact, groundMaterial, terrainMaps, MAPS_BYTES, stoneMaterial, rockMaterial, cableMaterial } from './materials.js';
 import { createSpace } from './space.js';
+import { AutoAim } from './live.js';
 import { createSandbox } from './sandbox.js';
 import { makeComposer } from '../../engine/post.js';
 import { Player } from '../../engine/player.js';
@@ -244,15 +245,38 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   const sandbox = RECORD ? null : createSandbox({ space, tl });
   let view = 'ground', stale = false;
   const setView = (v) => {
-    if (v === 'ground') sandbox?.close();   // 淡出期間仍可能按到開啟沙盒
     view = v;
     space.setActive(v === 'space');
     stale = v === 'ground';   // 太空視角期間時間可能已改變：回地面的第一幀就重算環境光
   };
   setView(params.get('view') === 'space' ? 'space' : 'ground');
 
+  // 地面改由推演沙盒供應天象；離開時顏色、陰影太陽、環境光都回到進入前，資料播放的畫面不受影響
+  const aim = new AutoAim();
+  let live = false, liveStars = null, savedShadow = 0;
+  function syncLive() {
+    const on = !!sandbox?.active;
+    if (on && !live) savedShadow = shadowSun;
+    if (!on && live) shadowSun = savedShadow;
+    const stars = on ? sandbox.stars : null;
+    if (stars !== liveStars) {   // 每次套用輸入都是新的一組
+      sky.setSunColors(stars?.color);
+      sunLights.forEach((l, i) => l.color.set(...(stars?.color ?? tl.meta.sun_colors)[i]));
+      if (on) aim.yaw = null;   // 重新對準，不從舊方向轉過去
+    }
+    if (stars !== liveStars || on !== live) stale = true;
+    live = on; liveStars = stars;
+  }
+
   function update(frame, cinematic, dt = 0) {
     if (view === 'space') { space.update(frame, dt); return; }
+    syncLive();
+    if (live) {
+      sandbox.update(dt);
+      sandbox.ground(state);
+      aim.update(sandbox.live, sandbox.mode === 'run' ? dt : 0, stale);
+      frame += sandbox.clock * tl.meta.fps;   // 時間軸凍結；巨擺、塵霧、熱浪跟著推演的時鐘動
+    }
     if (cinematic && MB > 1) {
       // 快門窗整個留在所屬鏡頭內，切鏡不混入上一鏡；環境光每幀只算一次（子幀間天空變化極小）
       const [s0, s1] = tl.shotAt(frame), h = SHUTTER / 2;
@@ -268,19 +292,25 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // camFrame：鏡頭取自哪一幀。運動模糊的子幀都用同一個鏡頭，只有太陽、星空、巨擺等真正在動的東西會糊；
   // 鏡頭跟拍巨日時俯仰每幀超過 1°，連鏡頭一起糊會讓整片岩塊與地面失焦（f914）
-  const camState = newState();
+  const camState = newState(), aimEuler = new THREE.Euler(), LIVE_LENS = 14;   // 與全片相同的焦距 [mm]
+  function setLens(mm) {
+    if (mm === lastLens) return;
+    camera.fov = hfovToV(mm);
+    camera.updateProjectionMatrix();
+    csm.updateFrustums();
+    lastLens = mm;
+  }
   function prepare(frame, cinematic, envNow, camFrame = frame) {
-    tl.state(frame, state);
-    if (cinematic) {
+    if (!live) tl.state(frame, state);   // 推演時 state 已由 update 填好
+    if (cinematic && live) {
+      camera.position.set(0, 1.6, 0);   // 影片的機位都在原點 4 m 內，近景淨空
+      camera.quaternion.setFromEuler(aimEuler.set(aim.pitch, -aim.yaw, 0, 'YXZ'));
+      setLens(LIVE_LENS);
+    } else if (cinematic) {
       tl.state(camFrame, camState);
       camera.position.copy(camState.camPos);
       camera.quaternion.copy(camState.camQuat);
-      if (state.lens !== lastLens) {
-        camera.fov = hfovToV(state.lens);
-        camera.updateProjectionMatrix();
-        csm.updateFrustums();
-        lastLens = state.lens;
-      }
+      setLens(state.lens);
     } else if (lastLens !== 0) {
       camera.fov = 70;
       camera.updateProjectionMatrix();
@@ -350,11 +380,12 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   return {
     title: '三體遊戲・亂紀元', frames: tl.F, fps: tl.meta.fps, update, player, composer,
     onResize: () => { csm.updateFrustums(); space.resize(innerWidth, innerHeight); },
-    hud: (frame) => { if (sandbox?.active) return sandbox.hud(); const h = hudText(tl, frame, hudState); return view === 'space' ? space.hud(frame, h) : h; },
+    hud: (frame) => { if (sandbox?.active) return sandbox.hud(view === 'ground'); const h = hudText(tl, frame, hudState); return view === 'space' ? space.hud(frame, h) : h; },
     view: { get: () => view, set: setView },
-    hold: () => (sandbox?.active ? '推演模式只有太空視角，離開沙盒後可回到地面' : null),
+    hold: () => !!sandbox?.active,
+    autoCamera: () => (sandbox?.active ? '對準太陽 (C)' : '電影鏡頭 (C)'),
     onShell: () => { space.bindUI(); sandbox.bindUI(); },
     // 給 scripts/bench.mjs 做 A/B 剖析用
-    debug: { scene, csm, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state },
+    debug: { scene, csm, sunLights, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state },
   };
 }

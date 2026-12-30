@@ -1,14 +1,15 @@
 // 推演沙盒：使用者輸入三顆太陽與三體星的初始條件，在瀏覽器即時積分（nbody.js）並畫在太空視角。
 // 用自己的一組天體、軌跡與標籤，透過 space.setSource 換掉畫面來源；資料播放的物件與時間軸不被改動，離開後原樣接續。
+// 地面視角讀同一份推演（live.js）；推演時鐘以地面為準：天空轉得最快的東西每 1/30 秒約 2.6°，巨日掠過時自動放慢。
 import * as THREE from 'three';
 import { NBody, STEP, DEFAULTS, NAMES, TEMPS, figure8, randomBound, parseInput, sunRadius, luminosity, blackbody } from './nbody.js';
+import { LiveSky, TAU, RATE, filmReference } from './live.js';
+import { era as eraGround } from './timeline.js';
 import { SUN_SCALE, TRAIL, PLANET_COLOR, eraSpace, makeSun, makePlanet, makeLabel, makeTrail, fillTrail } from './space.js';
 
-const RATE = 0.3;             // 1× 速度下每秒推演的模擬時間（資料播放平均 0.11）；繞行太陽一圈約 2 秒
 const SAMPLE = 20;            // 每 20 個基準步長（0.002）取一個軌跡點；質量大時步長等分成 sim.sub 份，取點間隔不變
-const MAX_STEPS = 5000;       // 每幀最多推演的步數（約 2 ms）；超過就放慢推演，不累積到下一幀。質量 10、4×、30 fps 需 4400 步
+const MAX_STEPS = 5000;       // 每幀最多推演的步數（約 2 ms）；超過就放慢推演，不累積到下一幀
 const N = Math.ceil(TRAIL / (SAMPLE * STEP)) + 2;
-const TAU = 0.3;              // 地表熱慣性時間常數（sim/sky.py 的 --tau）
 const T_NORMAL = 288;         // 照度等於原資料恆紀元平均時的地表溫度（K，假設同地球）；T ∝ 照度^(1/4)
 const HABITABLE = [253, 333]; // 恆紀元的溫度範圍（K，-20 到 60 °C）
 const HOLD = 1;               // 主導的太陽易手後，要再穩定這麼久才算回到恆紀元
@@ -30,7 +31,10 @@ export function stateAt(orbits, t) {
 export function createSandbox({ space, tl }) {
   const root = document.querySelector('#sandbox'), { meta, orbits } = space;
   let mode = 'off';           // off → edit（輸入）→ run ⇄ pause；重置回 edit
-  let sim = null, cur = null, view = null, acc = 0, heat = 1, host = -1, held = 0, flux = [0, 0, 0], broken = false;
+  let sim = null, cur = null, view = null, acc = 0, clock = 0, heat = 1, host = -1, held = 0, flux = [0, 0, 0], broken = false;
+  // 地面天象。t0：推演時間 0 對應的絕對時間，自轉相位接續資料播放的目前時刻；seed：「目前時刻」未改動時接續影片的地表溫度與曝光
+  const ref = filmReference(orbits, tl), { fluxUnit } = ref, live = new LiveSky(ref);
+  let t0 = 0, seed = null, stars = null;
 
   // === 面板 ===
   const cells = (f, i) => [0, 1, 2].map((k) => `<input inputmode="decimal" data-key="${f}.${i}.${k}" aria-label="${NAMES[i]} ${f === 'pos' ? '位置' : '速度'} ${'xyz'[k]}">`).join('');
@@ -59,7 +63,9 @@ export function createSandbox({ space, tl }) {
   // 目前時刻取自時間軸的播放幀：space.state 要等太空視角畫過一幀才更新，剛切過來時還是舊的
   const PRESETS = { now: () => stateAt(orbits, tl.state(+document.querySelector('#time').value).t), figure8, random: randomBound };
   function preset(name) {
-    const q = PRESETS[name]();
+    const q = PRESETS[name](), s = tl.state(+document.querySelector('#time').value);
+    t0 = s.t;
+    seed = name === 'now' ? s : null;
     for (let i = 0; i < 4; i++) {
       if (i < 3) { field[`mass.${i}`].value = text(q.mass[i]); field[`temp.${i}`].value = text(q.temp[i]); }
       for (const f of ['pos', 'vel']) q[f][i].forEach((x, k) => { field[`${f}.${i}.${k}`].value = text(x); });
@@ -76,7 +82,7 @@ export function createSandbox({ space, tl }) {
     const track = { meta: { samples: N, t0: 0, dt: SAMPLE * STEP }, data: new Float32Array(N * 12) };
     const uniforms = { uT: { value: 0 }, uFull: { value: 0 }, uStart: { value: 0 }, uPixel: space.trail.uPixel };
     const suns = [0, 1, 2].map(() => makeSun([1, 1, 1], meta.r_sun * SUN_SCALE)), planet = makePlanet([0, 1, 2]);
-    planet.userData.obs.visible = false;   // 沙盒沒有設定自轉，不畫觀測者
+    planet.userData.obs.visible = false;   // 觀測者的地平面只在資料播放時畫；沙盒的地面天象由 live.js 計算
     const bodies = [...suns, planet], trails = bodies.map((_, i) => makeTrail(track, i, i < 3 ? [1, 1, 1] : PLANET_COLOR, uniforms));
     const arrows = bodies.map(() => new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 1, 0xffffff));
     // 收束半徑：面向鏡頭的細圈，也就是該球面的輪廓
@@ -99,7 +105,7 @@ export function createSandbox({ space, tl }) {
     ring.scale.setScalar(sim.p.containR);
     const u = planet.userData.u;
     suns.forEach((s, i) => {
-      flux[i] = luminosity(m[i], cur.init.temp[i]) / sim.sunDistance(i) ** 2 * fluxUnit;
+      flux[i] = stars.gain[i] / sim.sunDistance(i) ** 2;
       s.userData.gain.value = THREE.MathUtils.clamp(1.25 * Math.pow(flux[i], 0.2), 0.7, 2.2);   // 與資料播放相同的亮度壓縮
       s.userData.time.value = sim.t * 6;
       u.uDir.value[i].copy(s.position).sub(planet.position).normalize();
@@ -118,7 +124,7 @@ export function createSandbox({ space, tl }) {
     if (r.errors.length) return;
     cur = r;
     sim = new NBody(r.init, r.params);
-    acc = 0; host = -1; held = HOLD; broken = false;
+    acc = 0; clock = 0; host = -1; held = HOLD; broken = false;
     view.suns.forEach((s, i) => {
       const rgb = s.userData.rgb = blackbody(r.init.temp[i]);
       s.userData.color.value.setRGB(...rgb, THREE.LinearSRGBColorSpace);
@@ -127,6 +133,8 @@ export function createSandbox({ space, tl }) {
       dots[i].style.background = `#${s.userData.color.value.getHexString()}`;
     });
     dots[3].style.background = `#${new THREE.Color(...PLANET_COLOR).getHexString()}`;
+    stars = { gain: r.init.mass.map((m, i) => luminosity(m, r.init.temp[i]) * fluxUnit), radius: r.init.mass.map(sunRadius), color: r.init.temp.map(blackbody) };
+    live.reset(stars, sim.x, sim.v, t0, seed);
     pose();
     heat = flux[0] + flux[1] + flux[2];
     const d = new THREE.Vector3();
@@ -149,11 +157,15 @@ export function createSandbox({ space, tl }) {
     view.trails.forEach((m, i) => { fillTrail(m.geometry, view.track, i); m.geometry.setDrawRange((N - view.count) * 6, (view.count - 1) * 6); });
   }
 
-  function advance(span) {
-    acc += span / sim.dt;
-    let sampled = false;
-    for (; acc >= 1; acc--) {
-      sim.step();
+  // 推演到「天空轉過 turn 弧度」或「經過 span 模擬單位」為止，一次一個基準步長；超出的部分記在 acc，下次扣掉
+  function run(turn, span = Infinity) {
+    let sampled = false, budget = span < Infinity ? Infinity : MAX_STEPS;
+    acc += Math.min(turn, 1e9);
+    for (let n = Math.round(span / STEP); acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
+      for (let k = 0; k < sim.sub; k++) sim.step();
+      if (!sim.x.every(Number.isFinite)) { broken = true; setMode('pause'); return; }
+      // 三體星墜毀後地面停在最後一刻的天象，太空視角仍以自轉的速率繼續
+      acc -= sim.crashed < 0 ? live.step(sim.x, sim.v, t0 + sim.t, STEP) : ref.observer.omega * STEP;
       if (sim.steps % (SAMPLE * sim.sub)) continue;
       view.track.data.copyWithin(0, 12);
       recordAt(N - 1);
@@ -162,18 +174,30 @@ export function createSandbox({ space, tl }) {
       if (sim.crashed >= 0) continue;
       // 紀元判斷用的狀態：平滑後的照度、主導的太陽（重力最大者，同 simulate.py）維持了多久
       const h = SAMPLE * STEP, d2 = [0, 1, 2].map((i) => sim.sunDistance(i) ** 2), pull = d2.map((x, i) => sim.m[i] / x), top = pull.indexOf(Math.max(...pull));
-      heat += (d2.reduce((s, x, i) => s + luminosity(sim.m[i], cur.init.temp[i]) / x * fluxUnit, 0) - heat) * h / TAU;
+      heat += (d2.reduce((s, x, i) => s + stars.gain[i] / x, 0) - heat) * h / TAU;
       held = host < 0 || top === host ? held + h : 0;
       host = top;
     }
-    if (!sim.x.every(Number.isFinite)) { broken = true; setMode('pause'); return; }
+    acc = Math.min(acc, 0);
     if (sampled) showTrails();
     view.uniforms.uT.value = sim.t;
   }
+  const advance = (span) => run(Infinity, span);   // 直接推進一段模擬時間（測試用）
 
+  // 兩個視角共用：正在顯示的視角每幀呼叫一次，切換時推演時間自然連續
   function update(dt) {
-    if (mode === 'run') advance(Math.min(Math.min(dt, 0.1) * RATE * +speed.value, MAX_STEPS * sim.dt));   // 切頁回來時不一次補算
+    if (mode === 'run') {
+      const wall = Math.min(dt, 0.1) * +speed.value;   // 切頁回來時不一次補算
+      clock += wall;
+      run(wall * RATE);
+    }
     if (!broken) pose();
+  }
+
+  // 地面的即時 state；沒有推進時重複呼叫，結果不變
+  function ground(out) {
+    if (sim.crashed < 0 && !broken) live.settle(sim.x, sim.v, t0 + sim.t, acc);
+    return live.fill(out);
   }
 
   // === 狀態 ===
@@ -210,18 +234,16 @@ export function createSandbox({ space, tl }) {
     space.setSource(null);
   }
 
-  // 照度單位：讓質量 1、T_REF 的太陽與原資料同距離時照度相同（1 = 片中恆紀元的中位數；sky.py 的光度 ∝ M^3.5）
-  const s0 = tl.state(1), fluxUnit = s0.flux[0] * orbits.at(s0.t, 0).distanceToSquared(orbits.at(s0.t, 3)) / meta.mass[0] ** 3.5;
-
-  function hud() {
-    if (mode === 'edit') return { era: '設定初始條件', clock: `箭頭＝速度，細圈＝收束半徑，太陽大小放大 ${SUN_SCALE} 倍` };
+  // onGround：地面視角的紀元名稱另看地平線與地表冷熱（timeline.js 的 era）
+  function hud(onGround = false) {
+    if (mode === 'edit') return onGround ? { era: '設定初始條件', clock: '畫面為推演起點的天空' } : { era: '設定初始條件', clock: `箭頭＝速度，細圈＝收束半徑，太陽大小放大 ${SUN_SCALE} 倍` };
     const clock = `推演時間 t = ${sim.t.toFixed(2)}${mode === 'pause' ? '・已暫停' : ''}`;
     if (broken) return { era: '數值發散，請重置並調整輸入', clock };
     const T = T_NORMAL * Math.pow(heat, 0.25), total = flux[0] + flux[1] + flux[2], crashed = sim.crashed >= 0;
     const stable = held >= HOLD && T > HABITABLE[0] && T < HABITABLE[1];
     // 沿用太空視角的判斷；它以 1 單位距離對應的視半徑定義飛星，所以視半徑一律用質量 1 的太陽換算
     const ang = [0, 1, 2].map((i) => Math.asin(Math.min(meta.r_sun / sim.sunDistance(i), 1)));
-    const era = crashed ? `三體星墜入${NAMES[sim.crashed]}` : sim.ejected() ? '三體星被甩出，飛向深空' : eraSpace({ t: stable ? -1 : 1, ang }, 0, meta.r_sun);
+    const era = crashed ? `三體星墜入${NAMES[sim.crashed]}` : sim.ejected() ? '三體星被甩出，飛向深空' : onGround ? eraGround({ t: stable ? -1 : 1, ang: live.ang, temp: live.temp, sunDir: live.sun.map(([, y]) => ({ y })) }, 0) : eraSpace({ t: stable ? -1 : 1, ang }, 0, meta.r_sun);
     const r = sim.radii().map((d, i) => `${'ABC'[i]} ${d.toFixed(2)}${sim.p.contain && d > sim.p.containR ? '（折返中）' : ''}`).join('　');
     const env = crashed ? '' : `行星照度 ${total.toFixed(2)}×恆紀元　地表約 ${Math.round(T - 273)} °C\n`;
     return { era, clock, readout: `${env}太陽離質心　${r}\n能量漂移 ${sim.drift().toExponential(1)}${sim.dissipated > 0 ? `　收束已消耗能量 ${sim.dissipated.toFixed(3)}` : ''}` };
@@ -231,7 +253,9 @@ export function createSandbox({ space, tl }) {
     get active() { return mode !== 'off'; },
     get mode() { return mode; },
     get sim() { return sim; },
-    open, close, advance, hud,
+    get stars() { return stars; },
+    get clock() { return clock; },   // 推演中經過的秒數（含變速）
+    live, ref, open, close, advance, update, ground, hud,
     bindUI() {
       const openBtn = document.querySelector('#sandbox-open');
       openBtn.onclick = () => { openBtn.blur(); open(); };
@@ -240,7 +264,7 @@ export function createSandbox({ space, tl }) {
       fold.onclick = () => setFold(!root.classList.contains('collapsed'));
       $('[data-act=close]').onclick = close;
       for (const b of root.querySelectorAll('[data-preset]')) b.onclick = () => preset(b.dataset.preset);
-      root.addEventListener('input', () => { preview(); mark(null); });
+      root.addEventListener('input', () => { seed = null; preview(); mark(null); });
       addEventListener('keydown', (e) => { if (e.code === 'KeyP' && !e.repeat && (mode === 'run' || mode === 'pause') && !e.target.matches?.('input')) toggleRun(); });
     },
   };

@@ -17,16 +17,14 @@
     #era { font-size: 22px; margin-top: 4px; letter-spacing: 0.05em; }
     #clock { font-size: 12px; opacity: 0.65; margin-top: 2px; font-variant-numeric: tabular-nums; }
     #readout { font-size: 13px; line-height: 1.7; margin-top: 6px; white-space: pre-line; opacity: 0.85; font-variant-numeric: tabular-nums; }
-    #notice { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); padding: 9px 18px; background: #000b; border: 1px solid #fff4;
-      border-radius: 6px; opacity: 0; pointer-events: none; transition: opacity 0.3s; }
-    #notice.show { opacity: 1; }
     /* 推演沙盒（scenes/chaotic_era/sandbox.js） */
     #sandbox-open, #sandbox { display: none; }
     body.space #sandbox-open { display: block; position: fixed; top: 72px; right: 24px; padding: 9px 18px; cursor: pointer; background: #e9a45a;
       color: #1a1108; border: 0; border-radius: 6px; font: inherit; font-size: 15px; }
-    body.space.sandbox #sandbox-open, body.space.sandbox #space-help, body.sandbox.has-view #view-toggle, body.sandbox #play, body.sandbox #time, body.sandbox #trails { display: none; }
+    body.space.sandbox #sandbox-open, body.space.sandbox #space-help, body.sandbox #play, body.sandbox #time, body.sandbox #trails { display: none; }
+    body.sandbox.has-view #view-toggle, body.sandbox.has-view #help { right: 364px; }   /* 面板左側 */
     body.sandbox #bar { justify-content: flex-end; left: auto; }
-    body.space.sandbox #sandbox { display: flex; flex-direction: column; position: fixed; top: 20px; right: 24px; width: 320px; max-height: calc(100vh - 100px);
+    body.sandbox #sandbox { display: flex; flex-direction: column; position: fixed; top: 20px; right: 24px; width: 320px; max-height: calc(100vh - 100px);
       background: #0b0d10e0; border: 1px solid #fff3; border-radius: 8px; font-size: 13px; }
     #sandbox button { background: #fff1; color: inherit; border: 1px solid #fff3; border-radius: 5px; padding: 6px 10px; font: inherit; cursor: pointer; }
     #sandbox button:hover:not(:disabled) { background: #fff3; }
@@ -100,12 +98,11 @@
     <div id="clock"></div>
     <div id="readout"></div>
   </div>
-  <div id="help">點擊畫面鎖定滑鼠<br />WASD 移動・Shift 奔跑・Space 跳躍<br />Esc 釋放滑鼠・C 回到電影鏡頭</div>
+  <div id="help">點擊畫面鎖定滑鼠<br />WASD 移動・Shift 奔跑・Space 跳躍<br />Esc 釋放滑鼠・C 離開自由視角</div>
   <button id="view-toggle"></button>
   <div id="space-help">拖曳旋轉・滾輪縮放<br />F 跟隨行星・T 整段軌跡</div>
   <button id="sandbox-open">自訂三顆太陽</button>
   <section id="sandbox" aria-label="推演沙盒"></section>
-  <div id="notice" role="status"></div>
   <div id="bar">
     <button id="play">暫停</button>
     <input id="time" type="range" min="1" max="2700" step="0.01" value="1" />
