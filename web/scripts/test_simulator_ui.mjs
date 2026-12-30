@@ -60,8 +60,9 @@ await page.goto(`${BASE}/?scene=simulator`);
 await page.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
 await page.waitForTimeout(500);
 
-const boot = await page.evaluate(() => {
+const boot = await page.evaluate(async () => {
   const D = window.trisolaris.debug;
+  await window.trisolaris.gpuSync();
   return {
     view: D.view,
     running: D.running,
@@ -69,10 +70,28 @@ const boot = await page.evaluate(() => {
     preset: D.config.preset,
     t: D.sim.t,
     era: document.querySelector('#era')?.textContent,
+    isWebGPU: D.renderer?.backend?.isWebGPUBackend === true,
+    backendType: window.trisolaris.backend?.type,
   };
 });
+check('模擬器使用原生 WebGPU 後端（無退回 WebGL）', boot.isWebGPU && boot.backendType === 'webgpu', `backend=${boot.backendType}, isWebGPU=${boot.isWebGPU}`);
 check('模擬器啟動即運行太空視角', boot.view === 'space' && boot.running && boot.t > 0, `t=${boot.t.toFixed(3)}, era=${boot.era}`);
 check('啟動時不預載地表大檔', !boot.groundLoaded && groundRequests.length === 0, `groundRequests=${groundRequests.length}`);
+
+// 2b. 無 WebGPU 支援時明確告知，禁止隱式退回 WebGL
+{
+  const noGpu = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await noGpu.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true }); });
+  await noGpu.goto(`${BASE}/?scene=simulator`);
+  await noGpu.waitForFunction(() => !!document.body.dataset.backendError, null, { timeout: 15000 });
+  const fb = await noGpu.evaluate(() => ({
+    ready: document.body.classList.contains('ready'),
+    msg: document.querySelector('#loading')?.textContent ?? '',
+    hasApi: !!window.trisolaris,
+  }));
+  check('無 WebGPU 時顯示明確錯誤且不退回 WebGL', !fb.ready && !fb.hasApi && fb.msg.includes('WebGPU'), fb.msg);
+  await noGpu.close();
+}
 
 // 3. 推進模擬並確認儀表板 Canvas2D 有內容且三頁籤可切換
 await page.evaluate(() => window.trisolaris.debug.advance(1.5));
@@ -432,8 +451,8 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
         return { on: f.every(Boolean), off: f.every((v) => !v), lit: D.groundState.energy[D.ground.getShadowSun()] > 0 };
       };
       const init = {
-        maps: csm.lights.every((l) => !!l.shadow.map),
-        globalOn: composer.renderer.shadowMap.enabled && composer.renderer.shadowMap.autoUpdate,
+        maps: csm.lights.length === 4 && csm.lights.every((l) => !!l.shadow.map),
+        globalOn: composer.renderer.shadowMap.enabled && composer.renderer.backend?.isWebGPUBackend === true,
       };
       // 白天（chaotic_era）：切換預設、暫停省繪、移動（含 player.update 貼地浮點雜訊）、轉頭、重設、恢復推演
       document.querySelector('[data-preset="chaotic_era"]').click();

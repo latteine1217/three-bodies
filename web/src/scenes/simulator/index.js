@@ -1,12 +1,14 @@
-// 獨立三體模擬器場景：啟動即進即時推演（零 84 MB 預載），太空與三體星寫實地表無縫切換，搭配經典預設庫與紀元儀表板。
-import * as THREE from 'three';
+// 獨立三體模擬器場景（原生 WebGPU）：啟動即進即時推演（零 84 MB 預載），太空與三體星寫實地表無縫切換，搭配經典預設庫與紀元儀表板。
+import * as THREE from 'three/webgpu';
+import { uniform } from 'three/tsl';
 import { NBody, STEP, R_SUN, NAMES, sunRadius, luminosity, blackbody } from '../chaotic_era/nbody.js';
 import { LiveSky, AutoAim, RATE } from '../chaotic_era/live.js';
 import { newState } from '../chaotic_era/timeline.js';
 import {
-  SUN_SCALE, TRAIL, PLANET_COLOR, makeSun, makePlanet, makeLabel, makeTrail, fillTrail, createSpaceStage, surfaceGain,
-} from '../chaotic_era/space.js';
-import { createGroundWorld, loadGroundMeta } from '../chaotic_era/ground.js';
+  SUN_SCALE, TRAIL, PLANET_COLOR, makeSunGPU as makeSun, makePlanetGPU as makePlanet,
+  makeLabelGPU as makeLabel, makeTrailGPU as makeTrail, fillTrail, createSpaceStageGPU as createSpaceStage, surfaceGain,
+} from '../chaotic_era/space_gpu.js';
+import { createGroundWorldGPU as createGroundWorld, loadGroundMetaGPU as loadGroundMeta } from '../chaotic_era/ground_gpu.js';
 import {
   CANONICAL_REF, DEFAULT_OBSERVER, buildPreset, parseSimInput, makeObserver, decodeConfigHash,
 } from './presets.js';
@@ -19,21 +21,21 @@ const MAX_STEPS = 5000;
 const N = Math.ceil(TRAIL / (SAMPLE * STEP)) + 2;
 const toView = (a, i, out) => out.set(a[i], a[i + 2], -a[i + 1]);
 
-export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say }) {
+export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say, backendInfo, gpuSync, onDeviceLost }) {
   document.body.classList.add('simulator');
   say('初始化三體模擬器…');
 
   const stage = createSpaceStage({ renderer, canvas, W, H, rSun: R_SUN, fps: 30 });
   const track = { meta: { samples: N, t0: 0, dt: SAMPLE * STEP }, data: new Float32Array(N * 12) };
-  const uniforms = { uT: { value: 0 }, uFull: { value: 0 }, uStart: { value: 0 }, uPixel: stage.trail.uPixel };
+  const uniforms = { uT: uniform(0), uFull: uniform(0), uStart: uniform(0), uPixel: stage.trail.uPixel };
   const suns = [0, 1, 2].map(() => makeSun([1, 1, 1], R_SUN * SUN_SCALE));
   const planet = makePlanet([0, 1, 2]);
   planet.userData.obs.visible = false;
   const bodies = [...suns, planet];
   const trails = bodies.map((_, i) => makeTrail(track, i, i < 3 ? [1, 1, 1] : PLANET_COLOR, uniforms));
-  const ring = new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints([...Array(128)].map((_, i) => new THREE.Vector3(Math.cos(i * Math.PI / 64), Math.sin(i * Math.PI / 64), 0))),
-    new THREE.LineBasicMaterial({ color: 0x5a7a90, transparent: true, opacity: 0.35, depthWrite: false }),
+  const ring = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([...Array(129)].map((_, i) => new THREE.Vector3(Math.cos(i * Math.PI / 64), Math.sin(i * Math.PI / 64), 0))),
+    new THREE.LineBasicNodeMaterial({ color: 0x5a7a90, transparent: true, opacity: 0.35, depthWrite: false, fog: false }),
   );
   const group = new THREE.Group();
   group.add(...bodies, ...trails, ring);
@@ -57,7 +59,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let shadowLit = false;
   let shadowSunPrev = -1;
   let shadowFrame = NaN;
-  canvas?.addEventListener?.('webglcontextrestored', () => { shadowInited = false; shadowLit = false; stale = true; });
+  onDeviceLost?.(() => { shadowInited = false; shadowLit = false; stale = true; });
 
   let curCfg = null;
   let sim = null;
@@ -88,9 +90,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   function showTrails() {
     track.meta.t0 = (Math.floor(sim.steps / (SAMPLE * sim.sub)) - N + 1) * SAMPLE * STEP;
     uniforms.uT.value = sim.t;
+    const drawCount = Math.max(count - 1, 0) * 6;
     trails.forEach((m, i) => {
+      m.visible = drawCount > 0;
       fillTrail(m.geometry, track, i);
-      m.geometry.setDrawRange((N - count) * 6, Math.max(count - 1, 0) * 6);
+      m.geometry.setDrawRange((N - count) * 6, drawCount);
     });
   }
 
@@ -407,6 +411,12 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       });
     },
     debug: {
+      THREE,
+      renderer,
+      scene,
+      camera,
+      backend: backendInfo,
+      gpuSync,
       get sim() { return sim; },
       get config() { return curCfg; },
       get ground() { return ground; },
