@@ -325,17 +325,25 @@ async function loadLut() {
 }
 
 // 太陽本體的擺放距離：地形是半寬 6.7 km 的方形，自由視角站在一角看對角最遠 19.0 km，球面最近點須在此之外；
-// 三顆依真實遠近（視半徑大者近）分層。深度寫在最遠處，不受 camera.far 限制
+// 三顆依真實遠近分層。深度寫在最遠處，不受 camera.far 限制
 const SUN_DISTANCES = [24000, 36000, 48000];
 
 // 飛星：太陽遠到看不見外層氣體時，只剩一個亮核（原著設定）。距離（模擬單位）由 FLY_NEAR 到 FLY_FAR 之間，畫出的視半徑
-// 由真實值平滑縮到 CORE（1080p、14 mm 鏡頭下直徑約 3 px）；照度、溫度與天空仍用真實值
+// 由真實值平滑縮到 CORE（1080p、14 mm 鏡頭下直徑約 3 px）；照度、溫度與天空仍用真實值。
+// 即時推演的 state 帶有真實距離 dist（太陽半徑隨質量改變，不能由視半徑反推）；影片資料沒有這個欄位，三顆太陽半徑都是 R_SUN，由視半徑反推
 const R_SUN = 0.02, FLY_NEAR = 1.0, FLY_FAR = 1.6;   // R_SUN 同 sim/sky.py；FLY_NEAR 同 simulate.py 的 R_FAR
 const CORE = THREE.MathUtils.degToRad(0.09);
-const flying = (ang) => THREE.MathUtils.smoothstep(R_SUN / Math.sin(ang), FLY_NEAR, FLY_FAR);
-export function drawnRadius(ang) {
-  return ang * Math.pow(CORE / ang, flying(ang));   // 對數內插：每段距離縮小的比例均勻
+// 真實視半徑大於 GIANT 的太陽是巨日（同紀元判定），不縮小：質量約 6.3 以上時，起點由 FLY_NEAR 延到視半徑降為 GIANT 的距離，終點等比例延後
+const GIANT = THREE.MathUtils.degToRad(5);
+const flying = (ang, dist = R_SUN / Math.sin(ang)) => {
+  const from = Math.max(1, dist * Math.sin(ang) / Math.sin(GIANT) / FLY_NEAR);
+  return THREE.MathUtils.smoothstep(dist, FLY_NEAR * from, FLY_FAR * from);
+};
+export function drawnRadius(ang, dist) {
+  return ang * Math.pow(CORE / ang, flying(ang, dist));   // 對數內插：每段距離縮小的比例均勻
 }
+// 第 k 顆太陽是否比第 i 顆近（同距離時編號小的算近）。半徑都相同時視半徑大者就是近者
+const isNearer = ({ ang, dist }, k, i) => (dist ? dist[k] < dist[i] : ang[k] > ang[i]) || ((dist ?? ang)[k] === (dist ?? ang)[i] && k < i);
 
 // 極寒大氣凝結塌縮（相對密度 0.24~1.0）：深度冰封（temp < -0.82）時大氣漸趨稀薄，散射、氣輝與空氣透視同步衰減
 export function atmoDensity(temp) {
@@ -382,6 +390,7 @@ export class Sky {
 
   async init(meta) {
     this.meta = meta;
+    this.spin = meta.spin;
     const lut = await loadLut();
     const mk = (camView) => new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: SKY_GLSL, side: THREE.BackSide, depthWrite: false,
@@ -436,18 +445,21 @@ export class Sky {
     });
   }
 
+  // 觀測者的自轉角速度與緯度 { omega, lat }，須與計算太陽方位的 horizon() 相同，星空才會固定在慣性座標；null = 場景資料的觀測者
+  setSpin(spin) { this.spin = spin ?? this.meta.spin; }
+
   update(state, camera) {
-    const u = this.domeMat.uniforms;
-    starMatrix(this.meta.spin, state.t, u.uStarRot.value);
+    const u = this.domeMat.uniforms, drawn = [0, 1, 2].map((i) => drawnRadius(state.ang[i], state.dist?.[i]));
+    starMatrix(this.spin, state.t, u.uStarRot.value);
     for (let i = 0; i < 3; i++) {
       u.uSunDir.value[i].copy(state.sunDir[i]);
       u.uSunGain.value[i] = this.meta.sky_gain * Math.min(state.flux[i], 60);
-      u.uSunFly.value[i] = flying(state.ang[i]);
-      const nearer = [0, 1, 2].filter((k) => state.ang[k] > state.ang[i] || (state.ang[k] === state.ang[i] && k < i));
-      const D = SUN_DISTANCES[nearer.length], r = D * Math.sin(drawnRadius(state.ang[i]));   // 球的視半徑 = asin(r / D)
+      u.uSunFly.value[i] = flying(state.ang[i], state.dist?.[i]);
+      const nearer = [0, 1, 2].filter((k) => k !== i && isNearer(state, k, i));
+      const D = SUN_DISTANCES[nearer.length], r = D * Math.sin(drawn[i]);   // 球的視半徑 = asin(r / D)
       this.suns[i].material.uniforms.uOcc.value.forEach((v, j) => {
         const k = nearer[j];
-        if (k === undefined) v.set(0, 0, 0, 2); else v.set(...state.sunDir[k], Math.cos(drawnRadius(state.ang[k])));
+        if (k === undefined) v.set(0, 0, 0, 2); else v.set(...state.sunDir[k], Math.cos(drawn[k]));
       });
       this.suns[i].material.uniforms.uSunCenter.value.copy(state.sunDir[i]);
       this.suns[i].position.copy(state.sunDir[i]).multiplyScalar(D).add(camera.position);
@@ -494,7 +506,7 @@ export class Sky {
       const big = THREE.MathUtils.smoothstep(THREE.MathUtils.radToDeg(state.ang[i]), 1.5, 4.5);
       m.uBig.value = big;
       // 飛星縮成幾個像素，亮度提高才不會被暗角與消光壓成普通星點
-      m.uLevel.value = THREE.MathUtils.lerp(THREE.MathUtils.lerp(30, 120, flying(state.ang[i])), 6, big) / exposure;
+      m.uLevel.value = THREE.MathUtils.lerp(THREE.MathUtils.lerp(30, 120, flying(state.ang[i], state.dist?.[i])), 6, big) / exposure;
       m.uT.value = time;
       m.uDustTau.value = dust.sigma * dust.height * 1.5;
       m.uSunAtmo.value = dust.sunAtmo ?? 1;

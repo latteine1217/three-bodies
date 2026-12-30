@@ -112,11 +112,25 @@ const ms = await p.evaluate(() => { const D = window.trisolaris.debug, gl = D.re
   sync(); const t = performance.now(); for (let i = 0; i < 120; i++) D.space.update(300, 1 / 60); sync(); return (performance.now() - t) / 120; });
 check('推演中 1080p ≥ 60 fps', ms < 1000 / 60, `${ms.toFixed(1)} ms/幀（${(1000 / ms).toFixed(0)} fps）`);
 
-// 5b. 每幀步數有上限：質量 10、4×、一幀 100 ms 也不會一次補算 13200 步
-await act('reset'); await fill('mass.0', '10'); await fill('mass.1', '10'); await fill('pos.3.0', '3'); await p.selectOption('#speed', '4'); await act('go');
+// 5b. 每幀步數有上限：兩顆質量 0.02 的太陽接觸距離短，基準步長等分成 14 份；4×、一幀 100 ms 需約 6500 步，只算到上限
+await act('reset'); await fill('mass.0', '0.02'); await fill('mass.1', '0.02'); await fill('pos.3.0', '3'); await p.selectOption('#speed', '4'); await act('go');
 const cap = await p.evaluate(() => { const D = window.trisolaris.debug, s = D.sandbox.sim, n = s.steps; D.space.update(300, 0.1); return { n: s.steps - n, dt: s.dt }; });
 check('每幀步數有上限', cap.n > 1000 && cap.n <= 5001, `${cap.n} 步，步長 ${cap.dt.toExponential(2)}`);
 await p.selectOption('#speed', '1');
+
+// 5c. 太陽相撞：顯示是哪兩顆，天體、時間與地面天象都停住，不能繼續；重置後可再推演
+await act('reset'); await p.click('[data-preset=figure8]');
+for (const [k, x] of [['pos.0', [-0.2, 0, 0]], ['pos.1', [0.2, 0, 0]], ['pos.2', [0, 3, 0]], ['pos.3', [0, -2, 0]], ['vel.0', [0, 0, 0]], ['vel.1', [0, 0, 0]]]) for (let i = 0; i < 3; i++) await fill(`${k}.${i}`, String(x[i]));
+await act('go'); await p.evaluate(() => window.trisolaris.debug.sandbox.advance(1)); await settle(300);
+const frozen = () => p.evaluate(() => { const S = window.trisolaris.debug.sandbox; return { hit: S.sim.collision, t: S.sim.t, mode: S.mode, sky: JSON.stringify([S.live.sun, S.live.el]), off: document.querySelector('#sandbox [data-act=go]').disabled }; });
+const h1 = await frozen(), hu = await ui();
+await p.keyboard.press('KeyP'); await p.keyboard.press('KeyV'); await settle(600);
+const h2 = await frozen(), hg = await ui();
+await p.keyboard.press('KeyV'); await settle(300);
+check('太陽相撞：顯示並停住，天空不再前進', h1.hit?.i === 0 && h1.hit.j === 1 && h1.off && h1.mode === 'pause' && JSON.stringify(h1) === JSON.stringify(h2) && [hu, hg].every((u) => u.era === '太陽 A 與太陽 B 相撞，推演停止'), `t = ${h1.t.toFixed(3)}｜${hu.era}｜${hg.era}`);
+await act('reset'); await p.click('[data-preset=figure8]'); await act('go'); await settle(400);
+const again = await ui();
+check('相撞後重置可再推演', again.mode === 'run' && again.t > 0, `t = ${again.t.toFixed(3)}`);
 
 // 6. 沙盒內質心漂移、轉動並縮放鏡頭、切換跟隨後直接離開
 const followText = () => p.textContent('#follow'), camAt = () => p.evaluate(() => window.trisolaris.debug.space.camera.position.toArray()), gap = (a, c) => Math.hypot(...a.map((x, i) => x - c[i]));

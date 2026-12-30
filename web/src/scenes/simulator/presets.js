@@ -95,21 +95,22 @@ function presetBinaryDistant() {
   const mA = 1.0, mB = 0.85, mC = 0.45, M12 = mA + mB, Mtot = M12 + mC;
   const dIn = 1.15, dOut = 3.4;
   const vIn = Math.sqrt(M12 / dIn), vOut = Math.sqrt(Mtot / dOut);
-  const com12X = -(mC / Mtot) * dOut, com12Vy = -(mC / Mtot) * vOut;
-  const cX = (M12 / Mtot) * dOut, cVy = (M12 / Mtot) * vOut;
+  const com12X = -(mC / Mtot) * dOut, cX = (M12 / Mtot) * dOut;
   const tilt = 12 * DEG;
+  // 遠星與雙星質心的速度沿同一傾斜方向反向分攤，總動量為 0
+  const [com12V, cV] = [-(mC / Mtot) * vOut, (M12 / Mtot) * vOut].map((v) => [0, v * Math.cos(tilt), v * Math.sin(tilt)]);
   const pos = [
     [com12X - (mB / M12) * dIn, 0, 0],
     [com12X + (mA / M12) * dIn, 0, 0],
     [cX, 0, 0],
   ];
   const vel = [
-    [0, com12Vy - (mB / M12) * vIn, 0],
-    [0, com12Vy + (mA / M12) * vIn, 0],
-    [0, cVy * Math.cos(tilt), cVy * Math.sin(tilt)],
+    [0, com12V[1] - (mB / M12) * vIn, com12V[2]],
+    [0, com12V[1] + (mA / M12) * vIn, com12V[2]],
+    cV,
   ];
   const mass = [mA, mB, mC];
-  const q = planetAround(pos, vel, mass, 0, 0.34, 1.1, 0.06);
+  const q = planetAround(pos, vel, mass, 0, 0.25, 1.1, 0.06);   // 此雙星的 S 型軌道穩定上限約 0.33（Holman & Wiegert 1999）
   return {
     init: { mass, temp: [6200, 4800, 3400], pos: [...pos, q.p], vel: [...vel, q.v] },
     params: { ...DEFAULTS, containR: 4.5 },
@@ -190,24 +191,29 @@ export function parseSimInput(raw) {
   }
   return {
     ...base,
+    params: { ...base.params, collide: raw.collide ?? DEFAULTS.collide },
     observer: { spinScale, latDeg },
     errors,
   };
 }
 
-const round = (x) => +Number(x).toFixed(5);
+// 預設組態的 collide；不認得的名稱（含自訂初值的 null）為預設值
+const presetCollide = (id) => PRESETS.find((p) => p.id === id)?.make().params.collide ?? DEFAULTS.collide;
 
-// 精簡 JSON／URL hash 序列化（避免不必要的長浮點字串）
+// 精簡 JSON／URL hash 序列化。軌道是混沌的，影響軌道的數值一律輸出完整 double（JS 數字轉字串可無損往返）
+// collide 為 true 時省略；只有預設名稱會讓解碼端還原成 false 時才必須寫出
 export function serializeConfig({ init, params, observer = DEFAULT_OBSERVER, preset = null }) {
+  const collide = params.collide ?? DEFAULTS.collide;
   return {
     v: 1,
     ...(preset ? { preset } : {}),
-    m: init.mass.map(round),
+    m: [...init.mass],
     T: init.temp.map((x) => Math.round(x)),
-    p: init.pos.map((r) => r.map(round)),
-    u: init.vel.map((r) => r.map(round)),
-    c: params.contain ? [round(params.containR), round(params.containK), round(params.containDamp)] : 0,
-    o: [round(observer.spinScale ?? 1), round(observer.latDeg ?? 25)],
+    p: init.pos.map((r) => [...r]),
+    u: init.vel.map((r) => [...r]),
+    c: params.contain ? [params.containR, params.containK, params.containDamp] : 0,
+    o: [observer.spinScale ?? 1, observer.latDeg ?? 25],
+    ...(collide && presetCollide(preset) ? {} : { collide }),
   };
 }
 
@@ -232,6 +238,8 @@ export function deserializeConfig(obj) {
     containDamp,
     spinScale,
     latDeg,
+    // 沒有 collide 欄位的連結（舊版或判定碰撞）：由預設名稱還原
+    collide: typeof obj.collide === 'boolean' ? obj.collide : presetCollide(obj.preset),
   });
   return { ...parsed, preset: typeof obj.preset === 'string' ? obj.preset : null };
 }

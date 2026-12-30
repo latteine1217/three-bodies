@@ -2,15 +2,15 @@
 import * as THREE from 'three';
 import { NBody, STEP, R_SUN, NAMES, sunRadius, luminosity, blackbody } from '../chaotic_era/nbody.js';
 import { LiveSky, AutoAim, RATE } from '../chaotic_era/live.js';
-import { newState, era as eraGround } from '../chaotic_era/timeline.js';
+import { newState } from '../chaotic_era/timeline.js';
 import {
-  SUN_SCALE, TRAIL, PLANET_COLOR, makeSun, makePlanet, makeLabel, makeTrail, fillTrail, createSpaceStage,
+  SUN_SCALE, TRAIL, PLANET_COLOR, makeSun, makePlanet, makeLabel, makeTrail, fillTrail, createSpaceStage, surfaceGain,
 } from '../chaotic_era/space.js';
 import { createGroundWorld, loadGroundMeta } from '../chaotic_era/ground.js';
 import {
   CANONICAL_REF, DEFAULT_OBSERVER, buildPreset, parseSimInput, makeObserver, decodeConfigHash,
 } from './presets.js';
-import { Telemetry, ERA_META } from './telemetry.js';
+import { Telemetry, ERA_META, sunFlux, groundEra, groundTempC, collisionStatus } from './telemetry.js';
 import { createSimulatorUI } from './dashboard.js';
 
 const GROUND_DIR = 'scenes/chaotic_era/';
@@ -63,6 +63,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let shellApi = null;
   let ui = null;
 
+  // broken：推演不能再繼續，原因是數值發散或太陽相撞（sim.collision 有值）。兩者的說明文字不同
+  const refreshDash = () => ui.updateDashboard(telemetry.summary(), running, broken, sim.collision ? collisionStatus(sim.collision) : '');
+
   const recordAt = (k) => {
     for (let i = 0; i < 4; i++) {
       track.data.set([sim.x[i * 3], sim.x[i * 3 + 2], -sim.x[i * 3 + 1]], (k * 4 + i) * 3);
@@ -86,14 +89,19 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     ring.visible = sim.p.contain;
     ring.scale.setScalar(sim.p.containR);
     const u = planet.userData.u;
+    const flux = sunFlux(sim, stars);
     suns.forEach((s, i) => {
-      const f = stars.gain[i] / (sim.sunDistance(i) ** 2);
-      s.userData.gain.value = THREE.MathUtils.clamp(1.25 * Math.pow(f, 0.2), 0.7, 2.2);
       s.userData.time.value = sim.t * 6;
       u.uDir.value[i].copy(s.position).sub(planet.position).normalize();
-      u.uLit.value[i].set(...s.userData.rgb).multiplyScalar(1.6 * Math.pow(Math.min(f, 30), 0.6));
+      u.uLit.value[i].set(...s.userData.rgb).multiplyScalar(1.6 * Math.pow(Math.min(flux[i], 30), 0.6));
     });
     planet.visible = sim.crashed < 0;
+  }
+
+  // 地表場景中隨組態改變的部分：太陽顏色、星空的觀測者
+  function dressGround(g) {
+    g.setSunColors(stars.color);
+    g.setSpin(ref.observer);
   }
 
   function applyConfig({ init, params: p, observer = DEFAULT_OBSERVER, preset = null }, { autoRun = true } = {}) {
@@ -116,20 +124,20 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       color: curCfg.init.temp.map(blackbody),
     };
     ref = { ...CANONICAL_REF, observer: makeObserver(curCfg.observer) };
-    live = new LiveSky(ref);
+    live = new LiveSky(ref, { eclipse: true, trueDist: true });
     live.reset(stars, sim.x, sim.v, 0, null);
     stale = true;
-    if (ground) ground.setSunColors(stars.color);
+    if (ground) dressGround(ground);
 
     suns.forEach((s, i) => {
       const rgb = s.userData.rgb = stars.color[i];
       s.userData.color.value.setRGB(...rgb, THREE.LinearSRGBColorSpace);
       s.userData.setScale(stars.radius[i] / R_SUN);
+      s.userData.gain.value = surfaceGain(curCfg.init.temp[i]);
       trails[i].material.uniforms.uColor.value.setRGB(...rgb, THREE.LinearSRGBColorSpace);
     });
 
-    const f0 = [0, 1, 2].reduce((sum, i) => sum + stars.gain[i] / (sim.sunDistance(i) ** 2), 0);
-    telemetry.reset(f0);
+    telemetry.reset(live.full[0] + live.full[1] + live.full[2]);   // 起始溫度不計日食
     telemetry.step({ sim, stars, h: 0 });
     pose();
     for (let k = 0; k < N; k++) recordAt(k);
@@ -143,9 +151,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     let budget = span < Infinity ? Infinity : MAX_STEPS;
     acc += Math.min(turn, 1e9);
     const h = SAMPLE * STEP;
-    for (let n = Math.round(span / STEP); acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
+    for (let n = Math.round(span / STEP); !broken && acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
       for (let k = 0; k < sim.sub; k++) sim.step();
       if (!sim.x.every(Number.isFinite)) { broken = true; running = false; return; }
+      if (sim.collision) {   // 太陽相撞：停在接觸的瞬間，與數值發散一樣不能繼續
+        broken = true; running = false;
+        telemetry.step({ sim, stars, h: 0 });
+        pose();
+        break;
+      }
       acc -= sim.crashed < 0 ? live.step(sim.x, sim.v, sim.t, STEP) : ref.observer.omega * STEP;
       if (sim.steps % (SAMPLE * sim.sub)) continue;
       track.data.copyWithin(0, 12);
@@ -196,7 +210,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
           camera,
           onProgress: (ratio, label) => ui?.setLoading(true, ratio, label),
         });
-        g.setSunColors(stars.color);
+        dressGround(g);
         ground = g;
         g.player.enableTouch();
         ui.setPlayer(g.player);
@@ -300,24 +314,26 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     dashAcc += dt;
     if (dashAcc >= 0.08 || dt === 0) {
       dashAcc = 0;
-      ui.updateDashboard(telemetry.summary(), running, broken);
+      refreshDash();
     }
   }
 
   function hud() {
     const s = telemetry.latest;
     const eraEl = document.querySelector('#era');
-    if (eraEl) eraEl.style.setProperty('--era-color', ERA_META[s.eraKind]?.color ?? '#e9a45a');
-    if (broken) return { era: '數值發散，請重跑或調整初值', clock: `t = ${sim.t.toFixed(2)}` };
-    const eraText = view === 'ground' && sim.crashed < 0 && !sim.ejected() && s.eraKind !== 'triple'
-      ? eraGround({ t: s.stable ? -1 : 1, ang: live.ang, temp: live.temp, sunDir: live.sun.map(([, y]) => ({ y })) }, 0)
-      : s.eraLabel;
-    const status = running ? '' : '・已暫停';
-    const env = sim.crashed >= 0 ? '' : `地表 ${Math.round(s.tempC)} °C　照度 ${s.flux.toFixed(2)}×`;
+    const onGround = view === 'ground';
+    const { eraKind, eraLabel } = sim.collision ? { eraKind: 'collision', eraLabel: collisionStatus(sim.collision) } : onGround ? groundEra(s, live) : s;
+    if (eraEl) eraEl.style.setProperty('--era-color', ERA_META[eraKind]?.color ?? '#e9a45a');
+    if (broken && !sim.collision) return { era: '數值發散，請重跑或調整初值', clock: `t = ${sim.t.toFixed(2)}` };
+    const status = sim.collision || running ? '' : '・已暫停';
+    // 地面：站在這裡的溫度（含日夜與緯度）與地平面實際受照（夜裡為 0）；太空：全球平均與行星軌道處的照度。兩種照度單位相同（恆紀元軌道處 = 1）
+    const env = sim.crashed >= 0 ? ''
+      : onGround ? `當地 ${Math.round(groundTempC(live))} °C　地面受照 ${live.ground.toFixed(2)}×`
+        : `全球平均 ${Math.round(s.tempC)} °C　照度 ${s.flux.toFixed(2)}×`;
     return {
-      era: eraText,
+      era: eraLabel,
       clock: `模擬時間 t = ${sim.t.toFixed(2)}${status}`,
-      readout: env,
+      readout: onGround ? env : `${env}${env && '\n'}太陽與行星為放大顯示`,
     };
   }
 
@@ -354,11 +370,12 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       get sim() { return sim; },
       get config() { return curCfg; },
       get ground() { return ground; },
+      groundState,
       get view() { return view; },
       get running() { return running; },
       stage,
       telemetry,
-      advance: (span) => { runSteps(Infinity, span); pose(); ui.updateDashboard(telemetry.summary(), running, broken); },
+      advance: (span) => { runSteps(Infinity, span); pose(); refreshDash(); },
       selectPreset: (id) => { const p = buildPreset(id); applyConfig({ ...p, preset: p.id }, { autoRun: true }); },
       ensureGround,
     },

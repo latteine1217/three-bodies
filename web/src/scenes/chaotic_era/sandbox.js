@@ -164,6 +164,7 @@ export function createSandbox({ space, tl }) {
     for (let n = Math.round(span / STEP); acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
       for (let k = 0; k < sim.sub; k++) sim.step();
       if (!sim.x.every(Number.isFinite)) { broken = true; setMode('pause'); return; }
+      if (sim.collision) { broken = true; pose(); setMode('pause'); break; }   // 太陽相撞：天體與天空都停在這一刻，只能重置
       // 三體星墜毀後地面停在最後一刻的天象，太空視角仍以自轉的速率繼續
       acc -= sim.crashed < 0 ? live.step(sim.x, sim.v, t0 + sim.t, STEP) : ref.observer.omega * STEP;
       if (sim.steps % (SAMPLE * sim.sub)) continue;
@@ -238,6 +239,7 @@ export function createSandbox({ space, tl }) {
   function hud(onGround = false) {
     if (mode === 'edit') return onGround ? { era: '設定初始條件', clock: '畫面為推演起點的天空' } : { era: '設定初始條件', clock: `箭頭＝速度，細圈＝收束半徑，太陽大小放大 ${SUN_SCALE} 倍` };
     const clock = `推演時間 t = ${sim.t.toFixed(2)}${mode === 'pause' ? '・已暫停' : ''}`;
+    if (sim.collision) return { era: `${NAMES[sim.collision.i]} 與${NAMES[sim.collision.j]} 相撞，推演停止`, clock: `推演時間 t = ${sim.t.toFixed(2)}` };
     if (broken) return { era: '數值發散，請重置並調整輸入', clock };
     const T = T_NORMAL * Math.pow(heat, 0.25), total = flux[0] + flux[1] + flux[2], crashed = sim.crashed >= 0;
     const stable = held >= HOLD && T > HABITABLE[0] && T < HABITABLE[1];
