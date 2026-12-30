@@ -1,9 +1,11 @@
 // 三體模擬器瀏覽器整合測試：選單入口、太空即時啟動（不預載地表）、預設切換、儀表板圖表與分頁、輸入驗證、分享連結還原、按需載入地表與行動端響應式版面。
 // 用法：node scripts/test_simulator_ui.mjs [截圖輸出資料夾]（需 dev server；HC_URL 可指定位址）
+// 測部署版（build:deploy 的輸出，只有模擬器）時加環境變數 DEPLOY=1：第 1 段改為檢查首頁直接進入模擬器、沒有選單。
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 
 const BASE = process.env.HC_URL ?? 'http://localhost:5173';
+const DEPLOY = process.env.DEPLOY === '1';
 const OUT = process.argv[2];
 if (OUT) fs.mkdirSync(OUT, { recursive: true });
 
@@ -24,16 +26,29 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
 
-// 1. 選單頁：三體模擬器列在第一項
-await page.goto(BASE + '/');
-await page.waitForSelector('#menu li a');
-const menuItems = await page.evaluate(() => [...document.querySelectorAll('#menu li a')].map((a) => ({
-  href: a.getAttribute('href'),
-  title: a.querySelector('b')?.textContent,
-})));
-check('選單第一項為三體模擬器', menuItems[0]?.href === '?scene=simulator' && menuItems[0]?.title === '三體模擬器',
-  menuItems.map((m) => m.title).join(' / '));
-if (OUT) await page.screenshot({ path: `${OUT}/menu.png` });
+// 1. 首頁。部署版：直接進入模擬器，舊的電影版連結也是；dev：選單第一項為三體模擬器
+if (DEPLOY) {
+  for (const q of ['', '?scene=chaotic_era']) {
+    await page.goto(`${BASE}/${q}`);
+    await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 60000 });
+    const home = await page.evaluate(() => ({
+      simulator: document.body.classList.contains('simulator'),
+      menu: getComputedStyle(document.querySelector('#menu')).display,
+      back: getComputedStyle(document.querySelector('#sim-back')).display,
+    }));
+    check(`部署版 /${q} 直接進入模擬器，沒有選單`, home.simulator && home.menu === 'none' && home.back === 'none', JSON.stringify(home));
+  }
+} else {
+  await page.goto(BASE + '/');
+  await page.waitForSelector('#menu li a');
+  const menuItems = await page.evaluate(() => [...document.querySelectorAll('#menu li a')].map((a) => ({
+    href: a.getAttribute('href'),
+    title: a.querySelector('b')?.textContent,
+  })));
+  check('選單第一項為三體模擬器', menuItems[0]?.href === '?scene=simulator' && menuItems[0]?.title === '三體模擬器',
+    menuItems.map((m) => m.title).join(' / '));
+  if (OUT) await page.screenshot({ path: `${OUT}/menu.png` });
+}
 
 // 2. 啟動模擬器：直接進運行中太空視角，且未預載地表素材
 const groundRequests = [];
