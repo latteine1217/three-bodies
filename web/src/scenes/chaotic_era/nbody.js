@@ -15,6 +15,9 @@ const STEP_RATIO = 0.02;
 const MAX_SUB = 16;              // 極小質量的太陽半徑極小，等分超過此數時改用自適應步長，不讓整段推演都付最密步長的代價
 // 自適應時每個基準步長最多的內部步數。1×、60 fps 每幀 20 個基準步長，因此內部步數不超過 5000
 const MAX_INNER = 250;
+// 點質量模式的能量漂移上限，超過即數值失效。量測（19 組週期解各 40 週期）：維持週期軌道時 ≤ 2e-7，偏離後未失效的最大 1.4e-5；
+// 交會近到步長下限解析不了時，一步就跳到 7e-4 以上，之後的軌道沒有意義
+export const DRIFT_LIMIT = 1e-4;
 const PAIRS = [[0, 1], [0, 2], [1, 2]];
 const BURN = 1.75;               // 行星距太陽小於 1.75 倍半徑視為墜毀（simulate.py：R_BURN 0.035 / R_SUN 0.02）
 const R_LEAVE = 3;               // 離質心超過此距離（simulate.py 的 R_VIEW）且未受束縛、仍向外 → 被甩出
@@ -167,6 +170,9 @@ export class NBody {
 
   // 相對能量漂移：扣掉阻尼帶走的部分，剩下的是積分誤差
   drift() { return (this.energy() + this.dissipated - this.E0) / this.scale; }
+
+  // 點質量模式是否已數值失效。由呼叫端檢查並停止推演（step() 仍會前進）；判定碰撞時太陽在接觸前就停住，不會發生
+  imprecise() { return !this.p.collide && Math.abs(this.drift()) > DRIFT_LIMIT; }
 
   // 三顆太陽到質心的距離
   radii() {

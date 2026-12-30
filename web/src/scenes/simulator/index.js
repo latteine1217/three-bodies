@@ -10,7 +10,7 @@ import { createGroundWorld, loadGroundMeta } from '../chaotic_era/ground.js';
 import {
   CANONICAL_REF, DEFAULT_OBSERVER, buildPreset, parseSimInput, makeObserver, decodeConfigHash,
 } from './presets.js';
-import { Telemetry, ERA_META, sunFlux, groundEra, groundTempC, collisionStatus } from './telemetry.js';
+import { Telemetry, ERA_META, sunFlux, groundEra, groundTempC, collisionStatus, IMPRECISE_STATUS } from './telemetry.js';
 import { createSimulatorUI } from './dashboard.js';
 
 const GROUND_DIR = 'scenes/chaotic_era/';
@@ -77,8 +77,10 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   let shellApi = null;
   let ui = null;
 
-  // broken：推演不能再繼續，原因是數值發散或太陽相撞（sim.collision 有值）。兩者的說明文字不同
-  const refreshDash = () => ui.updateDashboard(telemetry.summary(), running, broken, sim.collision ? collisionStatus(sim.collision) : '');
+  // broken：推演不能再繼續。原因是太陽相撞、點質量模式數值失效（兩者有各自的說明），或出現非有限值（數值發散）
+  const halted = () => (sim.collision ? { eraKind: 'collision', eraLabel: collisionStatus(sim.collision) }
+    : broken && sim.imprecise() ? { eraKind: 'imprecise', eraLabel: IMPRECISE_STATUS } : null);
+  const refreshDash = () => ui.updateDashboard(telemetry.summary(), running, broken, halted()?.eraLabel);
 
   const recordAt = (k) => {
     for (let i = 0; i < 4; i++) {
@@ -168,7 +170,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     for (let n = Math.round(span / STEP); !broken && acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
       for (let k = 0; k < sim.sub; k++) sim.step();
       if (!sim.x.every(Number.isFinite)) { broken = true; running = false; return; }
-      if (sim.collision) {   // 太陽相撞：停在接觸的瞬間，與數值發散一樣不能繼續
+      if (sim.collision || sim.imprecise()) {   // 太陽相撞停在接觸的瞬間；數值失效停在第一個不可信的步。與數值發散一樣不能繼續
         broken = true; running = false;
         telemetry.step({ sim, stars, h: 0 });
         pose();
@@ -362,10 +364,10 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     const s = telemetry.latest;
     const eraEl = document.querySelector('#era');
     const onGround = view === 'ground';
-    const { eraKind, eraLabel } = sim.collision ? { eraKind: 'collision', eraLabel: collisionStatus(sim.collision) } : onGround ? groundEra(s, live) : s;
+    const stop = halted(), { eraKind, eraLabel } = stop ?? (onGround ? groundEra(s, live) : s);
     if (eraEl) eraEl.style.setProperty('--era-color', ERA_META[eraKind]?.color ?? '#e9a45a');
-    if (broken && !sim.collision) return { era: '數值發散，請重跑或調整初值', clock: `t = ${sim.t.toFixed(2)}` };
-    const status = sim.collision || running ? '' : '・已暫停';
+    if (broken && !stop) return { era: '數值發散，請重跑或調整初值', clock: `t = ${sim.t.toFixed(2)}` };
+    const status = stop || running ? '' : '・已暫停';
     // 地面：站在這裡的溫度（含日夜與緯度）與地平面實際受照（夜裡為 0）；太空：全球平均與行星軌道處的照度。兩種照度單位相同（恆紀元軌道處 = 1）
     const env = sim.crashed >= 0 ? ''
       : onGround ? `當地 ${Math.round(groundTempC(live))} °C　地面受照 ${live.ground.toFixed(2)}×`

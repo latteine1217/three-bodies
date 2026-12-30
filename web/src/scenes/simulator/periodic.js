@@ -27,11 +27,13 @@ const aligned = (x, v) => ({ m: [1, 1, 1], x: x.map((a) => [a, 0]), v: v.map((a)
 
 // T：週期。Broucke 的初始條件準到 1e-7，但資料集的週期只準到約 1e-4，T 改用使回歸誤差最小的值，原值留在 T0
 // tol：來源位數不足（速度只有 5～6 位有效數字）時放寬的回歸誤差上限；未填為 1e-6
+// holds：不穩定解在 NBody 中能維持的週期數，即每過一個週期太陽位置誤差仍 ≤ 0.1 的最後一個；之後離開週期軌道是物理上的不穩定，
+//   不是程式錯誤。未填表示推演 40 個週期仍 ≤ 0.1。改積分器或行星後要重量（test_simulator.mjs 會檢查）
 // planet：試驗行星的圓軌道 { host: 繞哪顆太陽（null 為繞整個系統的質心）, a: 半徑, phi: 相位, retro: 逆行 }
 export const PERIODIC = Object.freeze([
   { id: 'figure8', name: '8 字形', en: 'Figure-8', family: '8 字形與蝴蝶', T: 6.3259139829, ...collinear(0.3471168881, 0.5327249454),
     src: 'LL17', at: 'Table S. XVII, I.A.1', stable: true, planet: { host: 0, a: 0.16, phi: 0.3 } },
-  { id: 'butterfly1', name: '蝴蝶 I', en: 'Butterfly I', family: '8 字形與蝴蝶', T: 6.2346748391, ...collinear(0.3068934205, 0.1255065670),
+  { id: 'butterfly1', name: '蝴蝶 I', en: 'Butterfly I', family: '8 字形與蝴蝶', T: 6.2346748391, holds: 37, ...collinear(0.3068934205, 0.1255065670),
     src: 'LL17', at: 'Table S. XVII, I.A.2', planet: { host: null, a: 3, phi: 0.3 } },
   { id: 'butterfly2', name: '蝴蝶 II', en: 'Butterfly II', family: '8 字形與蝴蝶', T: 7.003707, ...collinear(0.392955, 0.097579), tol: 1e-3,
     src: 'SD13', at: 'Table I, I.A.2（6 位數值取自作者圖庫）', planet: { host: null, a: 3, phi: 0.3 } },
@@ -42,18 +44,18 @@ export const PERIODIC = Object.freeze([
     src: 'LL17', at: 'Table S. XXI, I.B.1', stable: true, planet: { host: null, a: 5, phi: 0.3 } },
   { id: 'moth2', name: '飛蛾 II', en: 'Moth II', family: '飛蛾', T: 28.6692709402, ...collinear(0.4391659182, 0.4529676431),
     src: 'LL17', at: 'Table S. XXI, I.B.5', stable: true, planet: { host: null, a: 5, phi: 0.3 } },
-  { id: 'moth3', name: '飛蛾 III', en: 'Moth III', family: '飛蛾', T: 25.8392363356, ...collinear(0.3834435199, 0.3773636946),
+  { id: 'moth3', name: '飛蛾 III', en: 'Moth III', family: '飛蛾', T: 25.8392363356, holds: 31, ...collinear(0.3834435199, 0.3773636946),
     src: 'LL17', at: 'Table S. XXI, I.B.6', planet: { host: null, a: 3.5, phi: 0.3 } },
 
-  { id: 'goggles', name: '護目鏡', en: 'Goggles', family: '其他零角動量解', T: 10.4648495256, ...collinear(0.0833000718, 0.1278892555),
+  { id: 'goggles', name: '護目鏡', en: 'Goggles', family: '其他零角動量解', T: 10.4648495256, holds: 6, ...collinear(0.0833000718, 0.1278892555),
     src: 'LL17', at: 'Table S. XXI, I.B.3', planet: { host: null, a: 3.5, phi: 0.3 } },
   { id: 'dragonfly', name: '蜻蜓', en: 'Dragonfly', family: '其他零角動量解', T: 21.2723373956, ...collinear(0.0805842255, 0.5888360898),
     src: 'LL17', at: 'Table S. XXI, I.B.4', planet: { host: 2, a: 0.16, phi: 0.3 } },
   { id: 'bumblebee', name: '熊蜂', en: 'Bumblebee', family: '其他零角動量解', T: 63.5343529785, ...collinear(0.1842784887, 0.5871881740),
     src: 'LL17', at: 'Table S. XVII, I.A.17', stable: true, planet: { host: 2, a: 0.16, phi: 0.3 } },
-  { id: 'yarn', name: '毛線團', en: 'Yarn', family: '其他零角動量解', T: 55.502421, ...collinear(0.559064, 0.349192), tol: 1e-3,
+  { id: 'yarn', name: '毛線團', en: 'Yarn', family: '其他零角動量解', T: 55.502421, holds: 6, ...collinear(0.559064, 0.349192), tol: 1e-3,
     src: 'SD13', at: 'Table I, II.B.1（6 位數值取自作者圖庫）', planet: { host: null, a: 7, phi: 0.3, retro: true } },
-  { id: 'yinyang1', name: '陰陽', en: 'Yin-Yang I', family: '其他零角動量解', T: 10.9633031497, ...collinear(0.2827020949, 0.3272089716),
+  { id: 'yinyang1', name: '陰陽', en: 'Yin-Yang I', family: '其他零角動量解', T: 10.9633031497, holds: 24, ...collinear(0.2827020949, 0.3272089716),
     src: 'LL17', at: 'Table S. XXV, II.C.1', planet: { host: null, a: 3.5, phi: 0.3 } },
 
   { id: 'broucke_a1', name: 'Broucke A1', en: 'Broucke A 1', family: 'Broucke（有角動量）', T: 6.28318528, T0: 6.283213,
@@ -69,13 +71,14 @@ export const PERIODIC = Object.freeze([
     ...aligned([0.8378824453, -0.5545585011, -0.2833239442], [1.0329242005, -1.8840083393, 0.8510841387]),
     src: 'B75', at: 'R 7', planet: { host: 0, a: 0.3, phi: 0.3, retro: true } },
 
-  { id: 'unequal_a2', name: '不等質量 A2', en: 'I.A.2 (0.5)', family: '不等質量與自由落體', T: 13.9153339459, ...collinear(0.3420307307, 0.1809369236, 0.5),
+  { id: 'unequal_a2', name: '不等質量 A2', en: 'I.A.2 (0.5)', family: '不等質量與自由落體', T: 13.9153339459, holds: 9, ...collinear(0.3420307307, 0.1809369236, 0.5),
     src: 'LJL18', at: 'Table S. I, I.A.2 (0.5)', planet: { host: null, a: 5, phi: 0.3 } },
-  { id: 'unequal_b1', name: '不等質量 B1', en: 'I.B.1 (0.5)', family: '不等質量與自由落體', T: 8.5581422789, ...collinear(0.2374365149, 0.2536896353, 0.5),
+  { id: 'unequal_b1', name: '不等質量 B1', en: 'I.B.1 (0.5)', family: '不等質量與自由落體', T: 8.5581422789, holds: 18, ...collinear(0.2374365149, 0.2536896353, 0.5),
     src: 'LJL18', at: 'Table S. IV, I.B.1 (0.5)', planet: { host: 0, a: 0.1, phi: 0.3, retro: true } },
-  { id: 'freefall27', name: '自由落體 F27', en: 'F27 (1, 0.8, 0.4)', family: '不等質量與自由落體', T: 5.3174336486,
-    m: [1, 0.8, 0.4], x: [[-0.5, 0], [0.5, 0], [0.0839240210, 0.3307729197]], v: [[0, 0], [0, 0], [0, 0]],
-    src: 'LL19', at: 'Table A3, F27 (1, 0.8, 0.4)', planet: { host: null, a: 2.2, phi: 0.3 } },
+  // 該論文 234 組解中，以 NBody 推演維持最久的兩組之一，最近距離（4e-3）較大、離數值極限較遠；多數解 2～3 個週期就偏離
+  { id: 'freefall44', name: '自由落體 F44', en: 'F44 (1, 0.8, 0.4)', family: '不等質量與自由落體', T: 7.0200258193, holds: 4,
+    m: [1, 0.8, 0.4], x: [[-0.5, 0], [0.5, 0], [0.1071012257, 0.1862114119]], v: [[0, 0], [0, 0], [0, 0]],
+    src: 'LL19', at: 'Table A3, F44 (1, 0.8, 0.4)', planet: { host: null, a: 2.5, phi: 0.3 } },
 ]);
 
 // 移到質心座標（自由落體的來源座標質心不在原點），補上 z = 0
