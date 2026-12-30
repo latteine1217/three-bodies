@@ -17,8 +17,10 @@ N = 2048
 CELL = 2 * HALF / N
 R_IN, R_OUT = 0.6, 11000.0  # 放射狀網格半徑數列的首尾
 R_EDGE = 9800.0  # 實際只留到這裡：最遠視距（直徑）要小於最近的太陽球面 19718 m（engine/sky.js；test_ce_sky 核對）
-# 地標座落處（方位角 deg、距離 m、整平半徑 m）：與 build.py 的 build_pyramid / build_pendulums 對應，main 會核對
-PADS = {"pyramid": (220.0, 750.0, 150.0), "pendulums": (120.0, 380.0, 190.0)}
+# 地標座落處（方位角 deg、距離 m、整平半徑 m）：與 build.py 的 build_pyramid / build_pendulums / build_lake 對應
+PADS = {"pyramid": (220.0, 750.0, 150.0), "pendulums": (120.0, 380.0, 190.0), "lake": (237.0, 390.0, 125.0)}
+LAKE = (237.0, 390.0, 118.0, 72.0, 3.2)  # 湖泊（方位 deg、距離 m、長半軸、短半軸、最深 m）
+LAKE_Z = -0.35  # 湖面高程［公尺］（略低於整平岸緣，形成自然淺岸）
 LOW_SUN = (283.0, 26.0, 2.6)  # 日落鏡頭（f1062，太陽仰角 5.4°）的方位、半寬、天際線上限 [deg]
 
 
@@ -96,6 +98,19 @@ def pad_weight(x, y, name):
     return 1 - smooth(np.hypot(x - cx, y - cy), r, r * 1.7)
 
 
+def lake_mask(x, y):
+    """湖盆凹陷權重 0..1（1 = 湖心最深、0 = 岸外）：橢圓加低頻雜訊扭曲出自然岸線。"""
+    az, d, rx, ry, _ = LAKE
+    cx, cy = d * math.sin(math.radians(az)), d * math.cos(math.radians(az))
+    dx, dy = x - cx, y - cy
+    ang = math.radians(-az + 22.0)  # 長軸略斜橫跨鏡頭視線，水面展面較寬
+    ca, sa = math.cos(ang), math.sin(ang)
+    u = dx * ca - dy * sa + 16.0 * fbm(x, y, 85, 3, 2)
+    v = dx * sa + dy * ca + 12.0 * fbm(x, y, 85, 3, 4)
+    rr = np.hypot(u / rx, v / ry)
+    return 1 - smooth(rr, 0.62, 1.06)
+
+
 def limit_skyline(z, r, az, cap_deg):
     """自原點（鏡頭都在 4 m 內）看出去的仰角不超過 cap_deg：超過的部分柔和壓縮，稜線起伏仍在。"""
     lim = 1.0 + r * np.tan(np.radians(cap_deg))
@@ -143,7 +158,7 @@ def hills(x, y):
     st = terrace(z + 1.5 * fbm(x, y, 60, 3, 3), 5.5, 4)
     z = z * 0.35 + st * 0.65
     cap = 5.6 - 3.0 * sun_gap(az)
-    for name, half, c in (("pyramid", 11.0, 0.35), ("pendulums", 24.0, 0.6)):  # 地標前方的視線走廊保持低平
+    for name, half, c in (("pyramid", 11.0, 0.35), ("lake", 14.0, 0.25), ("pendulums", 24.0, 0.6)):  # 地標前方的視線走廊保持低平
         a, d, _ = PADS[name]
         w = (1 - smooth(np.abs(wrap_deg(az - a)), half * 0.7, half * 1.5)) * (1 - smooth(r, d, d * 1.5))
         cap = cap * (1 - w) + c * w
@@ -267,7 +282,8 @@ class Terrain:
         r = np.hypot(x, y)
         edge = smooth(np.maximum(np.abs(x), np.abs(y)), 1150, 1500)
         z = np.where(edge < 1, bspline(self.grid, x, y) * smooth(r, 9, 45), 0.0)
-        return z * (1 - edge) + far_mountains(x, y) * edge + near_detail(x, y)
+        base = z * (1 - edge) + far_mountains(x, y) * edge + near_detail(x, y)
+        return base - LAKE[4] * lake_mask(x, y)
 
     def maps(self, half, n):
         """俯視貼圖 (n, n, 4) uint8：法線 xy、積沙 0..1、凹處遮蔽 0..1（1 = 開闊）。第一軸 = y（北為正）、第二軸 = x。"""

@@ -285,7 +285,137 @@ vec4 triplanar(sampler2D t, vec3 p, vec3 w) {
   }, 'rock');
 }
 
+// C8：巨擺多股粗麻繩（原著第 4 章「一大束繩索」）：粗糙纖維棕褐＋細絞紋凹凸，隨溫度結霜／焦黑
 export function cableMaterial(csm) {
-  const mat = new THREE.MeshStandardMaterial({ color: 0x0d0d0d, metalness: 1, roughness: 0.4 });
-  return hook(mat, csm, () => {}, 'cable');
+  const mat = new THREE.MeshStandardMaterial({ color: 0x4a3826, metalness: 0, roughness: 0.92 });
+  return hook(mat, csm, (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  float rFrost = 0.0;
+  {
+    vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y);
+    float twist = 0.5 + 0.5 * sin(P.z * 14.0 + P.x * 8.0 + fbm(P * 3.0, 3) * 4.0);
+    diffuseColor.rgb *= 0.68 + 0.52 * twist;
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.03, 0.025), hotBand());
+    rFrost = frostCover(P, 0.5, 0.6);
+    diffuseColor.rgb = mix(diffuseColor.rgb, frostCol(P), rFrost);
+  }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, 0.65, rFrost);`);
+  }, 'hemp-rope');
+}
+
+// 金字塔洞門與乾倉門洞深暗石口
+export function portalVoidMaterial(csm) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x0b0908, metalness: 0, roughness: 0.96 });
+  return hook(mat, csm, () => {}, 'portal-void');
+}
+
+// C8：觀星台青銅器（墨子雙殼大銅球、外環與望遠鏡）：暗褐鏽青銅，隨溫度結霜／焦黑
+export function bronzeMaterial(csm) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x4d3d24, metalness: 0.72, roughness: 0.46 });
+  return hook(mat, csm, (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  float bFrost = 0.0;
+  {
+    vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y);
+    float pat = mapr(fbm(P * 0.45, 4), 0.35, 0.72);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.14, 0.24, 0.20), pat * 0.45);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.08, 0.04, 0.03), hotBand() * 0.8);
+    bFrost = frostCover(P, smoothstep(-0.1, 0.85, normalize(vWNormal).y), 0.4);
+    diffuseColor.rgb = mix(diffuseColor.rgb, frostCol(P), bFrost);
+  }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, 0.62, bFrost);`);
+  }, 'bronze-obs');
+}
+
+// C7：隨溫度變化的湖泊（第 4、12 章）：恆紀元是反映天空的晶瑩鏡面水體；嚴寒結成落滿沙塵的暗裂冰面融入荒原；
+// 巨日酷熱蒸發乾涸成龜裂暗泥床（搭配 novel_fx 的雪白水蒸氣雲）
+export function lakeMaterial(csm) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x0e1820, metalness: 0.05, roughness: 0.08 });
+  return hook(mat, csm, (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  float lRough = 0.08, lSpec = 1.0;
+  vec3 lNormal = vec3(0.0, 1.0, 0.0), lEmis = vec3(0.0);
+  {
+    vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y);
+    float ice = smoothstep(-0.22, -0.68, uTemp);
+    float deepIce = smoothstep(-0.55, -1.08, uTemp);
+    float dry = smoothstep(0.22, 0.62, uTemp);
+    float water = (1.0 - ice) * (1.0 - dry);
+    float t = uDust.z * 6.0;
+    // 液態水：深色清澈湖面＋微風細波法線＋強烈天空鏡面反射
+    vec3 waterCol = vec3(0.025, 0.048, 0.068);
+    float w1 = fbm(vec3(P.xy * 0.22 + vec2(t * 0.35, -t * 0.2), t * 0.08), 3);
+    float w2 = fbm(vec3(P.xy * 0.65 - vec2(t * 0.25, t * 0.4), t * 0.12), 3);
+    vec2 rip = vec2(w1 - 0.5, w2 - 0.5) * 0.075 * water;
+    // 冰封湖面：裂冰混合風吹沙塵，極寒時與周圍荒原融為一體
+    float iceN = fbm(P * 0.14, 4);
+    float dustCover = mix(0.32, 0.78, deepIce) * (0.65 + 0.55 * iceN);
+    vec3 iceBase = mix(vec3(0.46, 0.56, 0.66), vec3(0.30, 0.22, 0.16), dustCover);
+    // 酷熱乾涸泥床：暗褐龜裂泥鹼，極高溫裂縫隱約泛紅
+    float mudN = fbm(P * 0.25 + 4.0, 4);
+    float ck = 1.0 - smoothstep(0.0, 0.08, voronoiEdge(P.xy * 0.32 + mudN * 0.5));
+    vec3 dryCol = mix(vec3(0.18, 0.13, 0.09), vec3(0.05, 0.035, 0.03), ck * 0.75);
+    dryCol = mix(dryCol, vec3(0.045, 0.035, 0.03), hotBand() * 0.6);
+    diffuseColor.rgb = mix(mix(waterCol, iceBase, ice), dryCol, dry);
+    lRough = mix(mix(0.06 + 0.05 * w1, mix(0.35, 0.82, dustCover), ice), 0.92, dry);
+    lNormal = normalize(vec3(rip.x, 1.0, rip.y));
+    // 鏡面湖水額外補菲涅耳天空反射（讓低俯角從原點看過去呈「晶瑩閃亮的鏡面」）
+    if (water > 0.01) {
+      vec3 V = normalize(cameraPosition - vWPos);
+      vec3 R = reflect(-V, lNormal);
+      float F = 0.04 + 0.96 * pow(1.0 - clamp(dot(V, lNormal), 0.0, 1.0), 4.0);
+      vec3 refl = textureLod(uSkyCube, vec3(R.x, max(R.y, 0.02), R.z), 0.0).rgb;
+      lEmis += refl * F * water * 0.72;
+    }
+    lEmis += vec3(0.85, 0.14, 0.015) * ck * smoothstep(0.45, 0.85, uTemp) * dry * 1.4;
+  }`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = lRough;')
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(lNormal, 0.0)).xyz);')
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += lEmis;');
+  }, 'lake');
+}
+
+// C9：曠野枯樹（灰褐風化老木，隨溫度結霜／焦黑）
+export function woodMaterial(csm) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x3b2f24, metalness: 0, roughness: 0.92 });
+  return hook(mat, csm, (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  float wFrost = 0.0;
+  {
+    vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y);
+    float bark = fbm(vec3(P.xy * 6.0, P.z * 1.4), 4);
+    diffuseColor.rgb *= 0.65 + 0.75 * bark;
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.025, 0.02), hotBand());
+    wFrost = frostCover(P, smoothstep(-0.1, 0.85, normalize(vWNormal).y), 0.55);
+    diffuseColor.rgb = mix(diffuseColor.rgb, frostCol(P), wFrost);
+  }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, 0.65, wFrost);`);
+  }, 'dead-wood');
+}
+
+// C9：廢棄脫水人皮卷（乾纖維羊皮紙質色調＋細皺紋，隨溫度結霜／焦黑）
+export function dryFiberMaterial(csm) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x7a6248, metalness: 0, roughness: 0.88, side: THREE.DoubleSide });
+  return hook(mat, csm, (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  float fFrost = 0.0;
+  {
+    vec3 P = vec3(vWPos.x, -vWPos.z, vWPos.y);
+    float grain = fbm(P * 8.0, 4);
+    diffuseColor.rgb *= 0.72 + 0.55 * grain;
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.04, 0.03, 0.025), hotBand());
+    fFrost = frostCover(P, smoothstep(0.0, 0.9, abs(normalize(vWNormal).y)), 0.5);
+    diffuseColor.rgb = mix(diffuseColor.rgb, frostCol(P), fFrost);
+  }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, 0.62, fFrost);`);
+  }, 'dry-fiber');
 }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import * as THREE from 'three';
 import * as skyMod from '../src/engine/sky.js';
 import * as timeline from '../src/scenes/chaotic_era/timeline.js';
+import * as novelFx from '../src/scenes/chaotic_era/novel_fx.js';
 
 globalThis.fetch = async (url) => {   // public/ 下的檔案改由磁碟讀取
   const b = fs.readFileSync(new URL(`../public/${url}`, import.meta.url));
@@ -86,6 +87,16 @@ check('星星依總照度淡出', s0 === 8 && s3 > 0.8 * s0 && s15 === 0, `照�
   const r0 = skyMod.refractLift(0), r5 = skyMod.refractLift(rad(5)), r20 = skyMod.refractLift(rad(20));
   check('地平線大氣折射壓扁曲線', r0 > r5 && r5 > 0 && r20 === 0,
     `0° / 5° / 20° → ${deg(r0).toFixed(2)}° / ${deg(r5).toFixed(2)}° / ${deg(r20).toFixed(2)}°`);
+  // 3c. 原著細節（C1 巨擺同步、C2 三階段降雪、C4 恆紀元篝火、C7 湖泊蒸汽、C6/C8 地標匯出）
+  check('C1 巨擺完全同步', tl.meta.pendulum.phase_step === 0, `phase_step = ${tl.meta.pendulum.phase_step}`);
+  const sw0 = novelFx.snowWeights(0), swW = novelFx.snowWeights(-0.60), swD = novelFx.snowWeights(-0.90), swM = novelFx.snowWeights(-1.08), swV = novelFx.snowWeights(-1.24);
+  check('C2 三階段極寒降雪曲線', sw0.total === 0 && swW.water > 0.8 && swD.dryIce > 0.8 && swM.mica > 0.8 && swV.mica < 0.3,
+    `水雪 ${swW.water.toFixed(2)} / 乾冰 ${swD.dryIce.toFixed(2)} / 氧氮 ${swM.mica.toFixed(2)} / 極寒衰減 ${swV.mica.toFixed(2)}`);
+  const cfSt = novelFx.campfireStrength(10.0, tl.meta.stable_end, 1.0), cfCh = novelFx.campfireStrength(12.0, tl.meta.stable_end, 1.0), cfDay = novelFx.campfireStrength(10.0, tl.meta.stable_end, 0.0);
+  check('C4 恆紀元夜篝火曲線', cfSt > 0.9 && cfCh === 0 && cfDay === 0, `恆紀元夜 ${cfSt.toFixed(2)} / 亂紀元夜 ${cfCh} / 白晝 ${cfDay}`);
+  check('C7 湖泊蒸汽曲線', novelFx.steamStrength(0) === 0 && novelFx.steamStrength(0.7) === 1, `T=0→${novelFx.steamStrength(0)} / T=0.7→${novelFx.steamStrength(0.7)}`);
+  check('C6/C7/C8 原著地標匯出', tl.meta.novel?.torches?.length === 2 && tl.meta.novel?.campfires?.length >= 30 && !!tl.meta.novel?.lake,
+    `火炬 ${tl.meta.novel?.torches?.length}、篝火 ${tl.meta.novel?.campfires?.length}、湖泊 ${!!tl.meta.novel?.lake}`);
 }
 
 // 4. 介面文字（index.js 的 hud 直接用 hudText）

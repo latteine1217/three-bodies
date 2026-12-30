@@ -36,9 +36,9 @@ def export_rocks():
     return export_instances("Ground", OUT, "rocks", "Rock")
 
 
-def export_maps():
+def export_maps(ter=None):
     """地形俯視貼圖與龜裂網。高度場是確定性的，重算即與 .blend 內的網格一致。"""
-    ter = bp.terrain.Terrain()
+    ter = ter or bp.terrain.Terrain()
     maps = [ter.maps(half, 2048) for half in MAP_HALF] + [bp.terrain.crack_map(2048)]
     np.stack(maps).tofile(OUT / "terrain_maps.bin")
     print(f"=== terrain_maps.bin {len(maps)} layers ===")
@@ -51,7 +51,8 @@ def export_glb():
             o.animation_data_clear()
             o.rotation_euler = (0, 0, 0)
     bpy.context.scene.frame_set(1)
-    keep = ("Ground", "Pyramid", "Tower", "Plinth", "Capital", "Beam", "Rope", "Bob", "Pendulums", "Pivot")
+    keep = ("Ground", "Pyramid", "Bronze", "Dryhouse", "Lake", "Tower", "Plinth", "Capital", "Beam",
+            "Bollard", "Rope", "Bob", "Pendulums", "Pivot", "Props", "DeadTree", "Dehydrated")
     for o in bpy.data.objects:
         o.select_set(o.name.startswith(keep))
     t0 = time.time()
@@ -63,7 +64,39 @@ def export_glb():
     print(f"=== scene.glb {path.stat().st_size / 1e6:.1f} MB ({time.time() - t0:.1f} s) ===")
 
 
-def export_timeline(rock_counts, data="frames"):
+def _landmarks_meta(ter):
+    """匯出金字塔洞門火炬、湖泊中心與恆紀元平原篝火座標（three.js 世界座標），與地形高度精確對齊。"""
+    from mathutils import Vector
+    pyr = bpy.data.objects["Pyramid"]
+    torches = [to3(pyr.matrix_world @ Vector(p)) for p in bp.PYRAMID_TORCHES_LOCAL]
+    az_d, dist, rx, ry, _ = bp.terrain.LAKE
+    az = bp.math.radians(az_d)
+    lx, ly = dist * bp.math.sin(az), dist * bp.math.cos(az)
+    lake = {"center": to3(Vector((lx, ly, bp.terrain.LAKE_Z))), "rx": rx, "ry": ry}
+    # 恆紀元平原篝火：散布在金字塔前緣、乾倉與湖岸周邊（排除湖盆內），讓恆紀元夜裡遠處點點燈火、進亂紀元熄滅
+    rng = np.random.default_rng(137)
+    fires = []
+    # 幾處聚集點：金字塔腳下、各乾倉旁、湖岸聚落
+    clusters = [(220.0, 620.0, 10, 75.0), (232.0, 515.0, 8, 55.0), (242.0, 580.0, 8, 65.0),
+                (207.0, 640.0, 7, 65.0), (253.0, 440.0, 7, 60.0), (118.0, 310.0, 6, 55.0)]
+    for caz_d, cd, n, spread in clusters:
+        caz = bp.math.radians(caz_d)
+        cx, cy = cd * bp.math.sin(caz), cd * bp.math.cos(caz)
+        for _ in range(n * 3):
+            if len([f for f in fires]) >= 46:
+                break
+            x = cx + float(rng.normal(0, spread))
+            y = cy + float(rng.normal(0, spread))
+            if float(bp.terrain.lake_mask(np.array([x]), np.array([y]))[0]) > 0.05:
+                continue
+            z = float(ter.height(np.array([x]), np.array([y]))[0])
+            fires.append(to3(Vector((x, y, z + 0.9))))
+            if len(fires) >= sum(c[2] for c in clusters[: clusters.index((caz_d, cd, n, spread)) + 1]):
+                break
+    return {"torches": torches, "lake": lake, "campfires": fires}
+
+
+def export_timeline(rock_counts, ter, data="frames"):
     scene = bpy.context.scene
     sky = dict(np.load(ROOT / "data" / f"{data}_sky.npz"))
     F = len(sky["t"])
@@ -96,7 +129,8 @@ def export_timeline(rock_counts, data="frames"):
         "night_glow": bp.NIGHT_GLOW, "haze_length": bp.HAZE_LENGTH, "sensor_width_mm": cam.data.sensor_width,
         "shots": bp.shot_ranges(F), "rock_counts": rock_counts,
         "terrain_maps": {"half": MAP_HALF, "crack_tile": bp.terrain.CRACK_TILE, "crack_cells": bp.terrain.CRACK_CELLS},
-        "pendulum": {"period_s": 4.0, "amp_deg": 32, "phase_step": 2.1},  # 與 build_pendulums 一致
+        "pendulum": {"period_s": 4.0, "amp_deg": 32, "phase_step": 0.0},  # C1：原著所有巨擺同步擺動
+        "novel": _landmarks_meta(ter),
     }
     path = OUT / "timeline.json"
     path.write_text(json.dumps({"meta": meta, "frames": frames}, separators=(",", ":")))
@@ -105,10 +139,11 @@ def export_timeline(rock_counts, data="frames"):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    ter = bp.terrain.Terrain()
     counts = export_rocks()
-    export_timeline(counts)  # 先取動畫（export_glb 會清掉擺錘動畫）
+    export_timeline(counts, ter)  # 先取動畫（export_glb 會清掉擺錘動畫）
     export_glb()
-    export_maps()
+    export_maps(ter)
     copy_textures()
 
 
