@@ -187,10 +187,6 @@
     #sim-loader .loader-bar { height: 6px; border-radius: 4px; background: #fff2; overflow: hidden; }
     #sim-loader .loader-bar i { display: block; height: 100%; width: 0%; background: #e9a45a; transition: width 0.15s ease-out; }
     #sim-loader .loader-msg { font-size: 12px; opacity: 0.72; font-variant-numeric: tabular-nums; }
-    /* 動態桌布（?wallpaper 或 scripts/build_wallpaper.mjs 的產物，scenes/simulator/wallpaper.js）：只留畫面 */
-    body.wallpaper > :not(#view) { display: none !important; }
-    body.wallpaper #view { transition: none; pointer-events: none; }
-    body.wallpaper { cursor: none; }
     @media (max-width: 900px) {
       body.simulator.sim-panel-open #view-toggle,
       body.simulator.sim-panel-open #sim-top-tools,
@@ -209,23 +205,6 @@
   </style>
 </head>
 <body>
-  <script>
-    if (new URLSearchParams(location.search).has('wallpaper')) document.body.classList.add('wallpaper');
-    // 桌布無人看管：初始化失敗（例如 WebGL 建立失敗）或 WebGL 內容遺失時整頁重載，連續失敗時間隔為 5、15、60、60… 秒。
-    // 寫在這裡而不是模組內，模組本身載入失敗也能重試。次數存在 history.state：重載後仍在；
-    // window.name 不行，WKWebView 重載 file:// 頁面時會清空
-    if (document.body.classList.contains('wallpaper')) {
-      const WAIT = [5, 15, 60];
-      let n = history.state?.wallpaperRetry ?? 0;
-      const wait = () => WAIT[Math.min(n, WAIT.length - 1)];
-      const reload = (sec) => setTimeout(() => { history.replaceState({ wallpaperRetry: n + 1 }, ''); location.reload(); }, sec * 1000);
-      const init = reload(wait());
-      window.wallpaperRetry = {
-        started() { clearTimeout(init); setTimeout(() => { n = 0; history.replaceState(null, ''); }, 60000); },   // 穩定執行一分鐘才歸零
-        lost() { reload(n ? wait() : 1); },   // 第一次遺失通常是偶發，1 秒後就重載
-      };
-    }
-  </script>
   <canvas id="view"></canvas>
   <div id="loading">載入中…</div>
   <div id="menu"><h1>三體</h1><p>選擇場景</p><ul></ul><p class="notice">非官方粉絲作品，與劉慈欣及《三體》版權方無關。</p></div>

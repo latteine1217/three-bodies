@@ -249,7 +249,7 @@
   改用其來源之一 Reusser 的 MIT 整理與原始論文。蝴蝶解等週期解以「點質量示範、忽略碰撞」呈現（使用者未表態，採建議）。第二批（熱模型、可見光效率、第二陰影、天空、三日凌空重搜）未決定。
 - 自由視角改版已併入 `main`（76a8708，未發布到 GitHub Pages）：見歷程「2026-12-30 模擬器地表改為自由視角」。待使用者試走（眼高緩衝的手感）與實體手機確認。
 
-- 動態桌布（`web/src/scenes/simulator/wallpaper*.js`，`npm run build:wallpaper`）已併入 `main`，見歷程「2026-12-30 動態桌布」。待使用者在 Plash 實際確認：加入本機檔案、被視窗遮住時是否停止、CPU 用量。
+- 動態桌布：原生 macOS app（`wallpaper/`），已併入 `main`，見歷程「2026-12-30 動態桌布改為原生 app」。待使用者實際使用確認；播放 CPU 5~6%、記憶體 114 MB 未達目標（3%、80 MB）。
 
 **待使用者決定**
 - 人列計算機電路板版圖與調色是否定案（第 1 階段，預覽在 `renders/tv_preview/board/`）。
@@ -415,6 +415,12 @@
   循環影片（要替換 Apple 空拍影片，非官方做法，且混亂軌道不能無縫循環）。
 - 產物是單一 HTML，JS 內嵌：WKWebView 以 `file://` 開啟時，外部 ES module 會被 CORS 擋下。WKWebView 重載 `file://` 頁面會清空 `window.name`，重試次數因此存在 `history.state`。
 - WKWebView 實測 29.7 fps；CPU（單核心 = 100%）WebContent 13.2%、GPU 程序 11.9%，被完全遮住時約 0%（審查修正前各量一次，非 Plash）。
+
+### 2026-12-30 動態桌布改為原生 app
+- 取代上一節的網頁桌布（程式已移除）。使用者試用 Plash 後認為不好用：操作麻煩，且不覆蓋選單列後方。星球質感加星雲的版本（分支 `agent/wp-look`，未併入）也被否決。
+- 使用者定案：簡潔粒子風（參考 threebodyorbits.com）、預設「餘燼」、其餘 5 組配色放選單；軌道隨機，爆掉就換新的隨機一組；計算量與記憶體降到最低。
+- 改用 Swift 與 Metal，`wallpaper/build.sh` 建置、`wallpaper/test.sh` 測試。CPU 花在系統每秒送出 60 張畫布，不在模擬（模擬 1 小時約 0.36 秒 CPU）；記憶體主要是兩張畫布 44 MB 與 GPU 驅動緩衝約 49 MB。
+  試過無效：自備 IOSurface、Metal 4；半解析度可到 76 MB 但會變糊；30 fps 為 3.9%。
 
 ### 2026-12-30 人列計算機劇照第 1 階段
 - 回歸檢查（2026-12-30，hc-regress）：人列計算機 4 支瀏覽器測試全過（figures 75、interact 82、look 82、render 118）。先前 interact 的 3 項 FAIL 是測試途中主 repo 合併觸發 Vite 重新載入，測試改為偵測重新載入即 ABORT；render bloom 前提改用亂紀元幀 2500（幀 900 在新運鏡下已無巨日）；`lod` phi 0° 在劇照版配色後為 5.1%（原 17.9%，取代「下一步」中的待修項）。人列計算機頁面不顯示太空切換鈕與沙盒按鈕。

@@ -173,8 +173,9 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     uniforms.uT.value = sim.t;
   }
 
-  function stepFrame(dt, sp = +(speedSel?.value || 1)) {
+  function stepFrame(dt) {
     if (running && !broken) {
+      const sp = +(speedSel?.value || 1);
       const wall = Math.min(dt, 0.1) * sp;
       clock += wall;
       runSteps(wall * RATE);
@@ -183,11 +184,6 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   }
 
   const spaceSource = { group, bodies, labels, center, update: stepFrame };
-  if (document.body.classList.contains('wallpaper')) {   // 由 index.html（?wallpaper）或 scripts/build_wallpaper.mjs 加上
-    group.remove(ring);
-    const { createWallpaper } = await import('./wallpaper.js');
-    return createWallpaper({ params, canvas, renderer, stage, source: spaceSource, applyConfig, step: stepFrame, status: () => ({ sim, broken }) });
-  }
   stage.setSource(spaceSource);
 
   // 按需載入三體星寫實地表場景（僅在首次切到地表時觸發）

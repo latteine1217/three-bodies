@@ -1,7 +1,6 @@
 // 互動介面（各場景共用）：時間軸播放、電影鏡頭／自由視角切換、資訊列。
 // 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player、onResize 、view（get／set 'ground'｜'space'：太空／地面視角切換）
 // hold()（回傳 true 時時間軸凍結，P 交給場景處理）與 autoCamera()（自由視角時 #mode 按鈕上的文字，預設「電影鏡頭 (C)」）。
-// start()：場景自帶迴圈、不要共用介面（動態桌布）。
 // freeOnly: true：場景沒有電影鏡頭，地面一律是自由視角（沒有 #mode 按鈕與 C 鍵；第一次的機位由場景呼叫 player.enable 決定）。
 import * as THREE from 'three';
 
@@ -9,7 +8,6 @@ const $ = (s) => document.querySelector(s);
 const FADE_MS = 200;   // 與 index.html 的 #view transition 相同
 
 export function start(sc, { camera, renderer, initialFrame }) {
-  if (sc.start) { sc.start(); return; }
   let frame = initialFrame;
   let playing = true;
   let speed = 1;

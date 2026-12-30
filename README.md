@@ -80,27 +80,35 @@ npx vite                  # 開啟 dev server
 
 ## 動態桌布
 
-把模擬器的太空視角當成 macOS 桌布：沒有任何介面，鏡頭緩慢環繞，行星墜毀、天體被甩出或播放滿 10 分鐘就淡出換下一組起始條件。上限 30 fps，桌布被完全遮住時停止運算。
+macOS 桌布 app：三個亮點拖著細長的軌跡，沿即時推演的三體軌道運行。每次都是新的隨機系統；有天體被甩出或近距交會讓數值不再可信時，淡出並換下一組。畫面在桌面圖示下方，涵蓋每個螢幕（含選單列後方）。需要 macOS 14 以上與 Apple 晶片；建置只需要 Xcode 或 Command Line Tools。
 
-1. 建置（不需要準備素材）：
+```bash
+wallpaper/build.sh
+open wallpaper/build/ThreeBodyWallpaper.app
+```
 
-   ```bash
-   cd web
-   npx -y pnpm@9 install     # 第一次才需要
-   npm run build:wallpaper   # 產出 web/dist-wallpaper/index.html
-   ```
+打開就會顯示，所有操作都在選單列的三體圖示。如果用了會收合選單列圖示的工具，圖示可能在收合區。
 
-   產物是單一檔案，不連網，可直接用瀏覽器開啟預覽。
-2. 用能把網頁設為桌布的 app 開啟它，例如 [Plash](https://sindresorhus.com/plash)：在 Plash 新增網站，選擇本機檔案或資料夾，指到 `web/dist-wallpaper/`。**此步驟尚未在 Plash 實測**，選單名稱以 Plash 的畫面為準；已實測的是以同一種元件（WKWebView）從 `file://` 開啟。
-
-網址可加的參數（選用；Plash 的本機網站能否加參數未實測）：
-
-| 參數 | 作用 |
+| 選單 | 作用 |
 |---|---|
-| `?preset=figure8` | 固定同一組，結束後重播。可用 `chaotic_era`、`figure8`、`moth1`、`butterfly1`、`binary_distant`、`three_suns`、`random`（每次重播都是新的隨機解）；省略時輪播 |
-| `?speed=1` | 推演倍速，0.05~4，預設 0.5 |
+| 暫停／繼續 | 暫停時保留靜止畫面 |
+| 換一組 | 淡出後換一組新的隨機系統 |
+| 配色 | 餘燼（預設）、冰藍、墨金、單色、三色、紙本。立即套用，會記住 |
+| 速度 | 慢、標準、快（0.5、1、2 倍）。會記住 |
+| 登入時啟動 | 預設關閉。開啟前先把 app 移到固定位置（例如「應用程式」），之後不要搬動 |
+| 結束 | 關閉後恢復原本的桌布 |
 
-兩個參數可合用：`?preset=figure8&speed=1`。開發時以 `http://localhost:5173/?scene=simulator&wallpaper` 開啟同一畫面；測試用 `npm run test:wallpaper`。
+跟隨螢幕更新率，上限 60 fps。桌布被遮住或只露出選單列後方、螢幕鎖定、睡眠或低耗電模式時停止推演與繪製，之後從停下的地方繼續。
+
+不開視窗，直接存下一張畫面後結束：
+
+```bash
+wallpaper/build/ThreeBodyWallpaper.app/Contents/MacOS/ThreeBodyWallpaper --snapshot out.png --after 20 --palette 冰藍 --seed 7
+```
+
+`--after` 是播放秒數（預設 0），`--palette` 省略時用目前設定的配色，`--seed` 省略時隨機；同一個種子得到同一組軌道。平常執行時加 `--stats` 會每 10 秒印出幀數與掉幀數。
+
+測試：`wallpaper/test.sh`。
 
 ## 操作：亂紀元與人列計算機共用
 
