@@ -1,5 +1,5 @@
-// 原生 WebGPU 三體星地表場景（對應 scenes/chaotic_era/ground.js）：
-// 完整保留天空與四大氣光學、4 層 CSM 陰影（CSMShadowNode）＋按需更新支援、地形與原著地標、
+// 原生 WebGPU 三體星地表場景：
+// 天空與四大氣光學、4 層 CSM 陰影（CSMShadowNode）＋按需更新支援、地形與原著地標、
 // 散落岩塊實例與落地接觸陰影烘焙、原著動態細節、4× MSAA 後製與第一人稱玩家。
 import * as THREE from 'three/webgpu';
 import {
@@ -117,7 +117,7 @@ export async function loadGroundMetaGPU(dir) {
 }
 
 // 為每個岩塊 chunk 補上 per-instance 的 instanceMatrix 四個欄向量（交錯在同一個緩衝）：落地點 aRock（亂數與落地高度由它算出）
-// 與三個軸 aRockX／Y／Z（世界法線用，見 materials_gpu.js 的 axisNormal），與 WebGL 版讀 instanceMatrix 同式。
+// 與三個軸 aRockX／Y／Z（世界法線用，見 materials_gpu.js 的 axisNormal）。
 // 頂點、索引與 BVH 由同款岩石的所有 chunk 共用，只有這些是各自的
 function attachRockInstanceData(im, matrices, indices) {
   const src = im.geometry, g = new THREE.BufferGeometry();
@@ -256,7 +256,7 @@ export async function createGroundWorldGPU({
   shadowLight.shadow.shadowNode = csmNode;
   // 立即初始化 4 層級聯燈光陣列，使外部與按需陰影更新邏輯在首幀前即可存取 csm.lights
   csmNode._init({ camera, renderer });
-  // CSMShadowNode 會把 bias 乘上層數，WebGL 版的 CSM 四層相同
+  // CSMShadowNode 會把 bias 乘上層數，這裡抵銷，四層才相同
   for (const l of csmNode.lights) {
     l.shadow.bias = shadowLight.shadow.bias;
     l.shadow.normalBias = 0.3;

@@ -1190,7 +1190,7 @@ if (run('look')) {
   check(Math.abs(Math.asin(info.sunY) * 180 / Math.PI - info.elev) < 0.1, `陰影光源（DirectionalLight）與天空、遠景用同一個太陽方向（光源仰角 ${(Math.asin(info.sunY) * 180 / Math.PI).toFixed(2)}°）`);
 
   console.log('=== 後製：bloom 只讓高光泛光、色散極輕 ===');
-  // 門檻以曝光後的值計（UnrealBloomPass 在 tone mapping 前、OutputPass 才乘曝光）：Blender Glare threshold 1.5
+  // 門檻以曝光後的值計（bloom 在 tone mapping 前，輸出時才乘曝光）：Blender Glare threshold 1.5
   check(Math.abs(info.thr - 1.5) < 1e-6, `bloom 門檻（乘上曝光）${info.thr.toFixed(3)}（= 1.5）`);
   check(Math.abs(info.disp - 0.002) < 1e-9, `色散 uDispersion ${info.disp}（0.002 ≈ Blender dispersion 0.004；舊值 0.006 ≈ 0.012）`);
 

@@ -1,7 +1,7 @@
 // 地表畫面的天空狀態（LiveSky.fill 寫入、地表與天空讀取）與二進位素材的讀取。
 import * as THREE from 'three';
 
-// 二進位素材（不進 git、手動複製）：缺檔時 fetch 不會丟錯，長度不對時 WebGL 只給警告並畫出壞貼圖，所以在這裡擋下
+// 二進位素材（不進 git、手動複製）：缺檔時 fetch 不會丟錯，長度不對時可能畫出壞貼圖，所以在這裡擋下
 export async function loadBin(url, bytes) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`載入失敗（HTTP ${r.status}）：${url}`);

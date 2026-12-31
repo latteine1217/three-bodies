@@ -24,7 +24,7 @@ const mulberry = (a) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-// WebGPU 硬體點圖元固定為 1 px，改用 InstancedBufferGeometry 螢幕對齊四邊形維持與 WebGL 一致的星點尺寸與柔邊
+// WebGPU 硬體點圖元固定為 1 px，改用 InstancedBufferGeometry 螢幕對齊四邊形畫出指定的星點尺寸與柔邊
 function makeStarsGPU(uPx) {
   const N = 7000;
   const rnd = mulberry(352143);

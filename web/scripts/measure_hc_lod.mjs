@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { HC_GPU } from './test_hc_util.mjs';
 
 const OUT = process.argv[2] ?? '../.agent-team/shots';
 const TAG = process.argv[3] ?? 'run';
@@ -17,6 +18,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const W = 960, H = 540;
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const page = await b.newPage({ viewport: { width: W, height: H } });
+await page.addInitScript(HC_GPU);
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(e.message));
@@ -24,8 +26,10 @@ await page.goto(`${process.env.HC_URL ?? 'http://localhost:5173/'}?scene=human_c
 await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
 
 const res = await page.evaluate(async ({ W, H }) => {
-  const d = window.trisolaris.debug, THREE = d.THREE, cam = d.camera, gl = d.renderer.getContext();
+  const d = window.trisolaris.debug, THREE = d.THREE, cam = d.camera, gpu = window.__hc;
   window.trisolaris.renderFrame(1);   // 初始化（電影鏡頭第 1 幀），之後鏡頭與 LOD 都手動設定
+  // 第 1 幀正在淡入（曝光 0）且開著錄影景深：還原曝光、關景深，否則畫面全黑或 LOD 的差異被模糊蓋掉
+  d.renderer.toneMappingExposure = d.EXPOSURE; d.dof.enabled = false;
   cam.fov = 60; cam.updateProjectionMatrix();
   const T = 30.0, pixAng = 2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) / H;
   const lodCam = cam.clone();
@@ -34,10 +38,8 @@ const res = await page.evaluate(async ({ W, H }) => {
     setCam(cam, p, at);
     setCam(lodCam, lodP, lodAt);
     d.army.update(lodCam, T, pixAng);
-    d.composer.render();
-    const px = new Uint8Array(W * H * 4);
-    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    return px;
+    gpu.draw();
+    return gpu.read(0, 0, W, H);
   };
   const diff = (a, c) => { let n = 0; for (let i = 0; i < a.length; i += 4)
     if (Math.max(Math.abs(a[i] - c[i]), Math.abs(a[i + 1] - c[i + 1]), Math.abs(a[i + 2] - c[i + 2])) > 25) n++; return n; };

@@ -11,7 +11,6 @@ import { makePostGPU } from '../../engine/post_gpu.js';
 import { Player } from '../../engine/player.js';
 import { createArmy, gridHelpers } from './army.js';
 import { HC_LIGHTS, HcMaterial, LOCAL_LIGHTS_U, SHADOW_U, setSun } from './materials_gpu.js';
-import { makeRenderAccum } from './accum_gpu.js';
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
@@ -141,19 +140,17 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // ---------------------------------------------------------------- 後製、環境光
   const pr = renderer.getPixelRatio();
-  const post = makePostGPU(renderer, scene, camera, W * pr, H * pr, { dof: RECORD });
-  const { composer, lens, bloom, dof } = post;
+  const { composer, lens, bloom, dof, renderAccum } = makePostGPU(renderer, scene, camera, W * pr, H * pr, { dof: RECORD });
   lens.uniforms.uAspect.value = W / H;
   renderer.toneMappingExposure = EXPOSURE;
   // bloom 只讓高光泛光：曝光後 ≥ 1.5（Blender Glare Fog Glow threshold 1.5）——太陽、逆光的沙塵、鼓樓燈火
   bloom.threshold = 1.5 / EXPOSURE;
   bloom.strength = 0.35;
-  // 色散：Blender Lens Distortion dispersion 0.004（LensShader 的 0.006 對應 Blender 0.012）
+  // 色散：Blender Lens Distortion dispersion 0.004（uDispersion 的 0.006 對應 Blender 0.012）
   lens.uniforms.uDispersion.value = 0.002;
   // 對比：近似 AgX Medium High Contrast（見 post_gpu.js）
   lens.uniforms.uContrast.value = 1.26;
   const MB = RECORD ? Math.max(1, Math.round(+(params.get('mb') || 1))) : 1;
-  const renderAccum = post.renderAccum ?? makeRenderAccum(renderer, composer);
 
   // ---------------------------------------------------------------- 開場的暖色側逆光、鼓樓燈火
   // 秦始皇後方（南偏東；Blender 預覽 emperor_rim 的方位）的聚光燈，約 4000 K：勾出冕旒、華蓋流蘇、衛士長戈的

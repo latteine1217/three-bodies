@@ -220,7 +220,7 @@ export function createLabels({ meta }) {
       resize(uiScale(size.y / renderer.getPixelRatio()) * renderer.getPixelRatio());
       shown = layout(camera, size.x, size.y);
       // 直接疊畫到畫布：關掉 tone mapping 與輸出色彩轉換，否則 three 先畫到中間緩衝再整張蓋掉後製結果。
-      // 標籤的顏色都已是 sRGB 編碼值，混色在編碼空間進行（與 WebGL 版畫進 sRGB 畫布相同）
+      // 標籤的顏色都已是 sRGB 編碼值，混色在編碼空間進行
       const { autoClear, toneMapping, outputColorSpace } = renderer;
       renderer.setRenderTarget(null);
       Object.assign(renderer, { autoClear: false, toneMapping: THREE.NoToneMapping, outputColorSpace: THREE.ColorManagement.workingColorSpace });

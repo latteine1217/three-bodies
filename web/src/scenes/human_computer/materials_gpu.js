@@ -1,4 +1,4 @@
-// 人列計算機各受光材質共用的部分（對應 WebGL 版 shaderlib.js 的 hook／FOG 與 army.js 的 fixHaze）：
+// 人列計算機各受光材質共用的部分：
 //   HAZE       空氣透視＋沙塵；所有材質的最後一步
 //   HC_LIGHTS  場景的光源清單：太陽之外的局部燈只在影響範圍內計算
 //   HcMaterial MeshStandardNodeMaterial 加上這個場景要換掉的幾個光照項（環境光遮蔽、解析陰影、布的透光、陰影邊緣淡出）
@@ -78,7 +78,7 @@ class HcLightingModel extends THREE.PhysicalLightingModel {
       return;
     }
     super.direct(data, builder);
-    // 布的透光：與 Lambert 漫射同單位，hcTrans 即背光面相對正面漫射的比例；不受陰影貼圖影響（同 WebGL 版）
+    // 布的透光：與 Lambert 漫射同單位，hcTrans 即背光面相對正面漫射的比例；不受陰影貼圖影響
     if (this.mat.hcTrans) {
       reflectedLight.directDiffuse.addAssign(this.mat.hcTrans.mul(1 / Math.PI).mul(diffuseColor.rgb)
         .mul(lightNode.baseColorNode ?? lightNode.colorNode).mul(max(normalView.negate().dot(lightDirection), 0)));
@@ -128,7 +128,7 @@ export class HcMaterial extends THREE.MeshStandardNodeMaterial {
   // 檢視空間的網格法線（未套法線貼圖；雙面材質的背面翻轉）
   geometryNormal() { return this.side === THREE.DoubleSide ? normalViewGeometry.mul(faceDirection) : normalViewGeometry; }
   // 套用法線貼圖後的檢視空間法線。three r188 的 NormalMapNode 以未經貼圖變換的原始 uv 求切線方向，貼圖帶旋轉時（木紋、漆料
-  // 轉 90°）凹凸的受光方向會錯；這裡與 WebGL 版相同，用取樣的 uv（含 texture.matrix）求
+  // 轉 90°）凹凸的受光方向會錯；這裡用取樣的 uv（含 texture.matrix）求
   mappedNormal() {
     const N = this.geometryNormal().toVar(), map = this.normalMap;
     map.updateMatrix();
@@ -146,7 +146,7 @@ export class HcMaterial extends THREE.MeshStandardNodeMaterial {
   }
   setup(builder) {
     const wp = this.hcWorld ?? positionWorld;
-    // three 的 normalBias 用含細節擾動的法線；這裡用頂點法線（同 WebGL），太陽的 shadow.normalBias 設 0
+    // three 的 normalBias 用含細節擾動的法線；這裡用頂點法線，太陽的 shadow.normalBias 設 0
     const n = this.hcVertexN ?? modelNormalMatrix.mul(normalLocal);
     this.receivedShadowPositionNode = varying(positionWorld.add(normalize(n).mul(0.02)));
     const sc = shadowMatrix.mul(this.receivedShadowPositionNode), edge = this.hcShadowFallback ?? EDGE_LIT;

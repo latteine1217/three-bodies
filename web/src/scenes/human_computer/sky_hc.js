@@ -1,7 +1,7 @@
 // 人列計算機的天空：Poly Haven 照片天空（sunflowers_puresky，CC0）取代引擎的多重散射 LUT。
 // 貼圖由 blender/scenes/human_computer/sky_hdri.py 產生：上半球等距柱狀投影，太陽在正中央一欄、仰角已重映射到場景的 22°，
 // 像素 = sRGB(x / (1 + x))。這裡依太陽方位旋轉，畫天空穹頂、太陽圓盤，並由同一張照片產生兩個 64² cube map：
-//   haze：空氣透視取色（shared.skyCube；地平線以下 = 地平線色）
+//   haze：空氣透視取色（SKY_CUBE；地平線以下 = 地平線色）
 //   env ：環境光（PMREM；地平線以下 = 地面反光，sky_photo.json 的 ground）
 //
 // 太陽仰角 SUN.elev（照片是 22° 的午後天空）：仰角非線性重映射，讓照片的太陽落在場景的太陽仰角（skyUV）。

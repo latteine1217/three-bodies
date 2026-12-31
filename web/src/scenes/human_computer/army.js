@@ -291,8 +291,8 @@ fn bayer(frag: vec2f) -> f32 {
   const near = new THREE.Group();   // 近景各層：bench_hc 以 near.visible 一次切換
   near.add(makeNear('L0', WIN * WIN, 'L0'), nearHi, nearXf);
 
-  // 遠景盒子：一律畫背面（鏡頭在盒內外都恰好涵蓋盒子的投影），實際表面由 armyTrace 決定。WebGL 版在盒外改畫正面並宣告
-  // depth_greater，讓被擋住的像素不必走 DDA；WGSL 的對應語法（frag_depth, greater）在 Chrome 159 仍是實驗功能，預設不能用
+  // 遠景盒子：一律畫背面（鏡頭在盒內外都恰好涵蓋盒子的投影），實際表面由 armyTrace 決定。在盒外改畫正面並宣告
+  // 深度只會變大，可讓被擋住的像素不必走 DDA；但 WGSL 的對應語法（frag_depth, greater）在 Chrome 159 仍是實驗功能，預設不能用
   const box = new THREE.BoxGeometry(2 * meta.half, TOP, 2 * meta.half);
   box.translate(0, TOP / 2, 0);
   const farMat = new HcMaterial({ side: THREE.BackSide });

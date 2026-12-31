@@ -16,17 +16,17 @@
 - `blender/common/`：共用工具（`paths`、`nodes`＝NodeKit 材質節點、`geometry`＝公尺方塊與 UV、`web`＝座標轉換、GN 實例匯出、貼圖複製）。
   `blender/scenes/<id>/`：各場景的 build／export。`blender/tools/export_sky_lut.py`：天空查表。
   `blender/scenes/orbit_overview/`：早期的軌道俯瞰，獨立的副產品，網頁不使用。
-- `web/src/engine/`：各場景共用（`engine` renderer 與網址參數、`shell` 播放介面與快捷鍵、`player` 第一人稱、`post` 後製、`sky` 天空與大氣光學、
-  `chunks` 分塊、`shaderlib` 貼圖與著色器片段）。
+- `web/src/engine/`：各場景共用（`engine_gpu` renderer 與網址參數、`shell` 播放介面與快捷鍵、`player` 第一人稱、`post_gpu` 後製與錄影運動模糊、`sky_gpu` 天空與大氣光學、
+  `sky_math` 天空的純計算、`chunks` 地形分塊、`shaderlib` 貼圖快取）。
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
   可選 `view`、`hold`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
 - 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設（面板無按鈕，供開場與 `?preset=` 使用）、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 24 組週期解的初始條件與來源、`orbit_gallery.js` 彈出式軌跡圖鑑、`orbit_paths.json` 預先算好的縮圖軌跡、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；地表、太空舞台與物理在 `web/src/scenes/chaotic_era/`（見下）。
 - 三體星地表與太空舞台：`web/src/scenes/chaotic_era/`，供模擬器使用，本身不是場景（電影版已移除，資料夾沿用原名）。`ground_gpu.js`（地表場景、天空、CSM、原著地標、物件名稱檢查與透明 `.gz` 載入）、`terrain_mesh.js`（由高度重建地面網格、細節圖的打包與還原）、`timeline.js`（`newState`、`loadBin`）、`materials_gpu.js`（地形、岩石、建築、湖面，人列計算機也用）、`novel_fx_gpu.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space_gpu.js`（太空舞台）、
-  `space_data.js`、`novel_math.js`、`engine/sky_math.js`（兩個後端共用的純計算；`ground`、`materials`、`novel_fx` 與 `engine/sky` 的無 `_gpu` 版是 WebGL 舊檔，第 4 階段移除）、
+  `space_data.js`、`novel_math.js`、`engine/sky_math.js`（不含材質的純計算）、
   `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與第一次進地表的朝向）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
   `shots.js`（事件時間與分鏡）、`labels.js`、`sky_hc.js`、`smoke_hc.js`、`horizon.js`、`ground_detail.js`、`weathering.js`（建築風化）、`figtex.js`（人物貼圖）。
-  原生 WebGPU：`army_wgsl.js`（士兵與遠景 DDA 的 WGSL）、`materials_gpu.js`（建築與人物的節點材質 `HcMaterial`）、`accum_gpu.js`（運動模糊，共用引擎提供 `renderAccum` 後刪除）、`wgsl_util.js`。
+  原生 WebGPU：`army_wgsl.js`（士兵與遠景 DDA 的 WGSL）、`materials_gpu.js`（建築與人物的節點材質 `HcMaterial`）、`wgsl_util.js`。
 - 素材：`web/public/common/`（天空查表、貼圖）、`web/public/scenes/<id>/`。
 
 ## 流程
@@ -222,6 +222,7 @@
 **量測、測試與錄影**
 - 效能量測時 GPU 不可有其他工作（同機雜訊可達 ±30% 以上）；Chrome/ANGLE 的 gl.finish 不同步，須讀回像素。
 - 錄影或量測期間不可修改 `web/` 下的檔案：vite 會重新載入頁面。
+- 改過 `web/src/` 後，跑瀏覽器測試前要重啟 dev server：vite 會給改過的模組加 `?t=`，測試在頁面內以原路徑 `import()` 會拿到另一份模組實例（`test_hc_look` 的布料透光段曾因此得到 NaN）。
 - 驗收前先確認 dev server 的 port 屬於這個 worktree（曾連到別的分支而測錯程式）。
 - `test_hc_interact` 的「沿格線走道前進 3 s」依幀率，GPU 忙或 vite 剛重新載入時會失敗，重跑即過。
 - 網頁必須經 http 伺服器開啟，`file://` 無法載入模組。
@@ -231,7 +232,7 @@
 - WebGPU 全面遷移（2026-12-30 起）：目標是三個場景都只用原生 WebGPU（不支援時顯示原因、不退回 WebGL），功能、錄影、部署測試通過，Apple M3 無頭 Chrome 1080p 開發版五輪中位數不比 WebGL 慢超過 5%，核對畫面後才合併。回滾以合併提交為單位。
   第 1～3 階段已併入 `main`（2026-12-31）：模擬器 `7488444`＋載入期預先編譯 `372ebc1`、亂紀元 `6f3d7d8`、人列計算機 `eea262d`，所有場景都只用 WebGPU。見歷程各段。量測工具：`bench_backend.mjs`（固定視角吞吐量與畫面比對）、`bench_realtime.mjs`（實際播放的載入、卡頓、fps，必須限幀）；WebGL 對照是 `~/.herdr/worktrees/three-bodies/baseline-webgl`（main `d8b479f` 的 detached 副本，唯讀，第 4 階段結束後可刪）。
   使用者要求盡快收尾：亂紀元最後一輪吞吐量量測中止、人列計算機合併後未重跑瀏覽器測試（只跑 `npm test`、`build` 與兩場景各一次載入與算圖，無錯誤）。
-  第 4 階段（未做）：刪除 WebGL 舊檔（`engine.js`、`post.js`、`sky.js`、`shaderlib.js`、`chaotic_era/{ground,materials,novel_fx}.js`、人列計算機的 GLSL 版）；人列計算機的暫時運動模糊 `accum_gpu.js` 改用共用 `renderAccum`；`measure_hc_lod.mjs` 仍是 WebGL 寫法；在空閒 GPU 上重跑 `test_hc_*`、`test_ce_look` 與兩個 bench。
+  第 4 階段（分支 `agent/gpu-cleanup`）：WebGL 舊檔已刪除，人列計算機改用共用 `renderAccum`，見歷程「2026-12-31 移除 WebGL 執行路徑」。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
 - 第一輪唯讀稽核（結果在 `~/.local/state/agent-team/runs/<id>/result.md`）：`audit-sim-orbit`（軌道積分與預設初始條件）、`audit-sim-planet`（恆星性質、照度與溫度、紀元判定、地平座標）、
@@ -270,6 +271,12 @@
 - 皇帝玄色絲袍褶痕在亮環境光下不明顯；文官長冠形制沒有實物尺寸對照；30 m 斜看地面略有橫向拖影。
 
 ## 歷程
+
+### 2026-12-31 移除 WebGL 執行路徑（第 4 階段）
+- 刪除 WebGL 版的 `engine`、`post`、`sky`、`ground`、`materials`、`novel_fx` 與人列計算機的 `accum_gpu.js`；`shaderlib.js` 只留貼圖快取、`chunks.js` 只留地形分塊（WebGPU 版仍在用）。`main.js` 不再分後端，無 WebGPU 時仍顯示原因。`_gpu` 檔名未改。
+- 人列計算機改用共用 `renderAccum`：1080p、`--mb 8` 的幀 120、720、1650、2760、3500 與 `accum_gpu.js` 逐位元相同。
+- `measure_hc_lod.mjs` 改用 WebGPU 讀回，並還原第 1 幀淡入時為 0 的曝光、關閉景深（原本畫面全黑）。現值：每 2 cm 升高最大 525 px，步行每步最大 231 px。
+- 驗證（PASS 數）：`npm test` 全過；`test_simulator_ui` 開發版 75、部署版 74、`test_ce_look` 57、`test_ce_space` 15、`test_ce_live` 39、`test_hc_interact` 85、`test_hc_look` 82、`test_hc_render` 118、`test_hc_figures` 75、`test_hc_layout` 27、`test_hc_shots` 55，無失敗。未重跑 `bench_backend`、`bench_realtime`。
 
 ### 2026-12-31 更新公開網站
 - 依使用者指示推送 `main` 與 `gh-pages`（公開 commit `521f89f`）。相較 2026-12-30 的版本，線上版改用 WebGPU，並加入物理修正、週期解圖鑑、自由視角與地表瘦身。

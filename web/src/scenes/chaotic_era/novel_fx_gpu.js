@@ -1,4 +1,4 @@
-// 原生 WebGPU 亂紀元原著細節動態效果（對應 scenes/chaotic_era/novel_fx.js）：
+// 原生 WebGPU 亂紀元原著細節動態效果：
 // 強度曲線在 novel_math.js。
 // C2 三階段極寒降雪改以 InstancedBufferGeometry 四邊形實現（避免 WebGPU 1 px 點圖元限制）；
 // C4/C8 篝火與火炬使用 SpriteNodeMaterial；C7 湖泊水蒸氣雲使用 InstancedBufferGeometry + TSL/WGSL。
