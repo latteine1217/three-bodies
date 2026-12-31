@@ -243,8 +243,9 @@
 
 ## 下一步
 - WebGPU 全面遷移（2026-12-30 起）：目標是三個場景都只用原生 WebGPU（不支援時顯示原因、不退回 WebGL），功能、錄影、部署測試通過，Apple M3 無頭 Chrome 1080p 開發版五輪中位數不比 WebGL 慢超過 5%，核對畫面後才合併。回滾以合併提交為單位。
-  第 1 階段三體模擬器已併入 `main`（`7488444`，2026-12-31），見歷程「2026-12-31 模擬器改用原生 WebGPU」。量測與畫面比對一律用 `bench_backend.mjs` 對照 `~/.herdr/worktrees/three-bodies/baseline-webgl`（WebGL 版 main `d8b479f` 的 detached 副本，唯讀，第 3 階段結束前保留）；前任以讀回像素量的舊基準數字不再使用。
-  第 2 階段亂紀元（含錄影運動模糊 `renderAccum`、`bakeContact` 雪花錯誤）與第 3 階段人列計算機並行進行；兩者都合併後，第 4 階段移除 WebGL 引擎與 `*_gpu` 以外的舊模組。
+  第 1～3 階段已併入 `main`（2026-12-31）：模擬器 `7488444`＋載入期預先編譯 `372ebc1`、亂紀元 `6f3d7d8`、人列計算機 `eea262d`，三個場景都只用 WebGPU。見歷程各段。量測工具：`bench_backend.mjs`（固定視角吞吐量與畫面比對）、`bench_realtime.mjs`（實際播放的載入、卡頓、fps，必須限幀）；WebGL 對照是 `~/.herdr/worktrees/three-bodies/baseline-webgl`（main `d8b479f` 的 detached 副本，唯讀，第 4 階段結束後可刪）。
+  使用者要求盡快收尾：亂紀元最後一輪吞吐量量測中止、人列計算機合併後未重跑瀏覽器測試（只跑 `npm test`、`build` 與兩場景各一次載入與算圖，無錯誤）。
+  第 4 階段（未做）：刪除 WebGL 舊檔（`engine.js`、`post.js`、`sky.js`、`shaderlib.js`、`chaotic_era/{ground,materials,novel_fx,space}.js`、人列計算機的 GLSL 版）與 `dashboard.js` 對 `space.js` 的依賴；人列計算機的暫時運動模糊 `accum_gpu.js` 改用共用 `renderAccum`；`test_hc_render` 的 bloom 段、`measure_hc_lod.mjs`、`bench.mjs` 仍是 WebGL 寫法；在空閒 GPU 上重跑 `test_hc_*`、`test_ce_look` 與兩個 bench。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
 - 第一輪唯讀稽核（結果在 `~/.local/state/agent-team/runs/<id>/result.md`）：`audit-sim-orbit`（軌道積分與預設初始條件）、`audit-sim-planet`（恆星性質、照度與溫度、紀元判定、地平座標）、
