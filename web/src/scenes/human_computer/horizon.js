@@ -9,7 +9,7 @@
 // 地面平面（groundAt 為 null）的位置走不過去（scripts/test_hc_render.mjs horizon 驗證）。鏡頭若在平面外，射線先經過
 // 遠景再進入地面平面，「後畫者較近」不成立，遠方的地面平面會蓋住較近的山（review Finding 6）
 //
-// 光照：太陽直射（Lambert）＋天空照度；空氣透視與地面相同（shared.hazeLength、army.js 的 hazeDir 取色），
+// 光照：太陽直射（Lambert）＋天空照度；空氣透視與地面相同（materials_gpu.js 的 HAZE），
 // 但濃度隨高度以 exp(−y / HAZE_H) 遞減：地面平面邊緣（y ≈ 0）與地面的霧完全一致，高處的山頂露出霾層。
 // 之後再疊上與方陣相同的沙塵（sky_hc.js DUST）。
 import * as THREE from 'three/webgpu';

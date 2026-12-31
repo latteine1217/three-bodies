@@ -54,23 +54,3 @@ export function chunkTerrain(geo, nAng = 24, rings = [0, 40, 150, 500, 1500, 400
   }
   return out;
 }
-
-// 岩塊：依實例位置分到 cell×cell 公尺的格子，每格每種形狀一個 InstancedMesh（各自有包圍球可剔除）
-export function chunkInstances(geo, material, matrices, offset, count, cell = 150) {
-  const groups = new Map();
-  const m = new THREE.Matrix4();
-  for (let i = 0; i < count; i++) {
-    const o = offset + 16 * i;
-    const key = `${Math.floor(matrices[o + 12] / cell)},${Math.floor(matrices[o + 14] / cell)}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(o);
-  }
-  const meshes = [];
-  for (const list of groups.values()) {
-    const im = new THREE.InstancedMesh(geo, material, list.length);
-    list.forEach((o, i) => im.setMatrixAt(i, m.fromArray(matrices, o)));
-    im.computeBoundingSphere();
-    meshes.push(im);
-  }
-  return meshes;
-}

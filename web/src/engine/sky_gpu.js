@@ -1,7 +1,7 @@
-// 原生 WebGPU 天空與太陽模組（對應 engine/sky.js）：
+// 原生 WebGPU 天空與太陽模組：
 // 純數學／物理曲線函式在 sky_math.js，
-// 將 3D 多重散射 LUT 天空穹頂、四大氣光學（極寒冰晶／塌縮、巨日折射與日冕、雙色暮光、飛星微暈、高空焦土煙雲、近地沙塵）、
-// 三顆太陽圓盤（日食遮擋、米粒組織、周邊減光、跨氣柱消光）與照明用 CubeCamera 完整改寫為 TSL／WGSL。
+// 3D 多重散射 LUT 天空穹頂、四大氣光學（極寒冰晶／塌縮、巨日折射與日冕、雙色暮光、飛星微暈、高空焦土煙雲、近地沙塵）、
+// 三顆太陽圓盤（日食遮擋、米粒組織、周邊減光、跨氣柱消光）與照明用 CubeCamera 都以 TSL／WGSL 寫成。
 import * as THREE from 'three/webgpu';
 import {
   Fn, wgslFn, uniform, varying, float, vec2, vec3, vec4, dot, cross, sin, cos, asin, acos,

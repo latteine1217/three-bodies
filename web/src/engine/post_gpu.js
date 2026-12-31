@@ -1,4 +1,4 @@
-// 原生 WebGPU 後製（對應 engine/post.js）：4× MSAA HalfFloat 主緩衝 → [景深] → BloomNode → 色散 + 熱浪 + 暗角 + 飽和度 + 對比 + 底片顆粒 → AgX tone mapping + sRGB。
+// 原生 WebGPU 後製：4× MSAA HalfFloat 主緩衝 → [景深] → BloomNode → 色散 + 熱浪 + 暗角 + 飽和度 + 對比 + 底片顆粒 → AgX tone mapping + sRGB。
 import * as THREE from 'three/webgpu';
 import {
   Fn, uniform, uv, float, vec2, vec3, vec4, dot, exp, sin, cos, max, min, pow, mix, clamp,
@@ -17,7 +17,7 @@ const EMPTY = new THREE.Texture();   // 貼圖節點建立時的佔位，第一�
 
 // opts.dof：主緩衝景深（預設停用，錄影時開啟）
 export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
-  // 4× MSAA HalfFloat 主場景緩衝，對應 WebGL 版 WebGLRenderTarget(..., { type: HalfFloatType, samples: 4 })
+  // 4× MSAA HalfFloat 主場景緩衝
   const scenePass = pass(scene, camera, {
     type: THREE.HalfFloatType,
     samples: 4,
@@ -30,9 +30,9 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
   const drawScene = scenePass.updateBefore.bind(scenePass);
   scenePass.updateBefore = (frame) => { if (!sceneReady) drawScene(frame); };
 
-  // 可選景深（薄透鏡 64 點黃金角螺旋 gather，與 post.js DofShader 數學等價）
+  // 可選景深（薄透鏡 64 點黃金角螺旋 gather）
   let dof = null;
-  let sceneTex = scenePassColor;   // bloom 與 lens 的輸入：有景深時是景深後的影像（與 post.js 的 pass 順序相同）
+  let sceneTex = scenePassColor;   // bloom 與 lens 的輸入：有景深時是景深後的影像
   if (opts.dof) {
     const depthTex = scenePass.getTextureNode('depth');
     const uNear = uniform(0.1);
@@ -93,13 +93,13 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
   }
 
   // Bloom（半解析度 5 層分離高斯模糊，門檻由場景依曝光動態更新）
-  // WebGL UnrealBloomPass 的合成階段有內建 3.0× 係數（BloomNode 移除該常數），此處換算 ×3 以維持等價光暈強度
+  // 各場景的 strength 以內建 3.0× 係數的合成公式調校；BloomNode 沒有該係數，這裡換算
   const BLOOM_SCALE = 3.0;
   const bloomNode = createBloomNode(sceneTex, 0.25 * BLOOM_SCALE, 0.6, 3.0);
   const bloomTex = bloomNode.getTextureNode();
   let bloomEnabled = true;
 
-  // Lens 階段（對應 post.js LensShader）
+  // Lens 階段
   const uDispersion = uniform(0.006);
   const uVignette = uniform(0.45);
   const uAspect = uniform(16 / 9);
@@ -151,7 +151,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
 
     // 底片顆粒（同時打散天空漸層 8-bit 色帶）
     If(uGrain.greaterThan(0.0), () => {
-      // y 由下往上，與 WebGL 的 gl_FragCoord 相同：同一幀的顆粒圖樣兩個後端一致
+      // y 由下往上
       const px = vec2(screenCoordinate.x, screenSize.y.sub(screenCoordinate.y));
       const g = grainHash(px.add(fract(uTime.mul(7.13)).mul(511.0))).sub(0.5);
       col.mulAssign(float(1.0).add(uGrain.mul(g)));
@@ -211,7 +211,7 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
     },
   };
 
-  // 運動模糊（錄影，與 post.js 的 renderAccum 相同）：場景在 n 個子幀各自設定狀態（setSub(k)），各畫一次進主緩衝，以 1/n 權重
+  // 運動模糊（錄影）：場景在 n 個子幀各自設定狀態（setSub(k)），各畫一次進主緩衝，以 1/n 權重
   // 累加到線性 HDR 的累積緩衝，再寫回主緩衝、跑一次其餘後製（bloom、色散、tone mapping 都在平均之後，等同快門期間的光量平均）。
   // 景深用最後一個子幀的深度（寫回時不寫深度）。全部只依 setSub 給的狀態：同一幀重算結果相同。
   // setPost：子幀都畫完、跑後製之前呼叫，把場景狀態（曝光、鏡頭、景深對焦）設回幀時間本身。

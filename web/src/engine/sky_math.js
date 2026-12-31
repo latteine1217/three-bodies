@@ -1,5 +1,5 @@
 // 天空的純數學部分（CPU 端，不含材質）：太陽擺放距離、飛星縮小、遮擋順序、大氣密度與冰晶、煙雲、折射、星空自轉、巨日暈染。
-// 兩個後端的天空（sky.js、sky_gpu.js）共用。
+// sky_gpu.js、地表場景與測試共用。
 import * as THREE from 'three';
 
 // 太陽本體的擺放距離：地形是半寬 6.7 km 的方形，自由視角站在一角看對角最遠 19.0 km，球面最近點須在此之外；
@@ -35,7 +35,7 @@ export function iceAmount(temp) {
 export function emberAmount(temp) {
   return THREE.MathUtils.smoothstep(temp, 0.25, 0.68);
 }
-// 地平線大氣折射抬升角（rad，仰角 > 17° 時為 0；同 SUN_VERT 的 refractR）
+// 地平線大氣折射抬升角（rad，仰角 > 17° 時為 0）
 export function refractLift(elevRad) {
   return 0.0045 / (Math.max(elevRad, -0.02) + 0.095) * THREE.MathUtils.smoothstep(0.30 - elevRad, 0, 0.26);
 }

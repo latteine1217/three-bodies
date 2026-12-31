@@ -1,4 +1,4 @@
-// 原生 WebGPU 引擎核心（Three.js WebGPURenderer）：與 WebGL 版（engine.js）隔離，供已遷移場景使用。
+// 原生 WebGPU 引擎核心（Three.js WebGPURenderer），所有場景共用。
 // 強制要求原生 WebGPU（renderer.backend.isWebGPUBackend === true），禁止隱式退回 WebGL。
 import * as THREE from 'three/webgpu';
 import { float, uint, varying } from 'three/tsl';
@@ -124,7 +124,6 @@ export async function createWebGPUEngine() {
   return {
     params, record, W, H, canvas, renderer, scene, camera, say,
     startFrame: +(params.get('frame') || 1),
-    isWebGPU: true,
     backendInfo,
     gpuSync,
     get deviceLost() { return deviceLost; },

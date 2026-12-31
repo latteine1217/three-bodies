@@ -1,5 +1,5 @@
-// 原生 WebGPU 亂紀元／模擬器地表材質（對應 scenes/chaotic_era/materials.js）：
-// 以 MeshStandardNodeMaterial + TSL／WGSL 完整移植 10 種地表、建築、岩塊、湖泊與原著地標材質，
+// 原生 WebGPU 亂紀元／模擬器地表材質：
+// 以 MeshStandardNodeMaterial + TSL／WGSL 實作 10 種地表、建築、岩塊、湖泊與原著地標材質，
 // 並提供場景級空氣透視＋近地沙塵 fogNode（scene.fogNode）。
 import * as THREE from 'three/webgpu';
 import {
@@ -11,7 +11,7 @@ import {
 } from 'three/tsl';
 import { tex } from '../../engine/shaderlib.js';
 
-// 共用動態 uniform（與 materials.js / shaderlib.js 同語義）。放在 renderGroup：每次 render 更新一次、所有材質共用。
+// 共用動態 uniform。放在 renderGroup：每次 render 更新一次、所有材質共用。
 // 預設的 object group 只在物件自己有變動時更新，沒有掛 node 的材質（門洞）會一直用舊的霧量
 export const sharedGPU = {
   skyCube: { value: null },
@@ -25,7 +25,7 @@ export const contactGPU = {
   on: uniform(1.0),
 };
 
-// 風化（霜、積沙、焦黑）判斷「朝上程度」用的世界法線，與 WebGL 版 shaderlib.js 的 vWNormal 同式：直接以模型矩陣轉換。
+// 風化（霜、積沙、焦黑）判斷「朝上程度」用的世界法線：直接以模型矩陣轉換。
 // normalWorldGeometry 用反轉置矩陣，物件有非等比縮放時（皮卷、岩塊）方向不同，霜的範圍會跟著變。光照用的法線不受影響
 const axisNormal = (n) => varying(modelWorldMatrix.mul(vec4(n, 0.0)).xyz.normalize(), 'vAxisNormal').normalize();
 

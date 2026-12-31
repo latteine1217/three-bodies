@@ -1,4 +1,4 @@
-// 原著動態細節的強度曲線（CPU 端，不含材質）：降雪三階段、篝火、火炬、湖面蒸氣。兩個後端共用（novel_fx.js、novel_fx_gpu.js）。
+// 原著動態細節的強度曲線（CPU 端，不含材質）：降雪三階段、篝火、火炬、湖面蒸氣。供 novel_fx_gpu.js 使用。
 
 export const clamp01 = (x) => Math.max(0, Math.min(1, x));
 export const smoothstep = (x, a, b) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };

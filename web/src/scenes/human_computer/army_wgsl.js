@@ -1,7 +1,6 @@
 // 人列計算機軍陣的 WGSL（army.js 組裝成材質）。各段之間以具名 uniform 溝通：純量與向量在 render 群組（render.uX），
 // 陣列是 uX.value[i]（three 的 uniformArray 每個元素補成 vec4），貼圖直接以名稱引用；宣告由 materials_gpu.js 的 chunk() 掛上。
-// 段落順序與內容對應 WebGL 版 army.js 的 ARMY_SRC、POSE、DETAIL、SOLDIER_TEX、GROUND、TRACE，演算法與常數相同。
-// 雜湊與位元運算在兩個後端的結果逐位元相同；select() 兩邊都會求值，只用在便宜的運算式，貴的分支寫成 if。
+// select() 兩邊都會求值，只用在便宜的運算式，貴的分支寫成 if。
 import { GRID, PERIOD, N_SIDE, COMPONENTS } from './components.js';
 
 const AISLE = 10;   // 部件週期內的走道寬（格）；createArmy 會與 meta.aisle 核對
@@ -50,7 +49,7 @@ fn voronoiEdge(x: vec2f) -> f32 {
     if (dot(mr - r, mr - r) > 1e-5) { md = min(md, dot(0.5 * (mr + r), normalize(r - mr))); } } }
   return md;
 }
-// GLSL 的 mod（結果與除數同號；WGSL 的 % 是截斷除法）
+// 向下取整的 mod（結果與除數同號；WGSL 的 % 是截斷除法）
 fn glMod(x: f32, y: f32) -> f32 { return x - y * floor(x / y); }
 `;
 
