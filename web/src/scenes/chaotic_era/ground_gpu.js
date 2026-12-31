@@ -11,6 +11,7 @@ import { loadBin } from './timeline.js';
 import { parseHeights, buildTerrain, unpackMaps } from './terrain_mesh.js';
 import { SkyGPU } from '../../engine/sky_gpu.js';
 import { sunHaze, atmoDensity } from '../../engine/sky_math.js';
+import { NIGHT_EV } from './live.js';
 import { texturesLoaded } from '../../engine/shaderlib.js';
 import {
   sharedGPU, tempGPU, dustGPU, contactGPU, terrainMapsGPU, createGroundFogNode,
@@ -413,7 +414,7 @@ export async function createGroundWorldGPU({
   const player = new Player(camera, canvas, groundMeshes, obstacleMeshes);
 
   const opts = {
-    envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
+    envEvery: 3, nightEV: NIGHT_EV, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
     ice: 1, thin: 1, ember: 1, sunAtmo: 1, dual: 1, flyHalo: 1, snow: 1, fires: 1, steam: 1,
   };
   let shadowSun = 0, lensReady = false, envCounter = 0;
