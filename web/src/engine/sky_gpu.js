@@ -1,5 +1,5 @@
 // 原生 WebGPU 天空與太陽模組（對應 engine/sky.js）：
-// 沿用 sky.js 的純數學／物理曲線函式（drawnRadius、atmoDensity、iceAmount、emberAmount、refractLift、starMatrix、sunHaze），
+// 純數學／物理曲線函式在 sky_math.js，
 // 將 3D 多重散射 LUT 天空穹頂、四大氣光學（極寒冰晶／塌縮、巨日折射與日冕、雙色暮光、飛星微暈、高空焦土煙雲、近地沙塵）、
 // 三顆太陽圓盤（日食遮擋、米粒組織、周邊減光、跨氣柱消光）與照明用 CubeCamera 完整改寫為 TSL／WGSL。
 import * as THREE from 'three/webgpu';
@@ -10,20 +10,10 @@ import {
   Discard, If,
 } from 'three/tsl';
 import {
-  drawnRadius, atmoDensity, iceAmount, emberAmount, refractLift, starMatrix, sunHaze,
-} from './sky.js';
-
-export { drawnRadius, atmoDensity, iceAmount, emberAmount, refractLift, starMatrix, sunHaze };
+  SUN_DISTANCES, flying, isNearer, drawnRadius, atmoDensity, iceAmount, emberAmount, starMatrix, sunHaze,
+} from './sky_math.js';
 
 const PI = Math.PI;
-const SUN_DISTANCES = [24000, 36000, 48000];
-const R_SUN = 0.02, FLY_NEAR = 1.0, FLY_FAR = 1.6;
-const GIANT = THREE.MathUtils.degToRad(5);
-const flying = (ang, dist = R_SUN / Math.sin(ang)) => {
-  const from = Math.max(1, dist * Math.sin(ang) / Math.sin(GIANT) / FLY_NEAR);
-  return THREE.MathUtils.smoothstep(dist, FLY_NEAR * from, FLY_FAR * from);
-};
-const isNearer = ({ ang, dist }, k, i) => (dist ? dist[k] < dist[i] : ang[k] > ang[i]) || ((dist ?? ang)[k] === (dist ?? ang)[i] && k < i);
 
 // ---------------------------------------------------------------- WGSL 純數學輔助函式
 const skyOpticsWGSL = wgslFn(`
@@ -601,8 +591,10 @@ export class SkyGPU {
 
     this.domeMat = buildSkyMaterial(lut, sharedU, true);
     this.cubeMat = buildSkyMaterial(lut, sharedU, false);
-    // 相容測試與呼叫端對 domeMat.uniforms（如 uStarRot、uStars、uSunCol）的讀取
-    this.domeMat.uniforms = {
+    // 給測試與呼叫端讀取（如 uStarRot、uStars、uSunCol）；直視與照明兩份材質本來就共用同一組 uniform。
+    // 三顆太陽的純量（uSunGain）是一個 Vector3，不是陣列
+    this.domeMat.uniforms = this.cubeMat.uniforms = {
+      uSunGain,
       uStarRot,
       uStars,
       uGlow,

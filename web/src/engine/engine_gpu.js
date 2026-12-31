@@ -1,6 +1,7 @@
 // 原生 WebGPU 引擎核心（Three.js WebGPURenderer）：與 WebGL 版（engine.js）隔離，供已遷移場景使用。
 // 強制要求原生 WebGPU（renderer.backend.isWebGPUBackend === true），禁止隱式退回 WebGL。
 import * as THREE from 'three/webgpu';
+import { float, uint, varying } from 'three/tsl';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -12,9 +13,24 @@ function failWebGPU(reason) {
   throw err;
 }
 
+// 讓錄影時同一幀每次重算都逐位元相同。
+// 根因：Apple GPU（M3 實測，原生 Metal 也能重現）在 4× MSAA 下會把共用邊的相鄰三角形在同一像素內合併成一次著色，
+// 哪些像素被合併每次執行可能不同，錄影中會變成單幀的邊緣閃動。fragment shader 只要讀一個 flat varying，合併就停用；
+// uint varying 由 three 自動標為 flat，值恆為 0，不改變輸出。
+// 限制：只對 MSAA pass 有效。沒有 MSAA 而材質使用螢幕導數（dpdx/dpdy/fwidth）時 flat 無效，實測只有 discard 有效；
+// 若主場景改成沒有 MSAA，這裡要重做。
+// 即時模式不啟用：亂紀元每幀會慢約 5~12%，而即時畫面不需要逐位元重現。
+function disableTriangleMerging() {
+  const setupOutput = THREE.NodeMaterial.prototype.setupOutput;
+  THREE.NodeMaterial.prototype.setupOutput = function (builder, node) {
+    return setupOutput.call(this, builder, node).add(float(varying(uint(0), 'vNoMerge')));
+  };
+}
+
 export async function createWebGPUEngine() {
   const params = new URLSearchParams(location.search);
   const record = params.has('record');
+  if (record) disableTriangleMerging();   // 要在任何材質編譯之前
   const W = record ? +(params.get('w') || 1920) : innerWidth;
   const H = record ? +(params.get('h') || 1080) : innerHeight;
 

@@ -44,6 +44,8 @@ if (!entry) {
   const sc = await setup(eng);
   document.title = sc.title;
   document.querySelector('#title').textContent = sc.title;
+  // frameId 從 0 起算，而 PassNode 把 0 當成「這一幀已畫過」：不先推進，載入時的首幀不會畫場景，著色器編譯與陰影貼圖都延到 ready 之後
+  if (eng.isWebGPU) eng.renderer.updateFrame(1 / sc.fps);
   sc.update(eng.startFrame, true, 0);
   if (!eng.deviceLost) document.body.classList.add('ready');
 

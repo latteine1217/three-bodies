@@ -1,11 +1,13 @@
 // 推演沙盒：使用者輸入三顆太陽與三體星的初始條件，在瀏覽器即時積分（nbody.js）並畫在太空視角。
 // 用自己的一組天體、軌跡與標籤，透過 space.setSource 換掉畫面來源；資料播放的物件與時間軸不被改動，離開後原樣接續。
 // 地面視角讀同一份推演（live.js）；推演時鐘以地面為準：天空轉得最快的東西每 1/30 秒約 2.6°，巨日掠過時自動放慢。
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { uniform } from 'three/tsl';
 import { NBody, STEP, DEFAULTS, NAMES, TEMPS, figure8, randomBound, parseInput, sunRadius, luminosity, blackbody } from './nbody.js';
 import { LiveSky, TAU, RATE, filmReference } from './live.js';
 import { era as eraGround } from './timeline.js';
-import { SUN_SCALE, TRAIL, PLANET_COLOR, eraSpace, makeSun, makePlanet, makeLabel, makeTrail, fillTrail } from './space.js';
+import { SUN_SCALE, TRAIL, PLANET_COLOR, eraSpace, fillTrail } from './space_data.js';
+import { makeSunGPU as makeSun, makePlanetGPU as makePlanet, makeLabelGPU as makeLabel, makeTrailGPU as makeTrail } from './space_gpu.js';
 
 const SAMPLE = 20;            // 每 20 個基準步長（0.002）取一個軌跡點；質量大時步長等分成 sim.sub 份，取點間隔不變
 const MAX_STEPS = 5000;       // 每幀最多推演的步數（約 2 ms）；超過就放慢推演，不累積到下一幀
@@ -80,14 +82,14 @@ export function createSandbox({ space, tl }) {
   // === 畫面 ===
   function build() {
     const track = { meta: { samples: N, t0: 0, dt: SAMPLE * STEP }, data: new Float32Array(N * 12) };
-    const uniforms = { uT: { value: 0 }, uFull: { value: 0 }, uStart: { value: 0 }, uPixel: space.trail.uPixel };
+    const uniforms = { uT: uniform(0), uFull: uniform(0), uStart: uniform(0), uPixel: space.trail.uPixel };
     const suns = [0, 1, 2].map(() => makeSun([1, 1, 1], meta.r_sun * SUN_SCALE)), planet = makePlanet([0, 1, 2]);
     planet.userData.obs.visible = false;   // 觀測者的地平面只在資料播放時畫；沙盒的地面天象由 live.js 計算
     const bodies = [...suns, planet], trails = bodies.map((_, i) => makeTrail(track, i, i < 3 ? [1, 1, 1] : PLANET_COLOR, uniforms));
     const arrows = bodies.map(() => new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 1, 0xffffff));
-    // 收束半徑：面向鏡頭的細圈，也就是該球面的輪廓
-    const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([...Array(128)].map((_, i) => new THREE.Vector3(Math.cos(i * Math.PI / 64), Math.sin(i * Math.PI / 64), 0))),
-      new THREE.LineBasicMaterial({ color: 0x5a7a90, transparent: true, opacity: 0.35, depthWrite: false }));
+    // 收束半徑：面向鏡頭的細圈，也就是該球面的輪廓。WebGPU 沒有 line loop，首尾各放一點閉合
+    const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints([...Array(129)].map((_, i) => new THREE.Vector3(Math.cos(i * Math.PI / 64), Math.sin(i * Math.PI / 64), 0))),
+      new THREE.LineBasicNodeMaterial({ color: 0x5a7a90, transparent: true, opacity: 0.35, depthWrite: false }));
     const group = new THREE.Group();
     group.add(...bodies, ...trails, ...arrows, ring);
     const labels = NAMES.map((n, i) => makeLabel(n, i < 3 ? '#f3ece0' : '#a5f5dc', 14, i < 3 ? [-0.25, -0.35] : [1.35, 1.1]));
@@ -154,7 +156,11 @@ export function createSandbox({ space, tl }) {
   function showTrails() {
     view.track.meta.t0 = (Math.floor(sim.steps / (SAMPLE * sim.sub)) - N + 1) * SAMPLE * STEP;
     view.uniforms.uT.value = sim.t;
-    view.trails.forEach((m, i) => { fillTrail(m.geometry, view.track, i); m.geometry.setDrawRange((N - view.count) * 6, (view.count - 1) * 6); });
+    view.trails.forEach((m, i) => {
+      m.visible = view.count > 1;   // 只有一個取樣時沒有線段可畫；WebGPU 對 0 個頂點的繪製會發警告
+      fillTrail(m.geometry, view.track, i);
+      m.geometry.setDrawRange((N - view.count) * 6, (view.count - 1) * 6);
+    });
   }
 
   // 推演到「天空轉過 turn 弧度」或「經過 span 模擬單位」為止，一次一個基準步長；超出的部分記在 acc，下次扣掉

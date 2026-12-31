@@ -3,6 +3,7 @@ import * as THREE from 'three/webgpu';
 import {
   Fn, uniform, uv, float, vec2, vec3, vec4, dot, exp, sin, cos, max, min, pow, mix, clamp,
   smoothstep, sqrt, abs, fract, screenCoordinate, screenSize, Loop, int, If, pass, rtt, perspectiveDepthToViewZ,
+  ivec2, textureLoad,
 } from 'three/tsl';
 import { bloom as createBloomNode } from 'three/examples/jsm/tsl/display/BloomNode.js';
 
@@ -11,6 +12,8 @@ const grainHash = Fn(([p]) => {
   a.addAssign(dot(a, vec3(a.y, a.z, a.x).add(33.33)));
   return fract(a.x.add(a.y).mul(a.z));
 });
+
+const EMPTY = new THREE.Texture();   // 貼圖節點建立時的佔位，第一次繪製前就會換掉
 
 // opts.dof：主緩衝景深（預設停用，錄影時開啟）
 export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
@@ -21,6 +24,11 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
     depthBuffer: true,
   });
   const scenePassColor = scenePass.getTextureNode('output');
+  // 主緩衝的內容已由 renderAccum 準備好時略過場景，直接做後製。不改 updateBeforeType：節點在第一次編譯時才登記更新，
+  // 那時若是 NONE，之後就再也不會畫場景
+  let sceneReady = false;
+  const drawScene = scenePass.updateBefore.bind(scenePass);
+  scenePass.updateBefore = (frame) => { if (!sceneReady) drawScene(frame); };
 
   // 可選景深（薄透鏡 64 點黃金角螺旋 gather，與 post.js DofShader 數學等價）
   let dof = null;
@@ -198,8 +206,65 @@ export function makePostGPU(renderer, scene, camera, w, h, opts = {}) {
       if (sceneTex !== scenePassColor) sceneTex.dispose();
       bloomNode.dispose();
       pipeline.dispose();
+      for (const t of acc?.targets ?? []) t.dispose();
+      for (const q of acc ? [acc.add, acc.copy] : []) q.material.dispose();
     },
   };
 
-  return { composer, bloom, lens, dof, renderAccum: null };
+  // 運動模糊（錄影，與 post.js 的 renderAccum 相同）：場景在 n 個子幀各自設定狀態（setSub(k)），各畫一次進主緩衝，以 1/n 權重
+  // 累加到線性 HDR 的累積緩衝，再寫回主緩衝、跑一次其餘後製（bloom、色散、tone mapping 都在平均之後，等同快門期間的光量平均）。
+  // 景深用最後一個子幀的深度（寫回時不寫深度）。全部只依 setSub 給的狀態：同一幀重算結果相同。
+  // setPost：子幀都畫完、跑後製之前呼叫，把場景狀態（曝光、鏡頭、景深對焦）設回幀時間本身。
+  // 累積用兩張 32-bit float 交替讀寫，不用加法混色：32-bit float 的混色是 WebGPU 的選用功能，不是每張 GPU 都有
+  let acc = null, rendererState;
+  function makeAccum() {
+    const target = () => {
+      const t = new THREE.RenderTarget(1, 1, { type: THREE.FloatType, depthBuffer: false, generateMipmaps: false });
+      t.texture.minFilter = t.texture.magFilter = THREE.NearestFilter;
+      return t;
+    };
+    const px = ivec2(screenCoordinate.xy);
+    const flat = (name, node) => {
+      const m = new THREE.NodeMaterial();
+      Object.assign(m, { name, depthTest: false, depthWrite: false, fragmentNode: node });
+      return new THREE.QuadMesh(m);
+    };
+    const src = textureLoad(scenePass.renderTarget.texture, px), prev = textureLoad(EMPTY, px), sum = textureLoad(EMPTY, px);
+    const uW = uniform(1.0), uKeep = uniform(0.0);
+    return {
+      targets: [target(), target()], prev, sum, uW, uKeep,
+      add: flat('Motion Blur / Add', vec4(src.rgb.mul(uW).add(uKeep.greaterThan(0.5).select(prev.rgb, vec3(0.0))), 1.0)),
+      copy: flat('Motion Blur / Copy', vec4(sum.rgb, 1.0)),
+    };
+  }
+  function renderAccum(n, setSub, setPost) {
+    acc ??= makeAccum();
+    const main = scenePass.renderTarget;
+    for (let k = 0; k < n; k++) {
+      setSub(k);
+      renderer.updateFrame(0);   // 陰影貼圖每個 frameId 只畫一次：不推進的話所有子幀都沿用第一個子幀的陰影
+      drawScene({ renderer });
+      rendererState = THREE.RendererUtils.resetRendererState(renderer, rendererState);
+      const [from, to] = k % 2 ? acc.targets : [acc.targets[1], acc.targets[0]];
+      to.setSize(main.width, main.height);
+      from.setSize(main.width, main.height);
+      acc.prev.value = from.texture;
+      acc.uKeep.value = k ? 1 : 0;
+      acc.uW.value = 1 / n;
+      renderer.setRenderTarget(to);
+      acc.add.render(renderer);
+      if (k === n - 1) {
+        acc.sum.value = to.texture;
+        renderer.autoClear = false;   // 保留主緩衝的深度給景深
+        renderer.setRenderTarget(main);
+        acc.copy.render(renderer);
+      }
+      THREE.RendererUtils.restoreRendererState(renderer, rendererState);
+    }
+    setPost?.();
+    sceneReady = true;
+    try { composer.render(); } finally { sceneReady = false; }
+  }
+
+  return { composer, bloom, lens, dof, renderAccum };
 }

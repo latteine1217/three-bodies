@@ -1,5 +1,5 @@
 // 原生 WebGPU 太空視角模組（對應 scenes/chaotic_era/space.js）：
-// 沿用 space.js 的常數與 CPU 輔助函式（SUN_SCALE、TRAIL、PLANET_COLOR、fillTrail、surfaceGain），
+// 軌道資料、常數與 CPU 輔助函式在 space_data.js（兩個後端共用），
 // 將背景星空、太陽本體與光暈、行星三日照明、軌道帶、文字標籤與後製全數改寫為 TSL／NodeMaterial。
 import * as THREE from 'three/webgpu';
 import {
@@ -9,7 +9,8 @@ import {
 } from 'three/tsl';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { makePostGPU } from '../../engine/post_gpu.js';
-import { SUN_SCALE, TRAIL, PLANET_COLOR, fillTrail, surfaceGain } from './space.js';
+import { newState } from './timeline.js';
+import { SUN_SCALE, TRAIL, PLANET_COLOR, Orbits, eraSpace, fillTrail, surfaceGain } from './space_data.js';
 
 export { SUN_SCALE, TRAIL, PLANET_COLOR, fillTrail, surfaceGain };
 
@@ -135,7 +136,7 @@ export function makeTrailGPU(track, body, color, shared) {
     If(a.lessThan(0.002), () => { Discard(); });
     return vec4(uColor.mul(a).mul(smoothstep(1.0, 0.4, abs(vS))), 1.0);
   })();
-  mat.uniforms = { uColor };
+  mat.uniforms = { uColor, uFull };
 
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false;
@@ -415,6 +416,78 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, rSun = 0.02, fps =
       addEventListener('keydown', (e) => {
         if (!controls.enabled || e.repeat || e.target.matches?.('input:not([type=range]), textarea, select')) return;
         if (e.code === 'KeyF') toggleF();
+      });
+    },
+  };
+}
+
+// 資料播放的太空視角：天體位置取自 orbits.bin，與地面視角共用同一條時間軸；推演沙盒透過 setSource 換掉畫面來源
+export async function createSpaceGPU({ dir, tl, renderer, canvas, W, H }) {
+  const orbits = await Orbits.load(dir), { meta } = orbits, range = tl.meta.t_sim;
+  if (meta.t_sim.some((t, i) => Math.abs(t - range[i]) > 1e-6))
+    throw new Error(`orbits.json 的時間窗 ${meta.t_sim} 與 timeline.json 的 ${range} 不同：請重跑 sim/orbits.py`);
+
+  const stage = createSpaceStageGPU({ renderer, canvas, W, H, rSun: meta.r_sun, fps: tl.meta.fps, centerVec: meta.center });
+  const { scene, overlay, camera, controls, composer, trail } = stage;
+  trail.uStart.value = range[0];
+  const colors = tl.meta.sun_colors;
+  const suns = colors.map((c) => makeSunGPU(c, meta.r_sun * SUN_SCALE)), planet = makePlanetGPU(colors), bodies = [...suns, planet];
+  const data = new THREE.Group();   // 資料播放的物件；推演沙盒期間整組隱藏
+  data.add(...bodies, ...bodies.map((_, i) => makeTrailGPU(orbits, i, colors[i] ?? PLANET_COLOR, trail)));
+  scene.add(data);
+  const css = (c) => `#${new THREE.Color(...c).lerp(new THREE.Color(1, 1, 1), 0.35).getHexString()}`;
+  const labels = [...colors.map((c, i) => makeLabelGPU(`太陽 ${'ABC'[i]}`, css(c), 14, [-0.25, -0.35])), makeLabelGPU('三體星', css(PLANET_COLOR), 14, [1.35, 1.1])];
+  const note = makeLabelGPU(`太陽大小放大 ${SUN_SCALE} 倍，三體星為示意大小；綠色圓盤＝觀測者的地平面，箭頭＝天頂`, '#a9a49c', 12, [0, 0]);
+  overlay.add(...labels, note);
+  stage.extraOverlays.push(...labels, note);
+  const origLayout = stage.layout;
+  const layout = () => { origLayout(); note.position.set(20, 62, 0); };
+  layout();
+
+  const state = newState(), hudState = newState(), up = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
+  function updateData(frame) {
+    tl.state(frame, state);
+    const t = state.t;
+    trail.uT.value = t;
+    bodies.forEach((b, i) => orbits.at(t, i, b.position));
+    suns.forEach((s, i) => {
+      s.userData.gain.value = THREE.MathUtils.clamp(1.25 * Math.pow(state.flux[i], 0.2), 0.7, 2.2);
+      s.userData.time.value = t * 6;
+      planet.userData.u.uDir.value[i].copy(s.position).sub(planet.position).normalize();
+      planet.userData.u.uLit.value[i].set(...colors[i]).multiplyScalar(1.6 * Math.pow(state.flux[i], 0.6));
+    });
+    planet.userData.obs.quaternion.setFromUnitVectors(Y, orbits.zenith(t, up));
+  }
+  function update(frame, dt) {
+    const src = stage.source;
+    if (src) src.update(dt); else updateData(frame);
+    stage.renderWith(frame, dt, src?.bodies ?? bodies, src?.labels ?? labels);
+  }
+
+  let saved = null;
+  function setSource(src) {
+    if (src && !stage.source) saved = stage.stateCam;
+    stage.setSource(src);
+    data.visible = note.visible = !src;
+    for (const l of labels) l.visible = false;
+    if (!src && saved) { stage.restoreCam(saved); saved = null; }
+    layout();
+  }
+  const setFull = (on) => { trail.uFull.value = on ? 1 : 0; };
+  return {
+    update, setFollow: stage.setFollow, setFull, setSource, trail, scene, meta, orbits, bodies, camera, controls, composer, state,
+    setActive: stage.setActive,
+    resize(nw, nh) { stage.resize(nw, nh); note.position.set(20, 62, 0); },
+    hud: (frame, base) => { tl.state(frame, hudState); return { ...base, era: eraSpace(hudState, tl.meta.stable_end, meta.r_sun) }; },
+    bindUI() {
+      const fb = document.querySelector('#follow'), tb = document.querySelector('#trails');
+      const toggleF = () => { stage.setFollow(!stage.follow); stage.syncFollow(); };
+      const toggleT = () => { setFull(!trail.uFull.value); tb.textContent = trail.uFull.value ? '近期軌跡 (T)' : '整段軌跡 (T)'; };
+      fb.onclick = toggleF;
+      tb.onclick = toggleT;
+      addEventListener('keydown', (e) => {
+        if (!controls.enabled || e.repeat || e.target.matches?.('input:not([type=range])')) return;
+        if (e.code === 'KeyF') toggleF(); else if (e.code === 'KeyT' && !stage.source) toggleT();
       });
     },
   };

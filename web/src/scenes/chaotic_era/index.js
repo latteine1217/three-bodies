@@ -1,23 +1,24 @@
-// 三體遊戲・亂紀元：站在三體星地表看三顆太陽（電影鏡頭依 Blender 匯出的分鏡播放，可切自由視角）。
+// 三體遊戲・亂紀元（原生 WebGPU）：站在三體星地表看三顆太陽（電影鏡頭依 Blender 匯出的分鏡播放，可切自由視角）。
 // 場景與材質來源：blender/scenes/chaotic_era/build.py → export_web.py（public/scenes/chaotic_era/）
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { Timeline, newState, hudText } from './timeline.js';
-import { temp, dust, contact } from './materials.js';
-import { createGroundWorld } from './ground.js';
-import { createSpace } from './space.js';
+import { tempGPU as temp, dustGPU as dust, contactGPU as contact } from './materials_gpu.js';
+import { createGroundWorldGPU as createGroundWorld } from './ground_gpu.js';
+import { createSpaceGPU as createSpace } from './space_gpu.js';
 import { AutoAim } from './live.js';
 import { createSandbox } from './sandbox.js';
 
 const DIR = 'scenes/chaotic_era/';
 const LIVE_LENS = 14;   // 與全片相同的焦距 [mm]
 
-export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say }) {
+export default async function setup({ record: RECORD, params, W, H, canvas, renderer, scene, camera, say, backendInfo, gpuSync }) {
   say('載入時間軸與天空…');
   const tl = await Timeline.load(DIR + 'timeline.json');
 
+  let failed = false;   // 兩邊同時載入：太空資料失敗後，地面的進度不可蓋掉錯誤訊息
   const [ground, space] = await Promise.all([
-    createGroundWorld({ dir: DIR, meta: tl.meta, record: RECORD, params, W, H, canvas, renderer, scene, camera, say }),
-    createSpace({ dir: DIR, tl, renderer, canvas, W, H }).catch((e) => { say(e.message); throw e; }),
+    createGroundWorld({ dir: DIR, meta: tl.meta, record: RECORD, params, W, H, canvas, renderer, scene, camera, say: (m) => { if (!failed) say(m); } }),
+    createSpace({ dir: DIR, tl, renderer, canvas, W, H }).catch((e) => { failed = true; say(e.message); throw e; }),
   ]);
 
   const {
@@ -103,7 +104,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     hold: () => !!sandbox?.active,
     autoCamera: () => (sandbox?.active ? '對準太陽 (C)' : '電影鏡頭 (C)'),
     onShell: () => { space.bindUI(); sandbox.bindUI(); },
-    // 給 scripts/bench.mjs 做 A/B 剖析用
-    debug: { scene, csm, sunLights, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state, novelFx },
+    // 給測試與 scripts/bench_backend.mjs 用
+    debug: { scene, csm, sunLights, renderer, camera, THREE, opts, composer, sky, lens, bloom, dof, dust, contact, temp, MB, SHUTTER, space, sandbox, setView, state, novelFx, backendInfo, gpuSync },
   };
 }

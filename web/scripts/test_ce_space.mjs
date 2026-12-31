@@ -116,8 +116,8 @@ print(json.dumps([[[np.interp(q,t,y[:,b*3+k]) for k in range(3)] for b in range(
   const w2 = await S(), dist = (x, y) => Math.hypot(...x.cam.map((v, i) => v - y.cam[i]));
   check('自由視角切換後停在原處且能繼續走', free && dist(w0, w1) < 1e-6 && dist(w1, w2) > 0.5, `切換位移 ${dist(w0, w1).toFixed(4)} m，之後走 ${dist(w1, w2).toFixed(2)} m`);
 
-  const ms = await p.evaluate(() => { const D = window.trisolaris.debug, gl = D.renderer.getContext(), px = new Uint8Array(4), sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    D.setView('space'); window.trisolaris.renderFrame(900); sync(); const t = performance.now(); for (let i = 0; i < 120; i++) window.trisolaris.renderFrame(900 + i); sync(); const r = (performance.now() - t) / 120; D.setView('ground'); return r; });
+  const ms = await p.evaluate(async () => { const D = window.trisolaris.debug, sync = window.trisolaris.gpuSync;
+    D.setView('space'); window.trisolaris.renderFrame(900); await sync(); const t = performance.now(); for (let i = 0; i < 120; i++) window.trisolaris.renderFrame(900 + i); await sync(); const r = (performance.now() - t) / 120; D.setView('ground'); return r; });
   check('太空視角 1080p ≥ 60 fps', ms < 1000 / 60, `${ms.toFixed(1)} ms/幀（${(1000 / ms).toFixed(0)} fps）`);
   await p.close();
 }
@@ -135,8 +135,8 @@ print(json.dumps([[[np.interp(q,t,y[:,b*3+k]) for k in range(3)] for b in range(
   check('?view=space 互動起始視角', u0.space && u0.orbit && u0.btn.includes('回到地面') && !u1.space && !u1.orbit && u1.btn.includes('從太空看'), `開頁「${u0.btn}」→ 按 V「${u1.btn}」`);
   await p.keyboard.press('KeyV'); await settle();
 
-  // T：按鈕文字與軌跡 shader 的 uFull 都要切換，再按一次還原
-  const full = () => p.evaluate(() => { const v = new Set(); for (const s of window.trisolaris.debug.space.composer.passes) s.scene?.traverse((o) => { const u = o.material?.uniforms?.uFull; if (u) v.add(u.value); }); return [...v].join(); });
+  // T：按鈕文字與畫面上軌跡材質的 uFull 都要切換，再按一次還原
+  const full = () => p.evaluate(() => { const v = new Set(); window.trisolaris.debug.space.scene.traverse((o) => { const u = o.material?.uniforms?.uFull; if (u) v.add(u.value); }); return [...v].join(); });
   const t = [];
   for (let i = 0; i < 3; i++) { if (i) await p.keyboard.press('KeyT'); t.push(`${(await ui()).trails}=${await full()}`); }
   check('T 鍵切換軌跡模式', t.join() === '整段軌跡 (T)=0,近期軌跡 (T)=1,整段軌跡 (T)=0', t.join(' → '));

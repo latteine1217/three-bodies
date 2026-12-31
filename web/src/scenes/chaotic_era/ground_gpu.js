@@ -8,7 +8,8 @@ import {
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { loadBin } from './timeline.js';
-import { SkyGPU, sunHaze, atmoDensity } from '../../engine/sky_gpu.js';
+import { SkyGPU } from '../../engine/sky_gpu.js';
+import { sunHaze, atmoDensity } from '../../engine/sky_math.js';
 import { texturesLoaded } from '../../engine/shaderlib.js';
 import {
   sharedGPU, tempGPU, dustGPU, contactGPU, MAPS_BYTES, terrainMapsGPU, createGroundFogNode,
@@ -73,16 +74,18 @@ export async function loadGroundMetaGPU(dir) {
   throw new Error(`載入失敗：找不到 ${dir}ground_meta.json 或 timeline.json`);
 }
 
-// 為每個岩塊 chunk 補上 per-instance 的落地點；亂數與落地高度在 rockMaterialGPU 由它算出，與 WebGL 版的 instanceMatrix[3] 同式。
-// 頂點、索引與 BVH 由同款岩石的所有 chunk 共用，只有 aRock 是各自的
+// 為每個岩塊 chunk 補上 per-instance 的 instanceMatrix 四個欄向量（交錯在同一個緩衝）：落地點 aRock（亂數與落地高度由它算出）
+// 與三個軸 aRockX／Y／Z（世界法線用，見 materials_gpu.js 的 axisNormal），與 WebGL 版讀 instanceMatrix 同式。
+// 頂點、索引與 BVH 由同款岩石的所有 chunk 共用，只有這些是各自的
 function attachRockInstanceData(im, matrices, indices) {
   const src = im.geometry, g = new THREE.BufferGeometry();
   g.setIndex(src.index);
   for (const [name, attr] of Object.entries(src.attributes)) g.setAttribute(name, attr);
   g.boundsTree = src.boundsTree;
-  const data = new Float32Array(indices.length * 3);
-  indices.forEach((o, i) => data.set(matrices.subarray(o + 12, o + 15), i * 3));
-  g.setAttribute('aRock', new THREE.InstancedBufferAttribute(data, 3));
+  const data = new Float32Array(indices.length * 16);
+  indices.forEach((o, i) => data.set(matrices.subarray(o, o + 16), i * 16));
+  const buf = new THREE.InstancedInterleavedBuffer(data, 16);
+  ['aRockX', 'aRockY', 'aRockZ', 'aRock'].forEach((name, k) => g.setAttribute(name, new THREE.InterleavedBufferAttribute(buf, 3, k * 4)));
   im.geometry = g;
 }
 

@@ -108,8 +108,9 @@ const out = await ui();
 check('飛太遠時顯示折返中', out.readout.includes('折返中'), out.readout.split('\n')[1]);
 await act('reset'); await p.click('[data-preset=figure8]'); await act('go'); await p.evaluate(() => window.trisolaris.debug.sandbox.advance(1.5)); await settle(2500);
 if (OUT) await p.screenshot({ path: `${OUT}/running.png` });
-const ms = await p.evaluate(() => { const D = window.trisolaris.debug, gl = D.renderer.getContext(), px = new Uint8Array(4), sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  sync(); const t = performance.now(); for (let i = 0; i < 120; i++) D.space.update(300, 1 / 60); sync(); return (performance.now() - t) / 120; });
+const ms = await p.evaluate(async () => { const D = window.trisolaris.debug, sync = window.trisolaris.gpuSync;
+  await sync(); const t = performance.now(); for (let i = 0; i < 120; i++) { D.renderer.updateFrame(1 / 60); D.space.update(300, 1 / 60); } await sync();   // 不推進 frameId 的話場景不會重畫，量到的是假的
+  return (performance.now() - t) / 120; });
 check('推演中 1080p ≥ 60 fps', ms < 1000 / 60, `${ms.toFixed(1)} ms/幀（${(1000 / ms).toFixed(0)} fps）`);
 
 // 5b. 每幀步數有上限：兩顆質量 0.02 的太陽接觸距離短，基準步長等分成 14 份；4×、一幀 100 ms 需約 6500 步，只算到上限
