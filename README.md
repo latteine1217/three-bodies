@@ -294,6 +294,7 @@ node scripts/test_ce_live.mjs         # 沙盒的地面天象
 node scripts/test_ce_look.mjs         # 亂紀元外觀
 node scripts/test_hc_interact.mjs     # 人列計算機互動
 node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址>   # 三體模擬器雙後端效能與畫面比對；GPU 必須空閒
+node scripts/bench_realtime.mjs <WebGL 位址> <WebGPU 位址>  # 三體模擬器切到地表的等待、卡頓與穩定後 fps；GPU 必須空閒
 ```
 
 `npm test` 以外的這幾項要先開 dev server；server 不在 5173 時，在指令前加 `HC_URL=http://localhost:5174`。`test_simulator_ui` 要測部署版時，把 `HC_URL` 指向它並加 `DEPLOY=1`。全部測試與效能腳本的清單、已知失敗見 STATUS.md「網頁開發、測試、錄影」。

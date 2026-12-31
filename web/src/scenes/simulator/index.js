@@ -226,6 +226,10 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
           onProgress: (ratio, label) => ui?.setLoading(true, ratio, label),
         });
         dressGround(g);
+        ui?.setLoading(true, 0.94, '預先編譯著色器…');
+        live.fill(groundState);
+        await g.warmup(groundState, clock * 30);
+        dressGround(g);   // 暖機期間可能換了預設
         ground = g;
         g.player.enableTouch();
         ui.setPlayer(g.player);
