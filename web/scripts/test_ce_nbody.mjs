@@ -1,4 +1,4 @@
-// 推演沙盒物理測試（不需瀏覽器）：守恆、週期解、邊界收束、行星不受收束力、輸入檢查。用法：node scripts/test_ce_nbody.mjs
+// 三體推演物理測試（不需瀏覽器）：守恆、週期解、邊界收束、行星不受收束力、輸入檢查。用法：node scripts/test_ce_nbody.mjs
 import { NBody, STEP, FIG8_PERIOD, figure8, randomBound, parseInput, sunRadius, luminosity, blackbody, DEFAULTS, T_REF } from '../src/scenes/chaotic_era/nbody.js';
 
 let failed = 0;

@@ -41,7 +41,7 @@ const hook = (mat, csm, fn, key) => baseHook(mat, csm, fn, key, TEMP);
 
 // ---------------------------------------------------------------- 地表
 // 三層材質依坡度與地形貼圖混合：岩壁（cliff_side，側向投影、水平層理）、龜裂地殼（rock_boulder_cracked）、積沙（sandy_gravel_02）。
-// maps：export_web.py 的 terrain_maps.bin（第 0、1 層 = 俯視法線 xy／積沙／凹處，第 2 層 = 可重複的龜裂網），meta 見 timeline
+// maps：export_web.py 的 terrain_maps.bin（第 0、1 層 = 俯視法線 xy／積沙／凹處，第 2 層 = 可重複的龜裂網），meta 見 ground_meta.json
 export const MAPS_BYTES = 2048 * 2048 * 3 * 4;
 export function terrainMaps(buf, aniso) {
   const dim = Math.round(Math.sqrt(buf.byteLength / 12));

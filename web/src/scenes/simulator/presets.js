@@ -2,7 +2,8 @@
 import { DEFAULTS, TEMPS, T_REF, randomBound, parseInput } from '../chaotic_era/nbody.js';
 import { PERIODIC, SOURCES, periodicSuns } from './periodic.js';
 
-// 沿用亂紀元影片（sim/sky.py + filmReference）的標準照度與自轉校準，讓模擬器不需先下載 orbits.bin / timeline.json 即可啟動
+// 標準照度、曝光與自轉的校準值，來自 sim/simulate.py --seed 352 143 的軌道與 sim/sky.py：
+// observer 的自轉軸 axis 是恆紀元行星平均軌道面的法線，omega、lat 同 sky.py 的 spin，e1 = axis × x 軸、e2 = axis × e1（皆正規化）；fluxUnit、groundRef 使恆紀元（t = 9~11）的照度中位數、平均地面受照成為 1 的基準；lumRef 是開場 600 幀白天的場景亮度中位數
 export const CANONICAL_REF = Object.freeze({
   observer: Object.freeze({
     axis: [0.06392317943051161, -0.006216271810362519, -0.9979354613882976],

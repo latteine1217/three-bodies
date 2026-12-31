@@ -2,7 +2,7 @@
 // 設計依循 glanceable-ui：只留必要標籤、預選預設立即運行、不靠大段說明文字引導、窄螢幕自動收合。
 import * as THREE from 'three';
 import { NAMES, DEFAULTS, blackbody } from '../chaotic_era/nbody.js';
-import { PLANET_COLOR } from '../chaotic_era/space.js';
+import { PLANET_COLOR } from '../chaotic_era/space_data.js';
 import { PRESETS, DEFAULT_OBSERVER, encodeConfigHash, serializeConfig, deserializeConfig } from './presets.js';
 import { SOURCES, DATA_SOURCES, STABILITY_SOURCE } from './periodic.js';
 import { createOrbitGallery } from './orbit_gallery.js';

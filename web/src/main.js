@@ -26,7 +26,7 @@ if (!entry) {
     if (entry.backend === 'webgpu') {
       const { createWebGPUEngine } = await import('./engine/engine_gpu.js');
       eng = await createWebGPUEngine();
-    } else if (__WITH_CHAOTIC_ERA__ || __WITH_HUMAN_COMPUTER__) {
+    } else if (__WITH_HUMAN_COMPUTER__) {
       const { createEngine } = await import('./engine/engine.js');
       eng = createEngine();
     } else {

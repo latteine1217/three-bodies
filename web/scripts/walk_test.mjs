@@ -1,5 +1,5 @@
 // 自由視角煙霧測試：切到自由模式，走 3 秒、跑 3 秒、跳一次，印出位置、FPS 與頁面錯誤。
-// 用法：node scripts/walk_test.mjs [截圖輸出資料夾，預設目前目錄] [場景 id，預設 chaotic_era]
+// 用法：node scripts/walk_test.mjs [截圖輸出資料夾，預設目前目錄] [場景 id，預設 human_computer]
 import { chromium } from 'playwright';
 const S = process.argv[2] || '.';
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
@@ -7,7 +7,7 @@ const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
 const errs = [];
 p.on('pageerror', (e) => errs.push(e.message));
 p.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('404')) errs.push(m.text()); });
-await p.goto(`${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=${process.argv[3] || 'chaotic_era'}&frame=100`);
+await p.goto(`${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=${process.argv[3] || 'human_computer'}&frame=100`);
 await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
 await p.waitForTimeout(1500);
 await p.screenshot({ path: `${S}/walk_0_cinematic.png` });

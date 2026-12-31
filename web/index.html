@@ -17,41 +17,6 @@
     #era { font-size: 22px; margin-top: 4px; letter-spacing: 0.05em; }
     #clock { font-size: 12px; opacity: 0.65; margin-top: 2px; font-variant-numeric: tabular-nums; }
     #readout { font-size: 13px; line-height: 1.7; margin-top: 6px; white-space: pre-line; opacity: 0.85; font-variant-numeric: tabular-nums; }
-    /* 推演沙盒（scenes/chaotic_era/sandbox.js） */
-    #sandbox-open, #sandbox { display: none; }
-    body.space #sandbox-open { display: block; position: fixed; top: 72px; right: 24px; padding: 9px 18px; cursor: pointer; background: #e9a45a;
-      color: #1a1108; border: 0; border-radius: 6px; font: inherit; font-size: 15px; }
-    body.space.sandbox #sandbox-open, body.space.sandbox #space-help, body.sandbox #play, body.sandbox #time, body.sandbox #trails { display: none; }
-    body.sandbox.has-view #view-toggle, body.sandbox.has-view #help { right: 364px; }   /* 面板左側 */
-    body.sandbox #bar { justify-content: flex-end; left: auto; }
-    body.sandbox #sandbox { display: flex; flex-direction: column; position: fixed; top: 20px; right: 24px; width: 320px; max-height: calc(100vh - 100px);
-      background: #0b0d10e0; border: 1px solid #fff3; border-radius: 8px; font-size: 13px; }
-    #sandbox button { background: #fff1; color: inherit; border: 1px solid #fff3; border-radius: 5px; padding: 6px 10px; font: inherit; cursor: pointer; }
-    #sandbox button:hover:not(:disabled) { background: #fff3; }
-    #sandbox button:disabled { opacity: 0.4; cursor: default; }
-    #sandbox button.primary { background: #e9a45a; color: #1a1108; border-color: transparent; font-weight: 600; }
-    #sandbox header, #sandbox footer { display: flex; gap: 8px; align-items: center; padding: 10px 14px; }
-    #sandbox header b { flex: 1; font-size: 15px; font-weight: 500; }
-    #sandbox footer { border-top: 1px solid #fff2; flex-wrap: wrap; }
-    #sandbox footer button { flex: 1; padding: 9px 10px; }
-    #sandbox .body { overflow: auto; padding: 0 14px 10px; }
-    #sandbox.collapsed .body { display: none; }
-    #sandbox .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 6px; }
-    #sandbox .presets button[aria-pressed=true] { border-color: #e9a45a; color: #ffc98c; }
-    #sandbox fieldset { border: 0; border-top: 1px solid #fff2; margin: 0; padding: 8px 0; min-width: 0; }
-    #sandbox .name { display: flex; align-items: center; gap: 8px; font-weight: 500; margin-bottom: 4px; }
-    #sandbox .dot { width: 12px; height: 12px; border-radius: 50%; }
-    #sandbox .row { display: grid; grid-template-columns: 62px repeat(3, 1fr); gap: 5px; align-items: center; margin-top: 4px; }
-    #sandbox .row.two { grid-template-columns: 62px 1fr 62px 1fr; }
-    #sandbox .row > span { opacity: 0.7; }
-    #sandbox input:not([type=checkbox]) { width: 100%; box-sizing: border-box; min-width: 0; background: #0006; color: inherit; border: 1px solid #fff3; border-radius: 4px;
-      padding: 4px 5px; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
-    #sandbox input:disabled { opacity: 0.5; }
-    #sandbox input.bad { border-color: #ff6a5a; background: #ff6a5a22; }
-    #sandbox .error { flex-basis: 100%; color: #ff9a8c; }
-    #sandbox .error:empty { display: none; }
-    #sandbox details { border-top: 1px solid #fff2; padding: 8px 0 0; opacity: 0.8; }
-    #sandbox summary { cursor: pointer; }
     #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 12px; align-items: center;
       padding: 14px 24px; background: linear-gradient(transparent, #0009); opacity: 0.35; transition: opacity 0.3s; }
     #bar:hover { opacity: 1; }
@@ -65,19 +30,16 @@
     body.free #help { opacity: 0.85; }
     body.free #help.dim { opacity: 0.35; }
     body.free #view { cursor: crosshair; }
-    #view-toggle, #space-tools, #space-help { display: none; }
+    #view-toggle, #space-tools { display: none; }
     body.has-view #view-toggle { display: block; position: fixed; top: 20px; right: 24px; padding: 9px 18px; cursor: pointer;
       background: #0008; color: inherit; border: 1px solid #fff6; border-radius: 6px; font: inherit; font-size: 15px; }
     body.has-view #view-toggle:hover { background: #fff3; }
-    body.has-view #help { top: 72px; }
     body.space #help, body.space #mode { display: none; }
     body.space #view { cursor: grab; }
     body.space #space-tools { display: flex; gap: 12px; }
-    body.space #space-help { display: block; position: fixed; top: 124px; right: 24px; text-align: right; font-size: 12px;
-      opacity: 0.6; text-shadow: 0 1px 3px #000a; pointer-events: none; }
     #menu { display: none; }
     body.menu #menu { display: block; position: fixed; inset: 0; padding: 12vh 10vw; background: #000; overflow: auto; }
-    body.menu #loading, body.menu #hud, body.menu #bar, body.menu #view-toggle, body.menu #sandbox-open { display: none; }
+    body.menu #loading, body.menu #hud, body.menu #bar, body.menu #view-toggle { display: none; }
     #menu h1 { font-weight: 400; letter-spacing: 0.4em; font-size: 28px; margin: 0 0 6px; }
     #menu p { opacity: 0.6; margin: 0 0 32px; }
     #menu p.notice { margin: 28px 0 0; font-size: 12px; opacity: 0.45; }
@@ -90,7 +52,7 @@
     #menu b { display: block; font-weight: 500; font-size: 17px; margin-bottom: 4px; }
     #menu span { opacity: 0.65; font-size: 13px; }
     /* 獨立三體模擬器（scenes/simulator/） */
-    body.simulator #play, body.simulator #time, body.simulator #trails, body.simulator #sandbox-open, body.simulator #sandbox { display: none; }
+    body.simulator #play, body.simulator #time { display: none; }
     body.simulator #bar { justify-content: flex-end; left: auto; opacity: 0.85; background: none; padding: 14px 20px; gap: 8px; }
     body.simulator #hud { top: 44px; left: 20px; }
     body.simulator #era { display: flex; align-items: center; gap: 8px; font-weight: 500; }
@@ -101,8 +63,7 @@
     body.simulator #view-toggle:hover:not(:disabled) { background: #f2b46e; }
     body.simulator #view-toggle:disabled { opacity: 0.55; cursor: progress; }
     body.simulator.sim-panel-open #view-toggle { right: 356px; }
-    body.simulator.sim-panel-open #help, body.simulator.sim-panel-open #space-help { right: 356px; }
-    body.simulator #space-help { display: none; }
+    body.simulator.sim-panel-open #help { right: 356px; }
     body.simulator #help { top: 106px; right: 20px; }
     #sim-back { position: fixed; top: 14px; left: 20px; color: #e8e2d8aa; text-decoration: none; font-size: 12px;
       padding: 3px 8px; border: 1px solid #fff2; border-radius: 4px; background: #0b0d1099; backdrop-filter: blur(8px); }
@@ -187,8 +148,7 @@
     @media (max-width: 900px) {
       body.simulator.sim-panel-open #view-toggle,
       body.simulator.sim-panel-open #sim-top-tools,
-      body.simulator.sim-panel-open #help,
-      body.simulator.sim-panel-open #space-help { right: 16px; }
+      body.simulator.sim-panel-open #help { right: 16px; }
       #sim-panel { width: calc(100vw - 24px); right: 12px; top: 104px; max-height: calc(100vh - 168px); }
       #sim-dash { left: 12px; right: 12px; width: auto; bottom: 58px; }
       body.simulator #bar { left: 0; right: 0; justify-content: center; background: linear-gradient(transparent, #000c); padding: 10px 10px; gap: 6px; }
@@ -213,9 +173,6 @@
   </div>
   <div id="help">點擊畫面鎖定滑鼠<br />WASD 移動・Shift 奔跑・Space 跳躍<br />Esc 釋放滑鼠・C 離開自由視角</div>
   <button id="view-toggle"></button>
-  <div id="space-help">拖曳旋轉・滾輪縮放<br />F 跟隨行星・T 整段軌跡</div>
-  <button id="sandbox-open">自訂三顆太陽</button>
-  <section id="sandbox" aria-label="推演沙盒"></section>
   <div id="bar">
     <button id="play">暫停</button>
     <input id="time" type="range" min="1" max="2700" step="0.01" value="1" />
@@ -223,7 +180,7 @@
       <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
       <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
     </select>
-    <span id="space-tools"><button id="follow">跟隨行星 (F)</button><button id="trails">整段軌跡 (T)</button></span>
+    <span id="space-tools"><button id="follow">跟隨行星 (F)</button></span>
     <button id="mode">自由視角 (C)</button>
     <span id="fps"></span>
   </div>

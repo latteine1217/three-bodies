@@ -1,7 +1,6 @@
 // 公開靜態網站打包腳本：輸出可直接部署至 Cloudflare Pages / Vercel / GitHub Pages 的精簡 dist-deploy/。
 // 用法：node scripts/build_deploy.mjs [--include-hc] [--out dist-deploy]
 // 預設只有三體模擬器（所有單檔皆 < 25 MB），首頁直接進入；加 --include-hc 另打包人列計算機，首頁改為選單。
-// 亂紀元電影版不部署：地表共用它的 scenes/chaotic_era/ 素材，但 timeline.json 與 orbits.* 只有電影版需要，不輸出。
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -91,7 +90,6 @@ const ceSrc = path.join(PUB, 'scenes/chaotic_era');
 const ceOut = path.join(OUT, 'scenes/chaotic_era');
 ensureDir(ceOut);
 
-const tl = JSON.parse(fs.readFileSync(path.join(ceSrc, 'timeline.json'), 'utf8'));
 const assets = {
   scene: 'scene.glb.gz',
   ground_height: 'ground_height.bin.gz',
@@ -99,8 +97,8 @@ const assets = {
   rocks_bin: 'rocks.bin.gz',
   terrain_maps: 'terrain_maps_packed.bin.gz',
 };
-tl.meta.assets = assets;
-fs.writeFileSync(path.join(ceOut, 'ground_meta.json'), JSON.stringify(tl.meta));
+const meta = JSON.parse(fs.readFileSync(path.join(ceSrc, 'ground_meta.json'), 'utf8'));
+fs.writeFileSync(path.join(ceOut, 'ground_meta.json'), JSON.stringify({ ...meta, assets }));
 
 const sceneGz = writeGzip(fs.readFileSync(path.join(ceSrc, 'scene.glb')), path.join(ceOut, assets.scene));
 const heightGz = writeGzip(fs.readFileSync(path.join(ceSrc, 'ground_height.bin')), path.join(ceOut, assets.ground_height));

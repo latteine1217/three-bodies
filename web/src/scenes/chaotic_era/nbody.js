@@ -1,4 +1,4 @@
-// 推演沙盒的物理：3 顆太陽＋行星，PEFRL 四階辛積分＋太陽接觸判定＋邊界收束。零 three.js 依賴，可在 node 測。
+// 三體推演的物理：3 顆太陽＋行星，PEFRL 四階辛積分＋太陽接觸判定＋邊界收束。零 three.js 依賴，可在 node 測。
 // 移植自使用者的 three-bodies 專案（MIT）js/physics.js 與 js/blackbody.js，參數依本專案單位重新標定。
 // 單位與座標同 sim/simulate.py：G = 1、太陽質量 ~1、初始間距 ~1；x、y 為軌道面，z 向上。行星是無質量的試驗粒子。
 

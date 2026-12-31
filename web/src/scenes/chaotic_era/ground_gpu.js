@@ -68,7 +68,6 @@ export const checkScene = (root, url = 'scene.glb') => checkNames(root, url, PAR
 export const checkRocks = (root, count, url = 'rocks.glb') => checkNames(root, url, Array.from({ length: count }, (_, k) => ['rock', new RegExp(`^Rock${k}$`), 1]));
 
 export const EXPOSURE_BIAS = -0.35;
-const SHUTTER = 0.5;
 const FSTOP = 0.6;
 
 async function fetchBytes(url, onBytes) {
@@ -109,15 +108,12 @@ async function fetchBin(url, bytes, onBytes) {
   return buf;
 }
 
+// 地表參數（blender 的 export_web.py 匯出；部署版另有 assets：壓縮後的檔名）
 export async function loadGroundMetaGPU(dir) {
-  for (const file of ['ground_meta.json', 'timeline.json']) {
-    const r = await fetch(dir + file);
-    if (!r.ok) continue;
-    const json = await r.json().catch(() => null);
-    const meta = json?.meta ?? json;
-    if (meta?.rock_counts && meta?.terrain_maps?.half) return meta;
-  }
-  throw new Error(`載入失敗：找不到 ${dir}ground_meta.json 或 timeline.json`);
+  const url = `${dir}ground_meta.json`, r = await fetch(url);
+  const meta = r.ok ? await r.json().catch(() => null) : null;   // vite 對不存在的檔案回傳 index.html
+  if (!meta?.rock_counts || !meta.terrain_maps?.half) throw new Error(`載入失敗：${url} 缺檔或內容不完整`);
+  return meta;
 }
 
 // 為每個岩塊 chunk 補上 per-instance 的 instanceMatrix 四個欄向量（交錯在同一個緩衝）：落地點 aRock（亂數與落地高度由它算出）
@@ -230,9 +226,9 @@ function bakeContactGPU(renderer, rockMeshes) {
 
 export async function createGroundWorldGPU({
   dir, meta, record = false, params = new URLSearchParams(), W, H, canvas, renderer, scene, camera,
-  say = () => {}, onProgress = null,
+  onProgress = null,
 }) {
-  const report = (ratio, label) => { say(label); onProgress?.(ratio, label); };
+  const report = (ratio, label) => onProgress?.(ratio, label);
   report(0.05, '載入天空查表…');
   const sky = await SkyGPU.create(meta);
   sky.addTo(scene);
@@ -345,16 +341,9 @@ export async function createGroundWorldGPU({
     fetchBytes(mapsUrl, onProgress ? (l, t) => { parts.maps = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
   ]);
 
-  let heights, maps;
-  try {
-    heights = parseHeights(heightBuf, heightUrl);
-    maps = unpackMaps(mapBuf, mapsUrl);
-    checkScene(sceneGlb.scene, sceneUrl);
-    checkRocks(rockGlb.scene, meta.rock_counts.length, rocksGlbUrl);
-  } catch (e) {
-    say(e.message);   // 電影版沒有其他地方顯示原因；模擬器由 ensureGround 顯示
-    throw e;
-  }
+  const heights = parseHeights(heightBuf, heightUrl), maps = unpackMaps(mapBuf, mapsUrl);
+  checkScene(sceneGlb.scene, sceneUrl);
+  checkRocks(rockGlb.scene, meta.rock_counts.length, rocksGlbUrl);
 
   report(0.86, '建立地表材質與實例…');
   const rockMats = new Float32Array(rockBuf);
@@ -411,14 +400,13 @@ export async function createGroundWorldGPU({
 
   const pr = renderer.getPixelRatio();
   let curH = H;
-  const { composer, lens, bloom, dof, renderAccum } = makePostGPU(renderer, scene, camera, W * pr, H * pr, { dof: record });
+  const { composer, lens, bloom, dof } = makePostGPU(renderer, scene, camera, W * pr, H * pr, { dof: record });
   lens.uniforms.uContrast.value = 1.14;
   lens.uniforms.uDispersion.value = 0.003;
   lens.uniforms.uVignette.value = 0.38;
   lens.uniforms.uGrain.value = 0.05;
   bloom.strength = 0.22;
   bloom.radius = 0.8;
-  const MB = record ? Math.max(1, Math.round(+(params.get('mb') || 1))) : 1;
   lens.uniforms.uAspect.value = W / H;
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envRT = null;
@@ -428,26 +416,15 @@ export async function createGroundWorldGPU({
     envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
     ice: 1, thin: 1, ember: 1, sunAtmo: 1, dual: 1, flyHalo: 1, snow: 1, fires: 1, steam: 1,
   };
-  let shadowSun = 0, lastLens = -1, envCounter = 0;
+  let shadowSun = 0, lensReady = false, envCounter = 0;
   const fwd = new THREE.Vector3();
-  const hfovToV = (mm) => {
-    const h = 2 * Math.atan(meta.sensor_width_mm / 2 / mm);
-    return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(h / 2) / camera.aspect));
-  };
-  function setLens(mm) {
-    if (mm === lastLens) return;
-    camera.fov = hfovToV(mm);
-    camera.updateProjectionMatrix();
-    csm.updateFrustums();
-    lastLens = mm;
-  }
   const freeFov = () => Math.max(70, 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(25)) / camera.aspect)));
   function setFreeLens() {
-    if (lastLens === 0) return;
+    if (lensReady) return;
     camera.fov = freeFov();
     camera.updateProjectionMatrix();
     csm.updateFrustums();
-    lastLens = 0;
+    lensReady = true;
   }
   function updateCasters() {
     for (const c of casters) c.obj.castShadow = c.center.distanceTo(camera.position) - c.radius < c.range;
@@ -581,8 +558,8 @@ export async function createGroundWorldGPU({
   function onResize(nw = innerWidth, nh = innerHeight) {
     curH = nh;
     lens.uniforms.uAspect.value = nw / nh;
-    if (lastLens >= 0) {
-      camera.fov = lastLens > 0 ? hfovToV(lastLens) : freeFov();
+    if (lensReady) {
+      camera.fov = freeFov();
       camera.updateProjectionMatrix();
     }
     csm.updateFrustums();
@@ -615,9 +592,8 @@ export async function createGroundWorldGPU({
   await texturesLoaded();
 
   return {
-    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, renderAccum, player, opts, novelFx,
-    MB, SHUTTER, setLens, setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize, warmup,
+    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, player, opts, novelFx,
+    setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize, warmup,
     getShadowSun: () => shadowSun,
-    setShadowSun: (i) => { shadowSun = i; },
   };
 }

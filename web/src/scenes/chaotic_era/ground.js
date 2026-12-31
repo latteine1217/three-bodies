@@ -1,5 +1,4 @@
 // 亂紀元／模擬器共用的三體星地表場景：天空、大氣光學、CSM 陰影、地形與原著地標、岩塊實例、原著動態細節、後製與第一人稱玩家。
-// 電影版（chaotic_era/index.js）在啟動時直接載入；三體模擬器（simulator/index.js）在使用者切到地表視角時才按需載入並回報進度。
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
@@ -100,16 +99,12 @@ function bakeContact(renderer, scene) {
   contact.map.value = b.texture;
 }
 
-// 取得地表場景所需的 meta（優先讀精簡版 ground_meta.json，缺檔時退回 timeline.json）
+// 取得地表場景所需的 meta
 export async function loadGroundMeta(dir) {
-  for (const file of ['ground_meta.json', 'timeline.json']) {
-    const r = await fetch(dir + file);
-    if (!r.ok) continue;
-    const json = await r.json().catch(() => null);
-    const meta = json?.meta ?? json;
-    if (meta?.rock_counts && meta?.terrain_maps?.half) return meta;
-  }
-  throw new Error(`載入失敗：找不到 ${dir}ground_meta.json 或 timeline.json`);
+  const r = await fetch(`${dir}ground_meta.json`);
+  const meta = r.ok ? await r.json().catch(() => null) : null;
+  if (meta?.rock_counts && meta?.terrain_maps?.half) return meta;
+  throw new Error(`載入失敗：找不到 ${dir}ground_meta.json`);
 }
 
 export async function createGroundWorld({

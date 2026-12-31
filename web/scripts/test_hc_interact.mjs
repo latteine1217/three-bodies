@@ -26,12 +26,12 @@ page.on('framenavigated', (f) => {
 console.log('=== 電影鏡頭 ===');
 check(await page.$eval('#hc-panel', (e) => e.classList.contains('off')), '電影鏡頭時面板停用');
 check((await page.textContent('#title')) === '三體遊戲・人列計算機', '標題');
-// 太空／地面切換與推演沙盒是亂紀元專用（index.html 共用同一份標記）；按 V 也不可切換
-const ceUi = () => page.evaluate(() => ['#view-toggle', '#space-tools', '#space-help', '#sandbox-open', '#sandbox']
-  .filter((s) => getComputedStyle(document.querySelector(s)).display !== 'none').concat([...document.body.classList].filter((c) => ['has-view', 'space', 'sandbox'].includes(c))));
+// 太空／地面切換是三體模擬器專用（index.html 共用同一份標記）；按 V 也不可切換
+const ceUi = () => page.evaluate(() => ['#view-toggle', '#space-tools']
+  .filter((s) => getComputedStyle(document.querySelector(s)).display !== 'none').concat([...document.body.classList].filter((c) => ['has-view', 'space'].includes(c))));
 await page.keyboard.press('KeyV');
 await sleep(400);
-check((await ceUi()).length === 0, `不顯示亂紀元的太空視角、沙盒按鈕（電影鏡頭，按 V 之後：${(await ceUi()).join('、') || '無'}）`);
+check((await ceUi()).length === 0, `不顯示模擬器的太空視角按鈕（電影鏡頭，按 V 之後：${(await ceUi()).join('、') || '無'}）`);
 
 console.log('=== 自由視角與面板下令 ===');
 await page.keyboard.press('KeyC');

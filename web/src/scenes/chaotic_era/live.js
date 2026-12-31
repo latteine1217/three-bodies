@@ -1,4 +1,4 @@
-// 地面即時天象：由推演沙盒的位置與速度，逐步算出地面畫面所需的 state（欄位同 Timeline.state()）。零 three.js 依賴，可在 node 測。
+// 地面即時天象：由推演的位置與速度，逐步算出地面畫面所需的 state（timeline.js 的 newState）。零 three.js 依賴，可在 node 測。
 // 公式移植自 sim/sky.py（地平座標、視半徑、照度、熱慣性、時間重映射）與 blender/scenes/chaotic_era/build.py
 // （night_amount、auto_exposure、build_suns 的光源淡出）。與影片的差異：
 //   曝光 ev、暗夜程度 dark：影片是前後對稱的平均（31 幀、9 幀），用到未來資訊；這裡改成只看過去的一階低通，亮暗轉換晚幾幀
@@ -63,50 +63,25 @@ export function horizon({ axis, e1, e2, omega, lat }, t) {
   return { east, up, north: cross(up, east) };
 }
 
-// 影片的正規化基準。照度與地面受照的「常溫」取片中的恆紀元 [片頭, stable_end)，曝光基準取前 600 幀白天的中位數
-export function filmReference({ meta, data }, tl) {
-  const toSim = ([x, y, z]) => [x, -z, y], o = meta.observer;
-  const observer = { axis: toSim(o.axis), e1: toSim(o.e1), e2: toSim(o.e2), omega: o.omega, lat: o.lat }, total = [], ground = [];
-  for (let k = 0; k < meta.samples; k++) {
-    const t = meta.t0 + k * meta.dt;
-    if (t < meta.t_sim[0] - 1e-9 || t >= tl.meta.stable_end - 1e-9) continue;
-    const at = (b) => toSim(data.subarray((k * 4 + b) * 3, (k * 4 + b) * 3 + 3)), p = at(3), { up } = horizon(observer, t);
-    let f = 0, g = 0;
-    for (let i = 0; i < 3; i++) { const r = at(i).map((v, j) => v - p[j]), d2 = dot(r, r), q = meta.mass[i] ** 3.5 / d2; f += q; g += q * Math.max(dot(r, up) / Math.sqrt(d2), 0); }
-    total.push(f); ground.push(g);
-  }
-  const median = (a) => { a.sort((x, y) => x - y); const n = a.length; return (a[(n - 1) >> 1] + a[n >> 1]) / 2; };
-  const fluxUnit = 1 / median(total);
-  const lum = tl.frames.slice(0, 600).map((f) => sceneLum(f.flux, f.sun.map((d) => Math.asin(clamp(d[1], -1, 1)) / DEG))).filter((v) => v > 0.05);
-  return { observer, fluxUnit, groundRef: ground.reduce((a, b) => a + b) / ground.length * fluxUnit, lumRef: median(lum), sunGain: tl.meta.sun_light_gain };
-}
-
 export class LiveSky {
-  // eclipse：日食時依未遮圓盤比例減少照度、直射光與加熱（模擬器）。預設關閉：影片資料不含日食減光，電影版沙盒須與它一致
-  // trueDist：state 帶出與太陽的真實距離，飛星與遮擋順序依它判定（模擬器）。預設關閉：電影版沙盒的地面紀元文字與影片共用 era()，
-  // 以固定半徑由視半徑反推飛星，畫面須用同一種算法
-  constructor(ref, { eclipse = false, trueDist = false } = {}) {
+  // ref：正規化基準與觀測者（presets.js 的 CANONICAL_REF）
+  constructor(ref) {
     this.ref = ref;
-    this.eclipse = eclipse;
-    this.trueDist = trueDist;
     this.sun = [[0, 1, 0], [0, 1, 0], [0, 1, 0]];
     for (const k of ['el', 'ang', 'dist', 'flux', 'full', 'energy']) this[k] = [0, 0, 0];
   }
 
   // stars：{ gain: [3]（距離 1 處的照度，恆紀元 = 1）, radius: [3] }；t：絕對模擬時間（決定自轉相位）
-  // seed：接續影片時的 { temp, ev, dark }；沒有時溫度取目前位置的全日平均，曝光取當下值
-  reset(stars, x, v, t, seed = null) {
+  // 溫度取目前位置的全日平均（不計日食：食的時間遠短於一天），曝光取當下值
+  reset(stars, x, v, t) {
     this.stars = stars;
     this.evaluate(x, v, t);
-    if (seed) this.heat = 10 ** seed.temp * this.ref.groundRef;
-    else {
-      this.heat = 0;
-      for (let k = 0, n = 48; k < n; k++) { const { up } = horizon(this.ref.observer, t + k / n * 2 * Math.PI / this.ref.observer.omega);
-        for (let i = 0; i < 3; i++) this.heat += this.full[i] * Math.max(dot(this.dir[i], up), 0) / n; }   // 全日平均不計日食：食的時間遠短於一天
-    }
+    this.heat = 0;
+    for (let k = 0, n = 48; k < n; k++) { const { up } = horizon(this.ref.observer, t + k / n * 2 * Math.PI / this.ref.observer.omega);
+      for (let i = 0; i < 3; i++) this.heat += this.full[i] * Math.max(dot(this.dir[i], up), 0) / n; }
     this.stepDensity = this.density;
-    this.ev = seed?.ev ?? this.rawEv;
-    this.dark = seed?.dark ?? this.rawDark;
+    this.ev = this.rawEv;
+    this.dark = this.rawDark;
   }
 
   // 由位置 x、速度 v（各 12 個數：三顆太陽＋行星）算瞬時量。density：天上最快的可見運動（弧度／模擬單位），不低於星空的 Ω
@@ -117,7 +92,7 @@ export class LiveSky {
     this.ground = 0;
     this.density = o.omega;
     let day = 0;
-    const seen = this.eclipse ? sunVisibility(x, radius) : null;
+    const seen = sunVisibility(x, radius);   // 日食依未遮圓盤比例減少照度、直射光與加熱
     for (let i = 0; i < 3; i++) {
       const r = [0, 1, 2].map((k) => x[i * 3 + k] - x[9 + k]), w = [0, 1, 2].map((k) => v[i * 3 + k] - v[9 + k]);
       const d = Math.sqrt(dot(r, r)), u = this.dir[i] = r.map((c) => c / d), vr = dot(w, u), y = clamp(dot(u, up), -1, 1);
@@ -125,7 +100,7 @@ export class LiveSky {
       const el = this.el[i] = Math.asin(y) / DEG, sin = Math.min(radius[i] / d, 1), a = this.ang[i] = Math.asin(sin);
       this.dist[i] = d;
       this.full[i] = gain[i] / (d * d);
-      const f = this.flux[i] = this.full[i] * (seen ? seen[i] : 1);
+      const f = this.flux[i] = this.full[i] * seen[i];
       this.energy[i] = sunGain * Math.min(f, FLUX_CAP) * smoothstep(el, -1.5, 2);
       this.ground += f * Math.max(y, 0);
       day += Math.min(f / 0.3, 1) * smoothstep(el, -18, 3);
@@ -159,32 +134,21 @@ export class LiveSky {
     this.evaluate(x.map((c, k) => c + v[k] * over), v, t + over);
   }
 
-  // 寫進 Timeline 的 state（鏡頭欄位不動）
+  // 寫進 newState() 的 state
   fill(out) {
-    out.dist = this.trueDist ? this.dist : null;
-    for (let i = 0; i < 3; i++) { out.sunDir[i].set(...this.sun[i]); out.ang[i] = this.ang[i]; out.flux[i] = this.flux[i]; out.energy[i] = this.energy[i]; }
+    for (let i = 0; i < 3; i++) { out.sunDir[i].set(...this.sun[i]); out.ang[i] = this.ang[i]; out.dist[i] = this.dist[i]; out.flux[i] = this.flux[i]; out.energy[i] = this.energy[i]; }
     for (const k of ['t', 'temp', 'ev', 'night', 'dark']) out[k] = this[k];
     return out;
   }
 }
 
-// 自動鏡頭：固定機位，朝向重新取景當下最亮太陽的方位，俯仰固定，兩次取景之間完全不動。太陽 1 秒轉 78°，跟著轉會讓人暈；
-// 只有最亮的太陽離開畫面中央 ±35° 或換了一顆時才硬切到新方位（同影片的分鏡，不搖鏡），且至少隔 6 秒。沒有太陽時朝東等日出（三顆都由東方升起）
-export const REFRAME_DEG = 35, REFRAME_GAP = 6;
-const PITCH = 18 * DEG;   // 14 mm 鏡頭垂直視角 72°：看得到仰角 -18°~54°
-export class AutoAim {
-  constructor() { this.best = -1; this.framed = -1; this.yaw = null; this.pitch = PITCH; this.age = 0; }
-
-  // dt：實際秒數（暫停時為 0）；snap：立即取景。yaw = 方位角（0 = 北、90° = 東），弧度
-  update(sky, dt, snap = false) {
-    const score = (i) => (i < 0 ? 0 : Math.min(sky.flux[i], FLUX_CAP) * smoothstep(sky.el[i] + sky.ang[i] / DEG, -6, 0));
-    let top = 0;
-    for (let i = 1; i < 3; i++) if (score(i) > score(top)) top = i;
-    if (!(score(this.best) > 0) || score(top) > 1.2 * score(this.best)) this.best = score(top) > 0 ? top : -1;   // 照度相近時不來回切換
-    const s = sky.sun[this.best], yaw = s ? Math.atan2(s[0], -s[2]) : Math.PI / 2;
-    this.age += dt;
-    const off = this.yaw === null ? Infinity : Math.abs(Math.atan2(Math.sin(yaw - this.yaw), Math.cos(yaw - this.yaw)));
-    if (!snap && off < Infinity && (this.age < REFRAME_GAP || (this.best === this.framed && off <= REFRAME_DEG * DEG))) return;
-    this.yaw = yaw; this.framed = this.best; this.age = 0;
-  }
+// 第一次進地表的取景：朝向當下最亮的太陽，沒有太陽時朝東等日出（三顆都由東方升起）；俯仰固定。
+// yaw = 方位角（0 = 北、90° = 東），弧度
+const PITCH = 18 * DEG;   // 垂直視角 72° 時看得到仰角 -18°~54°
+export function aimSun(sky) {
+  const score = (i) => Math.min(sky.flux[i], FLUX_CAP) * smoothstep(sky.el[i] + sky.ang[i] / DEG, -6, 0);
+  let top = 0;
+  for (let i = 1; i < 3; i++) if (score(i) > score(top)) top = i;
+  const s = sky.sun[top];
+  return { yaw: score(top) > 0 ? Math.atan2(s[0], -s[2]) : Math.PI / 2, pitch: PITCH };
 }

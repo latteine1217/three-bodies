@@ -1,5 +1,5 @@
 // 地表素材測試（不需瀏覽器）：地形重建公式、高度檔檢查、glb 物件名稱檢查、部署版俯視貼圖的打包與還原。
-// 用法：node scripts/test_ce_ground.mjs（需先有 public/scenes/chaotic_era/ 的 scene.glb、rocks.glb、timeline.json）
+// 用法：node scripts/test_ce_ground.mjs（需先有 public/scenes/chaotic_era/ 的 scene.glb、rocks.glb）
 import fs from 'node:fs';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -87,7 +87,7 @@ const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u
 {
   const DIR = new URL('../public/scenes/chaotic_era/', import.meta.url);
   const load = async (f) => (await new GLTFLoader().parseAsync(new Uint8Array(fs.readFileSync(new URL(f, DIR))).buffer, '')).scene;
-  const nRocks = JSON.parse(fs.readFileSync(new URL('timeline.json', DIR))).meta.rock_counts.length;
+  const nRocks = JSON.parse(fs.readFileSync(new URL('ground_meta.json', DIR))).rock_counts.length;
   const add = (root, name, mesh = true) => { const o = mesh ? new THREE.Mesh() : new THREE.Group(); o.name = name; root.add(o); };
   const scene = await load('scene.glb'), rocks = await load('rocks.glb');
   const ok = errorOf(() => checkScene(scene)) || errorOf(() => checkRocks(rocks, nRocks));

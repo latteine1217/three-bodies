@@ -6,12 +6,11 @@
 
 > 非官方聲明：本專案是粉絲自製作品，靈感來自劉慈欣的小說《三體》，與劉慈欣及《三體》版權方無關。
 
-線上版只有三體模擬器；亂紀元電影版、人列計算機與錄影流程的原始碼也在這裡，但只在本機使用。
+線上版只有三體模擬器；人列計算機與錄影流程的原始碼也在這裡，但只在本機使用。
 
 | 場景 | 內容 |
 |---|---|
 | 三體模擬器 | 即時三體軌道推演：從軌跡圖鑑挑選 24 組已知的三體週期解、即時紀元儀表板與溫度／距離折線圖，一鍵切換太空與三體星寫實地表，支援連結分享與靜態網站部署 |
-| 亂紀元 | 站在三體星地表看三顆太陽不規則升落；可切到太空視角，也可自訂三顆太陽即時推演（電影分鏡版） |
 | 人列計算機 | 秦始皇的三千萬大軍舉旗組成計算機；可走進方陣，親手對 8 位元加法器下令 |
 
 本檔說明安裝、操作與錄影。素材重建、陷阱、決策與下一步見 [STATUS.md](STATUS.md)。
@@ -27,7 +26,6 @@ npx vite                  # 開啟 dev server
 瀏覽器開啟：
 - http://localhost:5173 ：場景選單
 - http://localhost:5173/?scene=simulator ：三體模擬器（預設即時推演太空視角，按 `V` 按需載入並切換至三體星地表，在地表以第一人稱走動）
-- http://localhost:5173/?scene=chaotic_era ：亂紀元（電影分鏡版）
 - http://localhost:5173/?scene=human_computer ：人列計算機
 
 直接開 `web/index.html`（`file://`）無法載入。port 5173 被占用時 vite 會直接報錯，可用 `npx vite --port 5174` 換一個。
@@ -36,8 +34,8 @@ npx vite                  # 開啟 dev server
 
 | 參數 | 作用 |
 |---|---|
-| `&frame=900` | 從第 900 幀開始 |
-| `&view=space` | 亂紀元：從太空視角開始 |
+| `&view=ground` | 三體模擬器：從地表開始 |
+| `&frame=900` | 人列計算機：從第 900 幀開始 |
 | `&labels` | 人列計算機：電影鏡頭全程顯示部件標籤 |
 
 ## 環境需求
@@ -50,7 +48,7 @@ npx vite                  # 開啟 dev server
 | Blender | 只有重建模型、`test_hc_figures` 需要 | 5.3.1 |
 | ffmpeg | 只有合成影片需要 | — |
 
-三體模擬器、亂紀元與人列計算機都只用 WebGPU 繪圖（錄影也是），不支援時會顯示原因，不會改用 WebGL。[支援 WebGPU 的瀏覽器](https://web.dev/blog/webgpu-supported-major-browsers)（本專案只在 macOS 的 Chrome 上測試）：
+三體模擬器與人列計算機都只用 WebGPU 繪圖（錄影也是），不支援時會顯示原因，不會改用 WebGL。[支援 WebGPU 的瀏覽器](https://web.dev/blog/webgpu-supported-major-browsers)（本專案只在 macOS 的 Chrome 上測試）：
 
 | 瀏覽器 | 版本 |
 |---|---|
@@ -62,16 +60,15 @@ npx vite                  # 開啟 dev server
 
 ### 準備素材
 
-模型、貼圖與模擬資料不進 git，剛 clone 下來時場景無法載入。已有素材的機器可直接複製下表的資料夾；否則在專案根目錄依序重建模擬器與亂紀元所需的部分（`blender` 指 Blender 的執行檔，人列計算機的步驟見 [STATUS.md](STATUS.md) 的「流程」）：
+模型、貼圖與模擬資料不進 git，剛 clone 下來時場景無法載入。已有素材的機器可直接複製下表的資料夾；否則在專案根目錄依序重建三體模擬器所需的部分（`blender` 指 Blender 的執行檔，人列計算機的步驟見 [STATUS.md](STATUS.md) 的「流程」）：
 
 | 順序 | 指令或動作 | 產生 |
 |---|---|---|
 | 1 | 從 [Poly Haven](https://polyhaven.com/textures)（CC0）下載 2k JPG 的 diff、nor_gl、rough，清單見 STATUS.md「不進 git 的素材」 | `assets/textures/<id>/` |
 | 2 | `uv run python sim/simulate.py --seed 352 143`，再執行 `uv run python sim/sky.py` | `data/*.npz` |
-| 3 | `uv run python sim/orbits.py` | `web/public/scenes/chaotic_era/orbits.*` |
-| 4 | `blender --background --factory-startup --python blender/tools/export_sky_lut.py` | `web/public/common/sky_lut.*` |
-| 5 | `blender --background --factory-startup --python blender/scenes/chaotic_era/build.py` | `renders/pov_frames.blend` |
-| 6 | `blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py` | `web/public/scenes/chaotic_era/` 其餘檔案、`web/public/common/textures/` |
+| 3 | `blender --background --factory-startup --python blender/tools/export_sky_lut.py` | `web/public/common/sky_lut.*` |
+| 4 | `blender --background --factory-startup --python blender/scenes/chaotic_era/build.py` | `renders/pov_frames.blend` |
+| 5 | `blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py` | `web/public/scenes/chaotic_era/`（模擬器的地表，其中 `ground_meta.json` 已在 git）、`web/public/common/textures/` |
 
 ## 操作：三體模擬器
 
@@ -136,7 +133,7 @@ wallpaper/build/ThreeBodyWallpaper.app/Contents/MacOS/ThreeBodyWallpaper --snaps
 
 測試：`wallpaper/test.sh`。
 
-## 操作：亂紀元與人列計算機共用
+## 操作：人列計算機
 
 開啟後自動播放電影鏡頭。底部播放列平時半透明，滑鼠移上去就變清楚。
 
@@ -157,67 +154,7 @@ wallpaper/build/ThreeBodyWallpaper.app/Contents/MacOS/ThreeBodyWallpaper --snaps
 | Space | 跳躍 |
 | Esc | 釋放滑鼠（釋放後才能點按鈕） |
 
-## 操作：亂紀元
-
-自由視角時太陽仍照時間軸升落，按 P 可以停在某一刻慢慢走。左上角顯示目前的紀元名稱與模擬時間。
-
-### 太空視角
-按 **V** 或右上角「從太空看」切換，再按一次回到地面。兩個視角是同一時刻。
-
-| 操作 | 作用 |
-|---|---|
-| 拖曳 | 旋轉 |
-| 滾輪 | 縮放 |
-| F | 跟隨行星／對準質心 |
-| T | 顯示整段軌跡／只顯示近期軌跡 |
-
-太陽放大了 2.5 倍，行星是示意大小；綠色圓盤是觀測者的地平面，箭頭指向天頂。太空視角中 C 鍵不作用。
-
-### 推演沙盒：自訂三顆太陽
-1. 按 V 到太空視角，點右上角「自訂三顆太陽」。
-2. 選一組起始條件，或直接改數字。畫面會立即顯示位置，箭頭是速度，細圈是收束半徑。
-3. 按「開始推演」。面板會自動收合，按「展開」可再看數值。
-4. 按 P 或面板按鈕暫停、繼續；「重置」回到輸入狀態；「離開沙盒」回到原本的影片時間軸。
-
-起始條件：
-
-| 按鈕 | 內容 |
-|---|---|
-| 目前時刻（預設） | 取影片目前這一刻的位置、速度與質量；溫度是假設值 5400、3900、8000 K |
-| 8 字形解 | 三顆等質量太陽的穩定週期軌道 |
-| 隨機 | 隨機但受束縛的三顆太陽 |
-
-欄位（重力常數 G = 1，x、y 是軌道面，z 向上）：
-
-| 欄位 | 範圍 | 說明 |
-|---|---|---|
-| 質量（三顆太陽） | 大於 0，至多 10 | 也決定太陽大小與亮度 |
-| 溫度 K（三顆太陽） | 1000~40000 | 決定顏色與亮度 |
-| 位置 xyz（太陽與三體星） | ±10 | 天體不可重疊 |
-| 速度 xyz（太陽與三體星） | ±30 | |
-
-三體星沒有質量，不影響太陽。輸入超出範圍時欄位變紅，面板下方說明原因，修正後才能開始。
-
-「飛太遠時減速折返」讓飛離的太陽減速並折返，不會一去不回。只作用在太陽，三體星仍可能被甩出：
-
-| 參數 | 預設 | 範圍 | 作用 |
-|---|---|---|---|
-| （勾選框） | 開 | | 關閉後太陽可以逃逸 |
-| 半徑 | 3 | 0.5~20 | 太陽離質心超過這個距離才開始作用 |
-| 強度 | 1 | 0~10 | 拉回的力，越大折返越快 |
-| 阻尼 | 0.5 | 0~5 | 向外飛時的減速，每次越界會損失部分能量 |
-
-點任何一個起始條件按鈕都會把這四項恢復成預設。沙盒中的倍速、F 與 V 照常可用；T 與時間滑桿停用。
-
-### 從地面看沙盒的天空
-沙盒中按 **V** 回到地面，看到的就是這組太陽的天空；推演不中斷，兩個視角共用同一個時鐘。
-
-- 推演速度以地面為準：太陽掠過天空太快時會自動放慢。倍速選單仍有效。
-- 自動鏡頭固定在原地，朝向最亮的太陽；太陽離開畫面中央或換了一顆才切換方向，至少間隔 6 秒，不會跟著轉。
-- 按 C 改成自由視角走動，再按一次（按鈕顯示「對準太陽」）回到自動鏡頭。
-- 左上角顯示照度、地表溫度、各太陽離質心的距離與能量漂移。
-
-## 操作：人列計算機
+### 加法器與全陣
 
 右上角面板在電影鏡頭時停用，按 **C** 進入自由視角後才能操作。
 
@@ -241,10 +178,10 @@ wallpaper/build/ThreeBodyWallpaper.app/Contents/MacOS/ThreeBodyWallpaper --snaps
 
 ```bash
 # 只算幾幀來看
-node scripts/shoot.mjs --scene chaotic_era --frames 300 900 --out ../renders/preview
+node scripts/shoot.mjs --scene human_computer --frames 700 2500 --out ../renders/preview
 
-# 錄一整段（亂紀元 1~2700，人列計算機 1~3660）
-node scripts/shoot.mjs --scene chaotic_era --range 1 2700 --mb 8 --out ../renders/web_frames
+# 錄一整段（人列計算機 1~3660）
+node scripts/shoot.mjs --scene human_computer --range 1 3660 --mb 8 --out ../renders/web_frames
 
 # 合成 mp4
 ffmpeg -framerate 30 -start_number 1 -i ../renders/web_frames/f_%04d.png \
@@ -254,18 +191,18 @@ ffmpeg -framerate 30 -start_number 1 -i ../renders/web_frames/f_%04d.png \
 
 | 參數 | 預設 | 說明 |
 |---|---|---|
-| `--scene` | `chaotic_era` | 場景 id |
+| `--scene` | `human_computer` | 場景 id |
 | `--frames 幀 幀 …` | — | 只算指定的幀 |
 | `--range 起 訖` | — | 算連續的一段，含頭尾 |
 | `--out` | `shots` | 輸出資料夾，檔名為 `f_0001.png` 格式 |
 | `--mb` | 8 | 運動模糊子幀數（三體模擬器沒有運動模糊，忽略此參數）；1 表示不模糊，人列計算機的騎兵鏡（幀 2641~2880）用 16 |
-| `--view space` | 地面 | 亂紀元改錄太空視角 |
+| `--view ground` | 太空 | 三體模擬器改錄地表 |
 | `--w`、`--h` | 1920、1080 | 解析度 |
 | `--bench 幀數`、`--start 幀` | 不量測、900 | 量測每幀耗時 |
 
 整段 1080p PNG 約需 10 GB。磁碟空間不足時分段錄（合成時 `-start_number` 改為該段的第一幀），每段合成並檢查後刪除 PNG，再把各段接起來。
 
-現有影片：`renders/web_chaotic_era_v2.mp4`（90 秒）、`renders/web_human_computer_v8.mp4`（122 秒）。
+現有影片：`renders/web_human_computer_v8.mp4`（122 秒）。
 
 ## 靜態網站打包（公開部署）
 
@@ -277,7 +214,7 @@ npm run build:deploy -- --include-hc    # 另包含人列計算機，首頁改�
 npm run preview:deploy                  # 本機預覽打包結果
 ```
 
-部署版的首頁直接進入模擬器，不含亂紀元電影版；輸出另附 `THIRD_PARTY_LICENSES.txt`（three.js、three-mesh-bvh、週期解資料）與 GitHub Pages 用的 `.nojekyll`。
+部署版的首頁直接進入模擬器；輸出另附 `THIRD_PARTY_LICENSES.txt`（three.js、three-mesh-bvh、週期解資料）與 GitHub Pages 用的 `.nojekyll`。
 
 `web/dist-deploy/` 可直接部署至 Cloudflare Pages、Vercel、Netlify 或 GitHub Pages（已使用相對路徑 `base: './'`）；太空模擬器啟動不需先下載地表大檔，切換地表時才按需載入並顯示進度條。
 
@@ -286,14 +223,13 @@ npm run preview:deploy                  # 本機預覽打包結果
 在 `web/` 執行：
 
 ```bash
-npm test                              # 電路、分鏡、天象、地表素材、沙盒物理、模擬器核心；不需 dev server
+npm test                              # 電路、分鏡、天象、地表素材、三體物理、模擬器核心；不需 dev server
 node scripts/test_simulator_ui.mjs    # 三體模擬器瀏覽器整合測試
-node scripts/test_ce_space.mjs        # 太空視角
-node scripts/test_ce_sandbox.mjs      # 沙盒面板
-node scripts/test_ce_live.mjs         # 沙盒的地面天象
-node scripts/test_ce_look.mjs         # 亂紀元外觀
+node scripts/test_ce_space.mjs        # 模擬器的太空視角
+node scripts/test_ce_live.mjs         # 模擬器地表的即時天象
+node scripts/test_ce_look.mjs         # 模擬器地表的外觀
 node scripts/test_hc_interact.mjs     # 人列計算機互動
-node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址>   # 雙後端效能與畫面比對，預設三體模擬器，加 --scene chaotic_era 或 human_computer 測另外兩個場景；GPU 必須空閒
+node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址>   # 雙後端效能與畫面比對，預設三體模擬器，加 --scene human_computer 測人列計算機；GPU 必須空閒
 node scripts/bench_realtime.mjs <WebGL 位址> <WebGPU 位址>  # 三體模擬器切到地表的等待、卡頓與穩定後 fps；GPU 必須空閒
 ```
 
@@ -305,8 +241,7 @@ node scripts/bench_realtime.mjs <WebGL 位址> <WebGPU 位址>  # 三體模擬�
 
 1. `sim/simulate.py`：積分軌道
 2. `sim/sky.py`：換算成地面看到的天空
-3. `sim/orbits.py`：匯出太空視角的軌跡。**每次重跑 `sky.py` 後都要跟著重跑**
-4. Blender 建模與匯出：亂紀元 `build.py` → `export_web.py`；人列計算機 `build.py` → `export_web.py`，另加 `extras.py`
+3. Blender 建模與匯出：三體星地表 `build.py` → `export_web.py`；人列計算機 `build.py` → `export_web.py`，另加 `extras.py`
 
 Python 腳本在專案根目錄以 `uv run python sim/<檔名>` 執行。Blender 在 macOS 的執行檔是 `/Applications/Blender.app/Contents/MacOS/Blender`，不在 PATH 時要寫完整路徑。
 

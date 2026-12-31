@@ -2,11 +2,12 @@
 import * as THREE from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { NBody, STEP, R_SUN, NAMES, sunRadius, luminosity, blackbody } from '../chaotic_era/nbody.js';
-import { LiveSky, AutoAim, RATE } from '../chaotic_era/live.js';
+import { LiveSky, aimSun, RATE } from '../chaotic_era/live.js';
 import { newState } from '../chaotic_era/timeline.js';
+import { SUN_SCALE, TRAIL, PLANET_COLOR, fillTrail, surfaceGain } from '../chaotic_era/space_data.js';
 import {
-  SUN_SCALE, TRAIL, PLANET_COLOR, makeSunGPU as makeSun, makePlanetGPU as makePlanet,
-  makeLabelGPU as makeLabel, makeTrailGPU as makeTrail, fillTrail, createSpaceStageGPU as createSpaceStage, surfaceGain,
+  makeSunGPU as makeSun, makePlanetGPU as makePlanet,
+  makeLabelGPU as makeLabel, makeTrailGPU as makeTrail, createSpaceStageGPU as createSpaceStage,
 } from '../chaotic_era/space_gpu.js';
 import { createGroundWorldGPU as createGroundWorld, loadGroundMetaGPU as loadGroundMeta } from '../chaotic_era/ground_gpu.js';
 import {
@@ -25,12 +26,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   document.body.classList.add('simulator');
   say('初始化三體模擬器…');
 
-  const stage = createSpaceStage({ renderer, canvas, W, H, rSun: R_SUN, fps: 30 });
+  const stage = createSpaceStage({ renderer, canvas, W, H, fps: 30 });
   const track = { meta: { samples: N, t0: 0, dt: SAMPLE * STEP }, data: new Float32Array(N * 12) };
-  const uniforms = { uT: uniform(0), uFull: uniform(0), uStart: uniform(0), uPixel: stage.trail.uPixel };
+  const uniforms = { uT: uniform(0), uPixel: stage.uPixel };
   const suns = [0, 1, 2].map(() => makeSun([1, 1, 1], R_SUN * SUN_SCALE));
   const planet = makePlanet([0, 1, 2]);
-  planet.userData.obs.visible = false;
   const bodies = [...suns, planet];
   const trails = bodies.map((_, i) => makeTrail(track, i, i < 3 ? [1, 1, 1] : PLANET_COLOR, uniforms));
   const ring = new THREE.Line(
@@ -143,8 +143,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       color: curCfg.init.temp.map(blackbody),
     };
     ref = { ...CANONICAL_REF, observer: makeObserver(curCfg.observer) };
-    live = new LiveSky(ref, { eclipse: true, trueDist: true });
-    live.reset(stars, sim.x, sim.v, 0, null);
+    live = new LiveSky(ref);
+    live.reset(stars, sim.x, sim.v, 0);
     stale = true;
     if (ground) dressGround(ground);
 
@@ -248,8 +248,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // 第一次進地表的出生點：原點（近景淨空），面向當下最亮的太陽，沒有太陽時朝東等日出。之後位置與朝向由玩家決定，來回太空不重設
   function spawn() {
-    const aim = new AutoAim();
-    aim.update(live, 0, true);
+    const aim = aimSun(live);
     camera.position.set(0, 1.6, 0);
     camera.quaternion.setFromEuler(new THREE.Euler(aim.pitch, -aim.yaw, 0, 'YXZ'));
     ground.player.enable(camera);
@@ -427,6 +426,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       get ground() { return ground; },
       groundState,
       get view() { return view; },
+      setView,   // 不經淡出立即切換（地表須已載入），供測試
       get running() { return running; },
       stage,
       telemetry,
