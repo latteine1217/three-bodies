@@ -4,27 +4,26 @@
 
 ## 目標
 把《三體》的場景在 Blender 重建（寫實材質與光影），再用 three.js 復原成可互動的網頁場景（使用者 2026-12-27 定調）。三體模擬器對外公開
-（使用者 2026-12-30 決定，GitHub Pages）；亂紀元電影版、人列計算機與錄影流程在本機使用。每個場景一個垂直切片：Blender 建模 → 匯出 → 網頁互動（專屬互動）→ 網頁錄影。敘述以小說為準。
+（使用者 2026-12-30 決定，GitHub Pages）；人列計算機與錄影流程在本機使用。每個場景一個垂直切片：Blender 建模 → 匯出 → 網頁互動（專屬互動）→ 網頁錄影。敘述以小說為準。
 
 | 場景 | 內容 | 現況 |
 |---|---|---|
-| 三體模擬器（`simulator`） | 獨立即時三體軌道推演：週期解軌跡圖鑑、紀元儀表板、太空與三體星寫實地表無縫切換、靜態網站部署版 | Phase 1、2、4 已併入 `main`（含 `dist-deploy` 靜態打包，約 39 MB）；決定對外公開（2026-12-30），發布準備完成，尚未發布 |
-| 三體遊戲・亂紀元（`chaotic_era`） | 站在三體星地表看天空；太空視角；自訂三顆太陽的推演沙盒 | 影片 v2 使用者滿意（2026-12-30）；大氣光學與原著細節已定案，暫不重錄影片 |
+| 三體模擬器（`simulator`） | 獨立即時三體軌道推演：週期解軌跡圖鑑、紀元儀表板、太空與三體星寫實地表無縫切換、靜態網站部署版 | Phase 1、2、4 已併入 `main`（含 `dist-deploy` 靜態打包，約 20 MB）；決定對外公開（2026-12-30），發布準備完成，尚未發布 |
 | 三體遊戲・人列計算機（`human_computer`） | 秦始皇的三千萬大軍組成計算機，士兵舉旗運算 | 影片 v8 使用者認可（2026-12-29）；電視劇劇照三階段改版完成第 1 階段，未錄新片 |
 
 ## 結構
-- `sim/`：軌道模擬與資料匯出（`simulate.py`、`sky.py`、`orbits.py`）。
+- `sim/`：軌道模擬與資料匯出（`simulate.py`、`sky.py`）。
 - `blender/common/`：共用工具（`paths`、`nodes`＝NodeKit 材質節點、`geometry`＝公尺方塊與 UV、`web`＝座標轉換、GN 實例匯出、貼圖複製）。
   `blender/scenes/<id>/`：各場景的 build／export。`blender/tools/export_sky_lut.py`：天空查表。
   `blender/scenes/orbit_overview/`：早期的軌道俯瞰，獨立的副產品，網頁不使用。
 - `web/src/engine/`：各場景共用（`engine` renderer 與網址參數、`shell` 播放介面與快捷鍵、`player` 第一人稱、`post` 後製、`sky` 天空與大氣光學、
   `chunks` 分塊、`shaderlib` 貼圖與著色器片段）。
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
-  可選 `view`、`hold`、`autoCamera`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
-- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設（面板無按鈕，供開場與 `?preset=` 使用）、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 24 組週期解的初始條件與來源、`orbit_gallery.js` 彈出式軌跡圖鑑、`orbit_paths.json` 預先算好的縮圖軌跡、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
-- 亂紀元（WebGPU）：`ground_gpu.js`（地表場景、天空、CSM、原著地標與透明 `.gz` 載入，與模擬器共用）、`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials_gpu.js`（地形、岩石、建築、湖面）、`novel_fx_gpu.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space_gpu.js`（太空舞台與資料播放）、`sandbox.js`（電影版內嵌沙盒）、
-  `space_data.js`、`novel_math.js`、`engine/sky_math.js`（兩個後端共用的純計算；`ground`、`materials`、`novel_fx`、`space` 與 `engine/sky` 的無 `_gpu` 版是 WebGL 舊檔，第 4 階段移除）、
-  `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與自動鏡頭）。
+  可選 `view`、`hold`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
+- 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設（面板無按鈕，供開場與 `?preset=` 使用）、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 24 組週期解的初始條件與來源、`orbit_gallery.js` 彈出式軌跡圖鑑、`orbit_paths.json` 預先算好的縮圖軌跡、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；地表、太空舞台與物理在 `web/src/scenes/chaotic_era/`（見下）。
+- 三體星地表與太空舞台：`web/src/scenes/chaotic_era/`，供模擬器使用，本身不是場景（電影版已移除，資料夾沿用原名）。`ground_gpu.js`（地表場景、天空、CSM、原著地標、物件名稱檢查與透明 `.gz` 載入）、`terrain_mesh.js`（由高度重建地面網格、細節圖的打包與還原）、`timeline.js`（`newState`、`loadBin`）、`materials_gpu.js`（地形、岩石、建築、湖面，人列計算機也用）、`novel_fx_gpu.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space_gpu.js`（太空舞台）、
+  `space_data.js`、`novel_math.js`、`engine/sky_math.js`（兩個後端共用的純計算；`ground`、`materials`、`novel_fx` 與 `engine/sky` 的無 `_gpu` 版是 WebGL 舊檔，第 4 階段移除）、
+  `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與第一次進地表的朝向）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
   `shots.js`（事件時間與分鏡）、`labels.js`、`sky_hc.js`、`smoke_hc.js`、`horizon.js`、`ground_detail.js`、`weathering.js`（建築風化）、`figtex.js`（人物貼圖）。
   原生 WebGPU：`army_wgsl.js`（士兵與遠景 DDA 的 WGSL）、`materials_gpu.js`（建築與人物的節點材質 `HcMaterial`）、`accum_gpu.js`（運動模糊，共用引擎提供 `renderAccum` 後刪除）、`wgsl_util.js`。
@@ -37,15 +36,14 @@
 1. `uv run python sim/simulate.py --seed 352 143` → `data/frames.npz`（俯瞰逐幀）、`data/frames_dense.npz`（密集軌跡）、`data/frames.json`。
    `--seed` 直接重現現用軌道；省略則重新搜尋。
 2. `uv run python sim/sky.py` → `data/frames_sky.npz`（地面視角逐幀：太陽方位、視半徑、照度、地表溫度、時間、自轉）。
-3. `uv run python sim/orbits.py` → `web/public/scenes/chaotic_era/orbits.bin`、`orbits.json`（太空視角與沙盒「目前時刻」的軌跡）。
-   **重跑 `sky.py` 後必須跟著重跑**；時間窗與 `timeline.json` 不同時網頁拒載。
 
-### 2. 亂紀元：Blender → 網頁
-重跑 `sky.py`、改地形或改分鏡後都要重做：
+### 2. 三體星地表：Blender → 網頁
+改地形或地標後要重做（`build.py` 會讀流程 1 的輸出）：
 1. `blender --background --factory-startup --python blender/scenes/chaotic_era/build.py` → `renders/pov_frames.blend`。
    加 `-- --preview 697 --percent 50` 另算 EEVEE 預覽圖；`-- --animation` 算整段 PNG 到 `renders/pov_frames/`。
 2. `blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py` →
-   `scene.glb`、`rocks.glb`、`rocks.bin`、`terrain_maps.bin`、`timeline.json`，並把 `assets/textures/` 複製到 `web/public/common/textures/`。
+   `ground_height.bin`（地面高度）、`scene.glb`（地標）、`rocks.glb`、`rocks.bin`、`terrain_maps.bin`、`ground_meta.json`（進 git），並把 `assets/textures/` 複製到 `web/public/common/textures/`。
+   新增物件時，`ground_gpu.js` 的 `PARTS` 要登記名稱與數量，否則網頁拒載並列出問題。
 
 天空查表與場景無關，天空模型改了才需重跑：`blender --background --factory-startup --python blender/tools/export_sky_lut.py` →
 `web/public/common/sky_lut.bin`、`sky_lut.json`。
@@ -69,35 +67,35 @@
 
 | 指令 | dev server | 用途 |
 |---|---|---|
-| `npm test` | 不需 | 依序執行六項：`test_circuit`、`test_hc_shots`、`test_ce_sky`、`test_ce_nbody`、`test_ce_live --node`、`test_simulator` |
+| `npm test` | 不需 | 依序執行七項：`test_circuit`、`test_hc_shots`、`test_ce_sky`、`test_ce_ground`、`test_ce_nbody`、`test_ce_live --node`、`test_simulator` |
 | `node scripts/test_simulator.mjs` | 不需 | 三體模擬器核心：所有預設守恆、週期解閉合、維持的週期數與行星存活、數值失效偵測、週期解資料完整與還原、三日凌空與雙星長恆紀元偵測、觀測者參數、URL hash／JSON 組態往返 |
 | `uv run --with scipy python scripts/verify_periodic.py` | 不需 | 週期解的獨立驗證（DOP853，約 2 分鐘）：一週期回歸誤差、能量、最近距離、行星存活；改 `periodic.js` 後要跑 |
 | `node scripts/test_simulator_ui.mjs [DIR]` | 需要（測部署版時加 `DEPLOY=1`） | 三體模擬器瀏覽器整合：選單入口（部署版為直接進入）、不預載地表大檔、圖表繪製、預設切換、輸入驗證、分享還原、按需載入地表、行動端收合 |
-| `npm run build:deploy` | 不需 | 打包精簡靜態部署版至 `web/dist-deploy/`（預設只有模擬器，約 39 MB、單檔 < 19 MB；加 `-- --include-hc` 另包人列計算機） |
+| `npm run build:deploy` | 不需 | 打包精簡靜態部署版至 `web/dist-deploy/`（預設只有模擬器，約 20 MB、單檔 < 7 MB；加 `-- --include-hc` 另包人列計算機） |
 | `node scripts/test_circuit.mjs [--ascii]` | 不需 | 加法器電路：佈局、全部 131072 組輸入、轉態、示範門、確定性 |
 | `node scripts/test_hc_shots.mjs` | 不需 | 人列計算機分鏡：速度曲線符合宣告的 ease、呼吸雜訊、焦段、騎兵掠過步距、注視點滯後 |
-| `node scripts/test_ce_sky.mjs` | 不需 | 亂紀元天象：星空自轉、太陽擺放、大氣光學與原著動態曲線、紀元名稱、分鏡、舊素材拒載（讀 `timeline.json`） |
-| `node scripts/test_ce_nbody.mjs` | 不需 | 沙盒物理：守恆、週期解、收束折返、墜毀與甩出判定、輸入檢查 |
-| `node scripts/test_ce_live.mjs [--node \| DIR]` | `--node` 不需，其餘需要 | 沙盒的地面天象：與影片資料等價、調速、自動鏡頭；瀏覽器部分測兩視角共用時鐘、離開後還原、極端情況 |
+| `node scripts/test_ce_sky.mjs` | 不需 | 模擬器天象：星空自轉、太陽擺放、大氣光學與原著動態曲線、地表參數缺漏時拒載。`KNOWN` 為已知未達標的項目，比現值差才算失敗 |
+| `node scripts/test_ce_ground.mjs` | 不需 | 地面網格重建（頂點、三角形、法線加權）、物件名稱檢查、細節圖打包與還原 |
+| `node scripts/test_ce_nbody.mjs` | 不需 | 即時積分：守恆、週期解、收束折返、墜毀與甩出判定、輸入檢查 |
+| `node scripts/test_ce_live.mjs [--node \| DIR]` | `--node` 不需，其餘需要 | 地面天象：與固定資料等價、與獨立積分相符、調速；瀏覽器部分測兩視角共用時鐘、換回預設後還原、極端情況 |
 | `node scripts/test_hc_figures.mjs [glb 資料夾]` | 不需（需要 Blender，`BLENDER` 可指定路徑） | 人物、建築、鼓樓的 glb 幾何與貼圖 |
-| `node scripts/test_ce_look.mjs` | 需要 | 亂紀元外觀：太陽、巨日天空、星星、霜、熔岩、熱浪、地形、錄影效果、大氣光學與原著細節 |
-| `node scripts/test_ce_space.mjs [DIR]` | 需要（另需 `data/frames_dense.npz`、uv） | 太空視角：切換後地面不變、天體位置與模擬一致、快捷鍵、缺檔報錯 |
-| `node scripts/test_ce_sandbox.mjs [DIR]` | 需要 | 沙盒面板：目前時刻、輸入檢查、開始／暫停／重置、離開後還原、效能 |
+| `node scripts/test_ce_look.mjs` | 需要 | 地表外觀（在模擬器重播 `fixtures/film_frames.json` 的固定幀）：太陽、巨日天空、星星、霜、熔岩、熱浪、地形、大氣光學與原著細節 |
+| `node scripts/test_ce_space.mjs [DIR]` | 需要 | 太空視角：切換後地面不變、天體位置與推演一致、快捷鍵、缺檔報錯、效能 |
 | `node scripts/test_hc_interact.mjs` | 需要 | 面板下令、準星點兵、行走碰撞、上大階梯與鼓樓 |
 | `node scripts/test_hc_layout.mjs` | 需要 | 電路板版圖的空格在遠景、近景、陰影、碰撞一致；人數減少 ≤ 12% |
 | `node scripts/test_hc_look.mjs [段名…]` | 需要 | 顏色、軍陣微擾、顯示陣列、標註、揚塵、布料透光 |
 | `node scripts/test_hc_render.mjs [段名…]` | 需要 | 陰影、跨載入確定性（偶爾失敗，見「已知陷阱」）、遠近景 LOD 亮度、地平線、旗色、貼圖、摩爾紋、電影感效果 |
 | `node scripts/walk_test.mjs [DIR] [場景]` | 需要 | 自由視角煙霧測試：走、跑、跳（印出位置，不判定 PASS） |
-| `node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址> [--scene simulator\|chaotic_era] [--views …] [--rounds 5] [--out DIR]` | 兩個（各自的版本） | 兩個後端逐輪交錯量測並比對同一幀：各輪 ms／幀、中位數、比值、平均差、PSNR、並排圖與放大差異圖；超過 `--max`（1.05）或有主控台錯誤時結束碼為 1。GPU 必須空閒 |
+| `node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址> [--scene simulator\|human_computer] [--views …] [--rounds 5] [--out DIR]` | 兩個（各自的版本） | 兩個後端逐輪交錯量測並比對同一幀：各輪 ms／幀、中位數、比值、平均差、PSNR、並排圖與放大差異圖；超過 `--max`（1.05）或有主控台錯誤時結束碼為 1。GPU 必須空閒 |
 | `node scripts/bench_realtime.mjs <WebGL 位址> <WebGPU 位址> [舊版 WebGPU 位址] [--rounds 3] [--modes fresh,cached,fps] [--trace]` | 兩或三個（各自的版本） | 模擬器實際播放：首頁載入、第一次切到地表的等待、進地表後 3 秒的最慢幀與 p95（限幀；無快取與有快取），以及不限幀的穩定後 fps。GPU 必須空閒 |
-| `node scripts/bench.mjs [W H 起始幀]`、`node scripts/bench_hc.mjs [W H]` | 需要 | 亂紀元、人列計算機的交錯效能剖析；GPU 必須空閒 |
+| `node scripts/bench_hc.mjs [W H]` | 需要 | 人列計算機的交錯效能剖析；GPU 必須空閒 |
 | `node scripts/measure_hc_lod.mjs [DIR] [標籤]`、`node scripts/views_hc.mjs 前綴 'JSON'` | 需要 | 近景士兵 LOD 跳變量測；自由視角固定機位截圖 |
 
 - 重構驗收：網頁算圖可重現，以 PSNR = inf 驗證（人列計算機遠景地平線有 1~3 個像素的例外，見 2026-12-27 第三輪）。
-  Blender 匯出以 `cmp` 比對時，`timeline.json`、`rocks.*`、`terrain_maps.bin`、`platform.glb`、`meta.json` 逐位元組相同；`scene.glb`、`soldier.glb`、
+  Blender 匯出以 `cmp` 比對時，`ground_meta.json`、`rocks.*`、`terrain_maps.bin`、`platform.glb`、`meta.json` 逐位元組相同；`scene.glb`、`soldier.glb`、
   `cavalry.glb`、`clock.glb` 重建後大小相同但有少量位元組不同（2026-12-30 重建實測），不同不代表改壞，以測試與畫面判斷。
 - 錄影：`node scripts/shoot.mjs --scene <id> --range 起 訖 --mb 8 --out DIR` 逐幀存 PNG，再用 ffmpeg 合成（完整指令見 README.md）。
-  亂紀元 2700 幀（90 s）、人列計算機 3660 幀（122 s），皆 30 fps。`--mb` 為運動模糊子幀數，人列計算機騎兵鏡（幀 2641~2880）用 16；`--view space` 錄太空視角。
+  人列計算機 3660 幀（122 s），30 fps。`--mb` 為運動模糊子幀數，人列計算機騎兵鏡（幀 2641~2880）用 16。
   磁碟小：依鏡頭分段錄，每段壓成 mp4 並檢查後刪 PNG，最後 concat；RGB → yuv420p 要指定 bt709。
 
 ### 5. 不進 git 的素材
@@ -106,8 +104,7 @@
 | 素材 | 來源 |
 |---|---|
 | `data/*.npz` | 流程 1 |
-| `web/public/scenes/chaotic_era/`：`orbits.bin` | `sim/orbits.py` |
-| 同上：`scene.glb`、`rocks.glb`、`rocks.bin`、`terrain_maps.bin`（50 MB）、`timeline.json` | 流程 2 |
+| `web/public/scenes/chaotic_era/`：`ground_height.bin`、`scene.glb`、`rocks.glb`、`rocks.bin`、`terrain_maps.bin`（50 MB） | 流程 2 |
 | `web/public/scenes/human_computer/`：`soldier.glb`、`platform.glb`、`meta.json` | 流程 3 第 1、2 步 |
 | 同上：`cavalry.glb`、`clock.glb` | 流程 3 第 3 步 |
 | `web/public/common/sky_lut.bin` | `export_sky_lut.py` |
@@ -128,42 +125,31 @@
   `clay_roof_tiles_02_grey`（clay_roof_tiles_02 去色）。
 
 ### 6. renders/ 現有成品（不進 git）
-- 影片：`web_chaotic_era_v2.mp4`（90 s，1080p30）、`web_human_computer_v8.mp4`（122 s，1080p30）。歷程中提到的其他影片與 PNG 序列都已刪除。
+- 影片：`web_human_computer_v8.mp4`（122 s，1080p30）。歷程中提到的其他影片與 PNG 序列都已刪除。
 - 場景檔：`pov_frames.blend`（現用；各次改版前的備份已於 2026-12-30 依使用者決定刪除）；
   `human_computer.blend`（2026-12-27 的舊檔，匯出前要重建）。
 - 預覽：`ce_preview/`（atmo 大氣光學前後、novel 原著細節、live 地面即時、sandbox）、`sim_preview/` 與 `sim_preview_deploy/`（三體模擬器桌面與行動端截圖）、`tv_preview/board/`（劇照第 1 階段前後）、`v8_preview/`（assets、camera、final）。
 - 參考：`ref_tv_human_computer/`（使用者提供的 13 張劇照）。
 
-## 亂紀元現況
-- **資料**：figure-eight 解加擾動 ε = 0.0044（sun 352、planet 143），取模擬時間 9~19，共 2700 幀；恆紀元到 t = 11。
+## 三體星地表現況
+- **開場軌道**：figure-eight 解加擾動 ε = 0.0044（sun 352、planet 143）。
   自轉 Ω = 11.78 rad/模擬單位（1.72 × 恆紀元公轉角速度 6.85），緯度 25°；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
 - **地形**：`terrain.py`（純 numpy、確定性）產生高度場：遠山三圈、±1536 m 水滴侵蝕的丘陵與台地、近景岩脊；地標處整平並留視線走廊（`terrain.PADS`，
   地標換方位時 build 會報錯）。網頁材質依坡度混合岩壁、龜裂地殼、積沙，溝與階的法線取自 `terrain_maps.bin`，熔岩沿同一張龜裂網。
   地標含階梯金字塔（基座黑暗洞門、火炬與開放式青銅渾天儀／望遠鏡觀星台）、三座同步巨擺（擺週期 4 s，多股麻繩與地樁拉索，藝術化）、5 座厚石乾倉、溫控湖泊（水／結冰／龜裂乾泥）、近景枯樹與脫水人皮卷。Blender 的 EEVEE 材質沒有同步。
-- **原著動態細節**（`novel_fx.js`，各有 `opts` 開關）：嚴寒三階段降雪（水雪 → 乾冰片 → 藍白色氧氮雲母結晶）、恆紀元篝火與洞門火炬、酷熱湖泊水蒸氣雲。
+- **原著動態細節**（`novel_fx_gpu.js`，各有 `opts` 開關）：嚴寒三階段降雪（水雪 → 乾冰片 → 藍白色氧氮雲母結晶）、恆紀元篝火與洞門火炬、酷熱湖泊水蒸氣雲。
 - **巨日天空**：日暈隨視半徑擴大，天空依照度與溫度去飽和偏暖白，揚塵隨溫度變濃；恆紀元白晝與日落維持藍天。
-- **大氣光學**（`sky.js`，由連續物理量驅動，各有 `opts` 開關）：降溫時的懸浮冰晶（22° 暈、幻日、光柱）與深度冰封的大氣塌縮（星點轉銳利）；巨日低仰角的折射壓扁、
-  熱浪、日冕流線與炙烤後的煙雲、焦土底照；多日冷暖暮光；飛星前向散射微暈。沙盒的地面視角使用當下太陽的顏色。
+- **大氣光學**（`sky_gpu.js`，由連續物理量驅動，各有 `opts` 開關）：降溫時的懸浮冰晶（22° 暈、幻日、光柱）與深度冰封的大氣塌縮（星點轉銳利）；巨日低仰角的折射壓扁、
+  熱浪、日冕流線與炙烤後的煙雲、焦土底照；多日冷暖暮光；飛星前向散射微暈。地面使用當下太陽的顏色。
 - **夜晚**：暗夜程度（`live.js` 的 `darkness`）決定額外 +1.9 EV 與 0.06 的冷色補光；星星依總照度 2%~12% 淡出，飛星在距離 1.0~1.6 縮成 0.09° 的亮核。
-- **分鏡**（`build.py` 的 `SHOTS`）：6 個 14~16 s 的長鏡，全片 14 mm、無手持晃動，只有緩推、橫移、升降與極緩搖攝（≤ 0.8°/s）。
-
-  | 鏡 | 幀 | 方位 | 內容 |
-  |---|---|---|---|
-  | stable | 1~470 | 250° | 恆紀元，緩推 |
-  | heat | 471~896 | 112° | 酷熱，橫移 |
-  | giant_set | 897~1330 | 255° | 巨日落下，升高 |
-  | flying_rise | 1331~1790 | 94→102° | 飛星期，極緩搖攝 |
-  | frozen | 1791~2250 | 250° | 冰封，緩推 |
-  | giant_near | 2251~2700 | 200° | 巨日逼近，緩推並抬頭 |
-
-- **太空視角**（`space.js`）：與地面共用時間軸，位置取自 `orbits.bin`；太陽放大 2.5 倍、行星為示意大小（畫面有標示）。
-- **推演沙盒**（`sandbox.js`、`nbody.js`）：輸入三顆太陽與三體星的位置、速度，以及太陽的質量、溫度，即時積分（PEFRL，基準步長 1e-4，依最大兩體質量和縮小；
+- **太空視角**（`space_gpu.js`）：與地面共用推演時鐘；太陽放大 2.5 倍、行星為示意大小（畫面有標示）。
+- **即時推演**（`nbody.js`）：輸入三顆太陽與三體星的位置、速度，以及太陽的質量、溫度，即時積分（PEFRL，基準步長 1e-4，依最大兩體質量和縮小；
   Plummer 軟化 0.005；每幀最多 5000 步）。減速折返（邊界收束）出自使用者的舊 GitHub 專案 latteine1217/three-bodies（MIT，已由本專案取代；
   本機備份在主 repo 旁的 `three-bodies-github-backup-20261230.git`，commit 3fb2774）的 `js/physics.js`：
   太陽離質心超過收束半徑時加彈簧回復力與只對向外運動的阻尼；與該專案不同的是反作用力依質量分攤，以守恆總動量。行星不受收束力。
-  假設：半徑 = 0.02·M^0.8、光度 = M^1.6·(T/7400 K)^4、照度 1 = 片中恆紀元中位數。
+  假設：半徑 = 0.02·M^0.8、光度 = M^1.6·(T/7400 K)^4、照度 1 = 原電影版恆紀元中位數（`CANONICAL_REF`）。
 - **地面即時模式**（`live.js`）：公式移植自 `sky.py` 與 `build.py`。兩視角共用推演時鐘，速度以天空最快的可見運動每 1/30 秒 2.6° 為準，巨日掠過時自動放慢；
-  Ω 與緯度沿用影片。曝光只看過去的平滑（與影片中位差 0.17 EV）。自動鏡頭固定機位、朝最亮太陽的方位，太陽離開中央 ±35° 或換太陽才硬切，間隔至少 6 s。
+  Ω 與緯度沿用原電影版。曝光只看過去的平滑。
 
 ## 人列計算機現況
 - **規模**：5400 × 5400 格、格距 1.2 m、方陣 6.48 km 見方；扣除電路板空格與通道後步兵 23,950,338 人，騎兵 5755 名。南方是三層夯土高台上的城樓。
@@ -243,9 +229,9 @@
 
 ## 下一步
 - WebGPU 全面遷移（2026-12-30 起）：目標是三個場景都只用原生 WebGPU（不支援時顯示原因、不退回 WebGL），功能、錄影、部署測試通過，Apple M3 無頭 Chrome 1080p 開發版五輪中位數不比 WebGL 慢超過 5%，核對畫面後才合併。回滾以合併提交為單位。
-  第 1～3 階段已併入 `main`（2026-12-31）：模擬器 `7488444`＋載入期預先編譯 `372ebc1`、亂紀元 `6f3d7d8`、人列計算機 `eea262d`，三個場景都只用 WebGPU。見歷程各段。量測工具：`bench_backend.mjs`（固定視角吞吐量與畫面比對）、`bench_realtime.mjs`（實際播放的載入、卡頓、fps，必須限幀）；WebGL 對照是 `~/.herdr/worktrees/three-bodies/baseline-webgl`（main `d8b479f` 的 detached 副本，唯讀，第 4 階段結束後可刪）。
+  第 1～3 階段已併入 `main`（2026-12-31）：模擬器 `7488444`＋載入期預先編譯 `372ebc1`、亂紀元 `6f3d7d8`、人列計算機 `eea262d`，所有場景都只用 WebGPU。見歷程各段。量測工具：`bench_backend.mjs`（固定視角吞吐量與畫面比對）、`bench_realtime.mjs`（實際播放的載入、卡頓、fps，必須限幀）；WebGL 對照是 `~/.herdr/worktrees/three-bodies/baseline-webgl`（main `d8b479f` 的 detached 副本，唯讀，第 4 階段結束後可刪）。
   使用者要求盡快收尾：亂紀元最後一輪吞吐量量測中止、人列計算機合併後未重跑瀏覽器測試（只跑 `npm test`、`build` 與兩場景各一次載入與算圖，無錯誤）。
-  第 4 階段（未做）：刪除 WebGL 舊檔（`engine.js`、`post.js`、`sky.js`、`shaderlib.js`、`chaotic_era/{ground,materials,novel_fx,space}.js`、人列計算機的 GLSL 版）與 `dashboard.js` 對 `space.js` 的依賴；人列計算機的暫時運動模糊 `accum_gpu.js` 改用共用 `renderAccum`；`test_hc_render` 的 bloom 段、`measure_hc_lod.mjs`、`bench.mjs` 仍是 WebGL 寫法；在空閒 GPU 上重跑 `test_hc_*`、`test_ce_look` 與兩個 bench。
+  第 4 階段（未做）：刪除 WebGL 舊檔（`engine.js`、`post.js`、`sky.js`、`shaderlib.js`、`chaotic_era/{ground,materials,novel_fx}.js`、人列計算機的 GLSL 版）；人列計算機的暫時運動模糊 `accum_gpu.js` 改用共用 `renderAccum`；`measure_hc_lod.mjs` 仍是 WebGL 寫法；在空閒 GPU 上重跑 `test_hc_*`、`test_ce_look` 與兩個 bench。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
 - 第一輪唯讀稽核（結果在 `~/.local/state/agent-team/runs/<id>/result.md`）：`audit-sim-orbit`（軌道積分與預設初始條件）、`audit-sim-planet`（恆星性質、照度與溫度、紀元判定、地平座標）、
@@ -263,31 +249,42 @@
 - 人列計算機電路板版圖與調色是否定案（第 1 階段，預覽在 `renders/tv_preview/board/`）。
 - 人列計算機遠景幀 35~38 ms（目標 33 ms）：旗影改體積可省 1.5~2 ms，但遠景方陣旗影變平；是否只在即時瀏覽時簡化。
 - 城樓光照是否改用 Blender 烘焙。
-- 亂紀元影片 v2 早於大氣光學與原著細節，是否重錄。
+- 模擬器天空兩項未達原電影版標準（`test_ce_sky` 的 `KNOWN`，移除電影版前數值相同）：
+  站在地形邊緣朝對側看巨日時，太陽下緣可能跑到遠山前（最近 19,191 m，地形最遠視距 19,388 m；修法是移遠 `sky_math.js` 的 `SUN_DISTANCES`）；
+  亮暗轉換偏急（`dark` 單幀最大變化 0.24，標準 0.15；修法是加長 `live.js` 的 `DARK_TAU`，但日落後提亮會變慢）。
 - 三張手工貼圖變體（`rough_wood_paint`、`clay_plaster` 的 lime、`clay_roof_tiles_02_grey`）沒有產生腳本，遺失無法重建：補腳本或在專案外備份。
 
 **待做**
-- **`test_simulator_ui` 待完整重跑**：移除情境按鈕的分支第一次在「觸控裝置的地表操作」載入地表時逾時（120 s，前 64 項 PASS），當時另有 `bench_backend` 占用 GPU。併入最新 `main`（含 `gpu-warmup`）、量測結束後重跑，該步驟通過，68 項 PASS、0 FAIL，之後依使用者決定中止、先合併；第 861 行起的項目未執行。逾時原因推測是 GPU 競爭，未證實。GPU 空閒時對 `main` 完整跑一次。
-- 地表素材瘦身，等亂紀元 WebGPU 移植（`agent/gpu-ce`）合併後再派工，避免改到同一批檔案，依序為：
-  1. 地面網格改傳高度：`scene.glb` 36 MB 中地面占 34.8 MB，而它是 `terrain.py` `polar_mesh` 的規則放射狀網格，XY、UV、索引都可由公式重建。只存 float32 高度，gzip 後實測 2.3 MB（公開版 `scene.glb.gz` 現為 18.8 MB）。不用 16-bit：高低差約 1,506 m，一階 2.3 cm。法線在載入時於 CPU 計算（碰撞本來就需要完整網格）。驗收：頂點位置與現有 `scene.glb` 一致、法線誤差在門檻內、地表截圖比對。
-  2. `ground.js`、`ground_gpu.js` 遇到不認得的物件名稱要報錯；現在會靜默套上巨擺塔架的材質。
-  3. `terrain_maps.bin`（原檔 50 MB、公開版 10 MB）：三層各自決定解析度，積沙與凹處試有損壓縮，法線看過畫面再決定。積沙來自侵蝕模擬，無法只由高度即時推算。
-  已評估不做：共用 `materials.json`、完整 `manifest.json`、城樓拆件 instancing（屋頂加木構只占 70 MB 中約 10 MB）。KTX2、Meshopt 等公開人列計算機時再評估。
+- 地表載入失敗的訊息不易看到：提示只顯示 2.4 秒；以 `?view=ground` 開啟時載入框蓋住訊息。屬 `simulator/index.js`、`dashboard.js`。
+- 線上版（GitHub Pages）仍是地表瘦身前的版本，尚未更新。
+- 素材管線已評估不做：共用 `materials.json`、完整 `manifest.json`、城樓拆件 instancing（屋頂加木構只占 70 MB 中約 10 MB）。KTX2、Meshopt 等公開人列計算機時再評估。
 - 人列計算機劇照改版第 2 階段（建築）：觀台擴成東方樣式大金字塔（城樓留在頂上）、垛口、紅毯、羽扇。
 - 第 3 階段：近景士兵與文士重做（高冠、身形）、依新場景重排構圖、錄 v9。每階段先給使用者看預覽。
 - 錄 v9 前：鼓樓鏡（幀 1650）兩縷煙交叉成 X、收尾鏡煙太淡；調色定案後的窄縫閃爍重測。
-- GPU 空閒時的效能：劇照第 1 階段（負載下與 v8 交錯比較，中位數最多慢約 2%）、亂紀元地形、大氣光學與原著細節之後的整幀時間。
+- GPU 空閒時的效能：劇照第 1 階段（負載下與 v8 交錯比較，中位數最多慢約 2%）、地表大氣光學與原著細節之後的整幀時間。
 - `test_hc_interact` 的「前進 3 s」改成依模擬時間判定。
-- Blender 的 EEVEE 預覽未同步網頁外觀（亂紀元地形仍是舊貼圖）。
+- Blender 的 EEVEE 預覽未同步網頁外觀（地表仍是舊貼圖）。
 - 過時註解：`web/src/scenes/index.js` 選單文字仍寫「觀陣台」；`export_sky_lut.py` 檔頭輸出路徑少了 `common/`。
 
 **已知未解（低優先）**
 - maxTextureSize < 8192 時人列計算機陰影 x 軸 texel 對齊錯半格；自由視角距城樓約 440~500 m 順光看時遠平面裁掉陰影。
 - 皇帝玄色絲袍褶痕在亮環境光下不明顯；文官長冠形制沒有實物尺寸對照；30 m 斜看地面略有橫向拖影。
-- 三日凌空：片中時間窗沒有三顆太陽同時近距離的時刻，使用者決定維持不做。
-- 沙盒的飛星判定（`sky.js` `flying()`）以固定太陽半徑 0.02 由視半徑反推距離；沙盒半徑隨質量改變，大質量太陽要更遠才算飛星。地面與太空判斷一致，暫不改。 模擬器依真實距離判斷，不受影響。
 
 ## 歷程
+
+### 2026-12-31 移除亂紀元電影版
+- 使用者決定只留三體模擬器與人列計算機。刪除分鏡播放、逐幀資料的太空視角、推演沙盒、`sim/orbits.py` 與 `bench.mjs`；影片 `web_chaotic_era_v2.mp4` 依使用者決定刪除。`?scene=chaotic_era` 回到選單並顯示找不到場景。
+- `web/src/scenes/chaotic_era/` 保留給模擬器共用；`build.py` 仍有分鏡與動畫，網頁不使用。地表參數改由進 git 的 `ground_meta.json` 提供。
+- 原本借電影版檢查共用程式的測試移到模擬器，固定幀資料在 `web/scripts/fixtures/film_frames.json`。其中兩項未達原標準，列為 `KNOWN`，見「待使用者決定」。
+- 驗證：模擬器 6 個、人列計算機 2 個視角改動前後逐像素相同；`npm test`、`test_simulator_ui`（開發版 75、部署版 74）、`test_ce_look` 57、`test_ce_space` 15、`test_ce_live` 39、`test_hc_interact` 86、`test_hc_layout` 28 全過；審查無發現。`test_hc_render` 只跑 bloom 段，`test_hc_look`、`test_hc_figures` 未跑。
+- 移除的素材與舊 `scene.glb` 備份在 `~/.local/share/three-bodies-backup/2026-12-31/`。
+
+### 2026-12-31 地表素材瘦身
+- 公開版整站 39.87 → 20.20 MB。地面只傳 float32 高度，載入時重建網格：頂點與三角形和舊 `scene.glb` 完全相同，法線最大差 0.006°（`scene.glb.gz` 18.84 MB → 0.16 MB 加高度檔 2.31 MB）。不用 16-bit：一階 2.3 cm。
+- 物件名稱不認得或數量不足時拒載並一次列出；先前會靜默套上巨擺塔架的材質。
+- 部署版細節圖改為逐通道量化加差分，10.19 → 6.88 MB；16 個視角與 2048 原圖的平均差都比舊部署版小。
+- 載入時重建網格約 74 ms、還原細節圖約 38 ms（單次量測）；幀率未量。
+- `test_simulator_ui` 先前在觸控裝置載入地表時的逾時，GPU 空閒時完整重跑多次未再出現；推測為 GPU 競爭，未證實。
 
 ### 2026-12-31 人列計算機改用原生 WebGPU（第 3 階段）
 - `?scene=human_computer` 的錄影與自由視角只用 WebGPU，不支援時顯示原因，不退回 WebGL。士兵數量、LOD、陰影、揚塵、旗幟與後製都保留；瀏覽器測試的檢查項數不少於 WebGL 版。
