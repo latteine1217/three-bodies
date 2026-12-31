@@ -50,7 +50,7 @@ npx vite                  # 開啟 dev server
 | Blender | 只有重建模型、`test_hc_figures` 需要 | 5.3.1 |
 | ffmpeg | 只有合成影片需要 | — |
 
-三體模擬器只用 WebGPU 繪圖，不支援時會顯示原因，不會改用 WebGL。亂紀元與人列計算機使用 WebGL 2。[支援 WebGPU 的瀏覽器](https://web.dev/blog/webgpu-supported-major-browsers)（本專案只在 macOS 的 Chrome 上測試）：
+三體模擬器與亂紀元只用 WebGPU 繪圖（錄影也是），不支援時會顯示原因，不會改用 WebGL。人列計算機使用 WebGL 2。[支援 WebGPU 的瀏覽器](https://web.dev/blog/webgpu-supported-major-browsers)（本專案只在 macOS 的 Chrome 上測試）：
 
 | 瀏覽器 | 版本 |
 |---|---|
@@ -287,7 +287,7 @@ node scripts/test_ce_sandbox.mjs      # 沙盒面板
 node scripts/test_ce_live.mjs         # 沙盒的地面天象
 node scripts/test_ce_look.mjs         # 亂紀元外觀
 node scripts/test_hc_interact.mjs     # 人列計算機互動
-node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址>   # 三體模擬器雙後端效能與畫面比對；GPU 必須空閒
+node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址>   # 雙後端效能與畫面比對，預設三體模擬器，加 --scene chaotic_era 測亂紀元；GPU 必須空閒
 ```
 
 `npm test` 以外的這幾項要先開 dev server；server 不在 5173 時，在指令前加 `HC_URL=http://localhost:5174`。`test_simulator_ui` 要測部署版時，把 `HC_URL` 指向它並加 `DEPLOY=1`。全部測試與效能腳本的清單、已知失敗見 STATUS.md「網頁開發、測試、錄影」。

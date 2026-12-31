@@ -151,7 +151,7 @@ const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--u
 const open = async (frame, w, h) => {
   const p = await b.newPage({ viewport: { width: w, height: h } });
   p.on('pageerror', (e) => errs.push(e.message));
-  p.on('console', (m) => { if (m.type() === 'error' || /GL_INVALID|WebGL.*error/i.test(m.text())) errs.push(m.text()); });
+  p.on('console', (m) => { if (m.type() === 'error' || /WebGPU.*(error|invalid)|validation/i.test(m.text())) errs.push(m.text()); });
   await p.goto(`${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=chaotic_era&frame=${frame}`);
   await p.waitForFunction(() => document.querySelector('#fps').textContent, null, { timeout: 120000 });
   return p;

@@ -83,17 +83,20 @@ console.log('=== horizon ===');
 console.log('=== giantsky ===');
 {
   // 直接讀天空（照明用、不含星星與鏡頭後製）在指定方向的線性顏色 × 曝光。dirs 為世界方向；'side' = 與最亮太陽夾 90°、偏上方 40°
-  const probe = (frames, dirs, haze) => page.evaluate(([frames, dirs, haze]) => {
+  const probe = (frames, dirs, haze) => page.evaluate(async ([frames, dirs, haze]) => {
     const d = window.trisolaris.debug, { THREE: T, sky, renderer: r } = d, old = d.opts.haze;
-    const rt = new T.WebGLRenderTarget(1, 1, { type: T.FloatType }), cam = new T.PerspectiveCamera(0.5, 1, 0.1, 10), buf = new Float32Array(4);
+    const rt = new T.RenderTarget(1, 1, { type: T.FloatType }), cam = new T.PerspectiveCamera(0.5, 1, 0.1, 10);
     d.opts.haze = haze;
-    const out = frames.map((f) => { window.trisolaris.renderFrame(f);
-      const u = sky.domeMat.uniforms, i = [0, 1, 2].reduce((a, b) => (Math.asin(u.uSunDir.value[b].y) > 0 && u.uSunGain.value[b] > u.uSunGain.value[a]) || u.uSunDir.value[a].y <= 0 ? b : a), s = u.uSunDir.value[i];
-      return dirs.map((v) => { const p = new T.Vector3().crossVectors(s, new T.Vector3(0, 1, 0)).normalize(), q = new T.Vector3().crossVectors(p, s);
+    const out = [];   // WebGPU 的讀回是非同步的：逐方向畫完就等它讀回，不影響下一次繪製
+    for (const f of frames) { window.trisolaris.renderFrame(f);
+      const u = sky.domeMat.uniforms, gain = u.uSunGain.value.toArray(), i = [0, 1, 2].reduce((a, b) => (Math.asin(u.uSunDir.value[b].y) > 0 && gain[b] > gain[a]) || u.uSunDir.value[a].y <= 0 ? b : a), s = u.uSunDir.value[i], row = [];
+      out.push(row);
+      for (const v of dirs) { const p = new T.Vector3().crossVectors(s, new T.Vector3(0, 1, 0)).normalize(), q = new T.Vector3().crossVectors(p, s);
         const w = v === 'side' ? p.multiplyScalar(Math.cos(0.7)).addScaledVector(q, Math.sin(0.7)) : new T.Vector3(...v).normalize();
         cam.lookAt(w); cam.updateMatrixWorld(); r.setRenderTarget(rt); r.render(sky.cubeScene, cam);
-        r.readRenderTargetPixels(rt, 0, 0, 1, 1, buf); r.setRenderTarget(null);
-        return [0, 1, 2].map((k) => buf[k] * r.toneMappingExposure); }); });
+        r.setRenderTarget(null);
+        const buf = await r.readRenderTargetPixelsAsync(rt, 0, 0, 1, 1);
+        row.push([0, 1, 2].map((k) => buf[k] * r.toneMappingExposure)); } }
     d.opts.haze = old; rt.dispose(); return out; }, [frames, dirs, haze]);
   const sat = (c) => (Math.max(...c) - Math.min(...c)) / Math.max(...c), F = [885, 915, 2468];
   const day = sat((await probe([191], ['side'], 1))[0][0]);
@@ -107,7 +110,7 @@ console.log('=== giantsky ===');
   // 日暈不可滲到地平線以下：照明 cube map 的下半球是地面反光，漏光會讓岩塊由下往上受光。取巨日同方位、d.y = -0.3
   const Y = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
   for (const f of [873, 885, 2490]) {
-    const w = await page.evaluate((f) => { window.trisolaris.renderFrame(f); const u = window.trisolaris.debug.sky.domeMat.uniforms, g = u.uSunGain.value, s = u.uSunDir.value[g.indexOf(Math.max(...g))], h = Math.hypot(s.x, s.z), c = Math.sqrt(1 - 0.09); return [s.x / h * c, -0.3, s.z / h * c]; }, f);
+    const w = await page.evaluate((f) => { window.trisolaris.renderFrame(f); const u = window.trisolaris.debug.sky.domeMat.uniforms, g = u.uSunGain.value.toArray(), s = u.uSunDir.value[g.indexOf(Math.max(...g))], h = Math.hypot(s.x, s.z), c = Math.sqrt(1 - 0.09); return [s.x / h * c, -0.3, s.z / h * c]; }, f);
     const a = Y((await probe([f], [w], 1))[0][0]), b = Y((await probe([f], [w], 0))[0][0]);
     check(a < 2 * b, `f${f} 地平線下照明亮度 ${a.toFixed(4)} < 2 × 舊版 ${b.toFixed(4)}`); }
   // 沙塵濃度（天空沙塵層與遠景空氣透視共用）逐幀連續：以平常濃度 1/2200 為單位。用匯出的 energy 會在太陽跨過地平線時單幀跳 0.55
@@ -247,7 +250,8 @@ console.log('=== slide ===');
     d.camera.fov = 40; d.camera.updateProjectionMatrix();
     const c = document.createElement('canvas'); c.width = d.renderer.domElement.width; c.height = d.renderer.domElement.height;
     const g = c.getContext('2d', { willReadFrequently: true });
-    const view = (at, dir, dist) => { d.camera.position.copy(at).addScaledVector(dir, dist); d.camera.lookAt(at); d.camera.updateMatrixWorld(); d.composer.render();
+    const view = (at, dir, dist) => { d.camera.position.copy(at).addScaledVector(dir, dist); d.camera.lookAt(at); d.camera.updateMatrixWorld(); d.renderer.updateFrame(1 / 30); d.composer.render();   // 不經 renderFrame，自己推進 frameId，場景與陰影才會重畫
+
       g.drawImage(d.renderer.domElement, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
     const vis = (p) => { const q = p.clone().sub(d.camera.position), L = q.length(); ray.set(d.camera.position, q.normalize()); ray.far = L + 5; const h = ray.intersectObjects(ground, false)[0]; return h && h.distance > L - 0.5; };
     const lum = (a, p) => { const q = p.clone().project(d.camera), x = Math.round((q.x + 1) / 2 * c.width), y = Math.round((1 - q.y) / 2 * c.height);

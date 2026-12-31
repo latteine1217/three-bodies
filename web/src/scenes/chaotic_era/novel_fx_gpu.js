@@ -1,5 +1,5 @@
 // 原生 WebGPU 亂紀元原著細節動態效果（對應 scenes/chaotic_era/novel_fx.js）：
-// 沿用 novel_fx.js 的純數學權重函式（snowWeights、campfireStrength、torchStrength、steamStrength）。
+// 強度曲線在 novel_math.js。
 // C2 三階段極寒降雪改以 InstancedBufferGeometry 四邊形實現（避免 WebGPU 1 px 點圖元限制）；
 // C4/C8 篝火與火炬使用 SpriteNodeMaterial；C7 湖泊水蒸氣雲使用 InstancedBufferGeometry + TSL/WGSL。
 import * as THREE from 'three/webgpu';
@@ -8,12 +8,9 @@ import {
   mix, clamp, floor, smoothstep, cross, Discard, If, positionGeometry, modelViewMatrix,
   cameraProjectionMatrix, cameraViewMatrix, cameraPosition, viewportSize,
 } from 'three/tsl';
-import { snowWeights, campfireStrength, torchStrength, steamStrength } from './novel_fx.js';
-
-export { snowWeights, campfireStrength, torchStrength, steamStrength };
-
-const clamp01 = (x) => Math.max(0, Math.min(1, x));
-const smoothstepJS = (x, a, b) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+import {
+  smoothstep as smoothstepJS, snowWeights, campfireStrength, torchStrength, steamStrength,
+} from './novel_math.js';
 
 function makeGlowTex() {
   const c = document.createElement('canvas');

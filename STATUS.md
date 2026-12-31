@@ -22,7 +22,8 @@
 - `web/src/scenes/<id>/index.js` 匯出 `setup(engine)`，回傳 `{ title, frames, fps, update, hud, player, composer, onResize, debug }`，
   可選 `view`、`hold`、`autoCamera`、`onShell`（見 `shell.js` 開頭）；在 `web/src/scenes/index.js` 登記。
 - 三體模擬器：`web/src/scenes/simulator/`（`index.js` 獨立場景與按需載入地表、`presets.js` 4 組情境預設、週期解的行星配置與分享連結／JSON 編解碼、`periodic.js` 19 組週期解的初始條件與來源、`telemetry.js` 恆／亂紀元統計與事件日誌、`dashboard.js` 響應式參數抽屜與 Canvas2D 折線圖）；共用亂紀元的 `ground.js`、`space.js`、`nbody.js`、`live.js`。
-- 亂紀元：`ground.js`（地表場景、天空、CSM、原著地標與透明 `.gz` 載入，與模擬器共用）、`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials.js`（地形、岩石、建築、湖面）、`novel_fx.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space.js`（太空舞台與資料播放）、`sandbox.js`（電影版內嵌沙盒）、
+- 亂紀元（WebGPU）：`ground_gpu.js`（地表場景、天空、CSM、原著地標與透明 `.gz` 載入，與模擬器共用）、`timeline.js`（逐幀資料、曝光、紀元名稱）、`materials_gpu.js`（地形、岩石、建築、湖面）、`novel_fx_gpu.js`（三階段降雪、篝火與洞門火炬、湖泊水蒸氣雲）、`space_gpu.js`（太空舞台與資料播放）、`sandbox.js`（電影版內嵌沙盒）、
+  `space_data.js`、`novel_math.js`、`engine/sky_math.js`（兩個後端共用的純計算；`ground`、`materials`、`novel_fx`、`space` 與 `engine/sky` 的無 `_gpu` 版是 WebGL 舊檔，第 4 階段移除）、
   `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與自動鏡頭）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
   `shots.js`（事件時間與分鏡）、`labels.js`、`sky_hc.js`、`smoke_hc.js`、`horizon.js`、`ground_detail.js`、`weathering.js`（建築風化）、`figtex.js`（人物貼圖）。
@@ -86,7 +87,7 @@
 | `node scripts/test_hc_look.mjs [段名…]` | 需要 | 顏色、軍陣微擾、顯示陣列、標註、揚塵、布料透光 |
 | `node scripts/test_hc_render.mjs [段名…]` | 需要 | 陰影、跨載入確定性、遠近景 LOD 亮度、地平線、旗色、貼圖、摩爾紋、電影感效果 |
 | `node scripts/walk_test.mjs [DIR] [場景]` | 需要 | 自由視角煙霧測試：走、跑、跳（印出位置，不判定 PASS） |
-| `node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址> [--views …] [--rounds 5] [--out DIR]` | 兩個（各自的版本） | 兩個後端逐輪交錯量測並比對同一幀：各輪 ms／幀、中位數、比值、平均差、PSNR、並排圖與放大差異圖；超過 `--max`（1.05）或有主控台錯誤時結束碼為 1。GPU 必須空閒 |
+| `node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址> [--scene simulator\|chaotic_era] [--views …] [--rounds 5] [--out DIR]` | 兩個（各自的版本） | 兩個後端逐輪交錯量測並比對同一幀：各輪 ms／幀、中位數、比值、平均差、PSNR、並排圖與放大差異圖；超過 `--max`（1.05）或有主控台錯誤時結束碼為 1。GPU 必須空閒 |
 | `node scripts/bench.mjs [W H 起始幀]`、`node scripts/bench_hc.mjs [W H]` | 需要 | 亂紀元、人列計算機的交錯效能剖析；GPU 必須空閒 |
 | `node scripts/measure_hc_lod.mjs [DIR] [標籤]`、`node scripts/views_hc.mjs 前綴 'JSON'` | 需要 | 近景士兵 LOD 跳變量測；自由視角固定機位截圖 |
 
@@ -276,6 +277,14 @@
 - 沙盒的飛星判定（`sky.js` `flying()`）以固定太陽半徑 0.02 由視半徑反推距離；沙盒半徑隨質量改變，大質量太陽要更遠才算飛星。地面與太空判斷一致，暫不改。 模擬器依真實距離判斷，不受影響。
 
 ## 歷程
+
+### 2026-12-31 亂紀元改用原生 WebGPU（第 2 階段）
+- 電影時間軸、太空視角、沙盒與錄影（含運動模糊 `renderAccum`）只用 WebGPU，不支援時顯示原因，不退回 WebGL。分支 `agent/gpu-ce`，尚未併入 `main`。
+- Apple M3、無頭 Chrome、1080p，與 WebGL 版五輪交錯，14 個視角中位數比值 0.43~0.96（電影地面 0.85~0.96、沙盒地面 0.62、太空 0.43~0.44、運動模糊 0.77~0.80）；平均差 ≤ 0.51／255。影片沒有三日凌空的時刻，以三顆太陽最接近的幀 1407 代替。錄影 870~929 幀（`--mb 8`，含一次切鏡）逐幀 PSNR 43.5~53.0 dB。
+- **同一幀的可重現性只在 `?record` 保證**：Apple M3 在 4× MSAA 下會把共用邊的相鄰三角形在同一像素內合併成一次著色，哪些像素被合併每次可能不同（原生 Metal 也能重現），未修時同一幀重算偶爾在物體邊緣不同，錄影中會變成單幀閃動。`engine_gpu.js` 在 `?record` 讓每個 fragment shader 讀一個恆為 0 的 `flat` varying，合併就停用；所有 WebGPU 場景共用。即時模式不啟用（亂紀元每幀慢約 5~12%），所以即時畫面的逐像素比較仍可能間歇不同。
+  限制：修法只對 MSAA pass 有效；主場景若改成沒有 MSAA 且材質使用螢幕導數，`flat` 無效，只有 `discard` 有效。實驗紀錄在 `~/.local/state/agent-team/runs/diag-gpu-determinism/`。
+- 地面下緣比 WebGL 版亮約 0.8／255：WebGL 版 `bakeContact` 把雪花 `Points` 烘進接觸陰影，WebGPU 版沒有。`ground.js` 是舊檔，不修，第 4 階段移除。
+- WebGPU 的坑：scene pass、bloom 與陰影每個 `frameId` 只畫一次，不經動畫迴圈直接呼叫 `composer.render()` 時要先 `renderer.updateFrame()`；`frameId` 從 0 開始且 0 視為已畫過，載入後第一幀也要先呼叫。`normalWorldGeometry` 用反轉置矩陣，非等比縮放的物件與 WebGL 版的 `mat3(modelMatrix)` 不同，風化改用 `axisNormal`。
 
 ### 2026-12-31 模擬器改用原生 WebGPU（第 1 階段）
 - `7488444` 已併入 `main`（agy 移植 `241c9b6`，審查 8 項修正與量測 `9378a43`）。三體模擬器只用 WebGPU，不支援時顯示原因，不退回 WebGL；亂紀元與人列計算機仍用 WebGL。錄影的運動模糊（`renderAccum`）留給第 2 階段。
