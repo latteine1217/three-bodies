@@ -24,6 +24,8 @@ const CSS = `
   #sim-orbit [data-orbit-thumb]:empty { display: none; }
   #sim-orbit svg, #orbit-gallery svg { display: block; width: 100%; height: 100%; }
   #sim-orbit svg g { stroke-width: 0.6; }
+  #sim-orbit [data-orbit-name] { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
+  #sim-orbit .act { flex: none; padding: 5px 9px; border: 1px solid #e9a45a88; border-radius: 5px; color: #ffd4a3; font-size: 12px; }
   @media (pointer: coarse) { #sim-panel #sim-orbit { min-height: 44px; } }
   #orbit-gallery { box-sizing: border-box; width: min(1040px, calc(100vw - 24px)); max-width: none; height: fit-content; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
     padding: 0; overflow: hidden; background: #110e0d; color: #e8e2d8; border: 1px solid #fff3; border-radius: 10px; }
@@ -48,7 +50,7 @@ const CSS = `
   #orbit-gallery .fail { margin: 0 0 10px; color: #ff9a8c; font-size: 12.5px; }`;
 
 // presets：週期解的預設條目；trigger：面板上的按鈕；onOpen()：開窗當下呼叫，用來中止已在進行的場景操作；
-// onSelect(id)：選定後呼叫，此時懸浮窗已關閉。回傳 { show(id) }，id 為 null 表示目前不是週期解
+// onSelect(id)：選定後呼叫，此時懸浮窗已關閉。回傳 { show(id, name), open(), load(), path(id) }
 export function createOrbitGallery({ presets, trigger, onOpen, onSelect }) {
   const orbits = presets.map((p) => p.periodic), families = [...new Set(orbits.map((o) => o.family))];
   const style = document.createElement('style');
@@ -110,12 +112,21 @@ export function createOrbitGallery({ presets, trigger, onOpen, onSelect }) {
   }, true);
 
   return {
-    show(id) {
+    open,
+    load,
+    // 一個週期內三顆太陽經過的位置 [x, y, x, y, …]（軌道面座標）；資料尚未載入時為 null
+    path(id) {
+      const o = paths?.[id];
+      if (!o) return null;
+      return o.suns.flatMap((d) => { let x = 0, y = 0; return d.map((c, i) => (i % 2 ? (y += c) / UNIT * o.half + o.center[1] : (x += c) / UNIT * o.half + o.center[0])); });
+    },
+    // name：不是週期解時顯示的軌道名稱
+    show(id, name) {
       cells.get(current)?.setAttribute('aria-pressed', 'false');
       current = cells.has(id) ? id : null;
       cells.get(current)?.setAttribute('aria-pressed', 'true');
       trigger.classList.toggle('on', !!current);
-      label.textContent = current ? orbits.find((o) => o.id === current).name : '選擇週期解…';
+      label.textContent = current ? orbits.find((o) => o.id === current).name : name;
       drawThumb();
       if (current) load().catch(() => {});   // 按鈕上的縮圖載入失敗時只顯示名稱；開窗時會再試並說明
     },

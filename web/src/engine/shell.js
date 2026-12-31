@@ -41,6 +41,7 @@ export function start(sc, { camera, renderer, initialFrame, isStopped = () => fa
   let inSpace = view?.get() === 'space', target = inSpace, fade = 0, switching = false;
   const applyView = () => {
     inSpace = target;
+    visited ||= !inSpace;
     if (view.get() !== (inSpace ? 'space' : 'ground')) view.set(inSpace ? 'space' : 'ground');
     document.body.classList.toggle('space', inSpace);
     if (player && !cinematic) {
@@ -49,7 +50,8 @@ export function start(sc, { camera, renderer, initialFrame, isStopped = () => fa
     }
     canvas.style.opacity = 1;
   };
-  const labelView = () => { viewBtn.textContent = target ? '回到地面 (V)' : '從太空看 (V)'; };
+  let visited = !!view && !inSpace;   // 去過地表：按鈕由「前往」改為「回到」
+  const labelView = () => { viewBtn.innerHTML = `${!target ? '從太空看' : visited ? '回到地表' : '前往地表'}<kbd> (V)</kbd>`; };   // kbd：觸控裝置由 CSS 隱藏
   const toggleView = async () => {
     if (!view || switching) return;
     const next = !target;
