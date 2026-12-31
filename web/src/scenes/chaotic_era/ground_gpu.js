@@ -12,7 +12,7 @@ import { SkyGPU, sunHaze, atmoDensity } from '../../engine/sky_gpu.js';
 import { texturesLoaded } from '../../engine/shaderlib.js';
 import {
   sharedGPU, tempGPU, dustGPU, contactGPU, MAPS_BYTES, terrainMapsGPU, createGroundFogNode,
-  groundMaterialGPU, stoneMaterialGPU, rockMaterialGPU, cableMaterialGPU, portalVoidMaterialGPU,
+  groundTexturesGPU, groundMaterialGPU, stoneMaterialGPU, rockMaterialGPU, cableMaterialGPU, portalVoidMaterialGPU,
   bronzeMaterialGPU, lakeMaterialGPU, woodMaterialGPU, dryFiberMaterialGPU,
 } from './materials_gpu.js';
 import { createNovelFxGPU } from './novel_fx_gpu.js';
@@ -242,6 +242,21 @@ export async function createGroundWorldGPU({
   nightLight.position.set(Math.cos(0.6), Math.tan(0.6), Math.sin(0.6));
   scene.add(nightLight, nightLight.target);
   const aniso = renderer.getMaxAnisotropy();
+  // 不依賴地形資料的材質先建立，貼圖與地形同時下載
+  groundTexturesGPU(aniso);
+  const mats = {
+    pyramid: stoneMaterialGPU(aniso, 'sandstone_blocks_05', 3.0, [1.0, 0.85, 0.7]),
+    dryhouse: stoneMaterialGPU(aniso, 'sandstone_blocks_05', 2.5, [0.88, 0.78, 0.66]),
+    tower: stoneMaterialGPU(aniso, 'sandstone_blocks_05', 2.0, [0.72, 0.7, 0.72]),
+    bob: stoneMaterialGPU(aniso, 'rock_face', 2.38, [0.7, 0.66, 0.66], 1.5, false),
+    cable: cableMaterialGPU(),
+    portal: portalVoidMaterialGPU(),
+    bronze: bronzeMaterialGPU(),
+    lake: lakeMaterialGPU(sky.cubeRT.texture),
+    wood: woodMaterialGPU(),
+    fiber: dryFiberMaterialGPU(),
+    rock: rockMaterialGPU(aniso),
+  };
 
   report(0.12, '下載地形與建築…');
   const gltf = new GLTFLoader();
@@ -283,7 +298,6 @@ export async function createGroundWorldGPU({
 
   report(0.86, '建立地表材質與實例…');
   const rockMats = new Float32Array(rockBuf);
-  const rockMat = rockMaterialGPU(aniso);
   const rockMeshes = [];
   const groundMeshes = [], obstacleMeshes = [], pivots = [], casters = [];
 
@@ -292,7 +306,7 @@ export async function createGroundWorldGPU({
     const src = rockGlb.scene.getObjectByName(`Rock${k}`);
     const geo = src.geometry;
     geo.computeBoundsTree();
-    for (const im of chunkRockInstancesGPU(geo, rockMat, rockMats, off, count)) {
+    for (const im of chunkRockInstancesGPU(geo, mats.rock, rockMats, off, count)) {
       im.castShadow = im.receiveShadow = true;
       casters.push({ obj: im, center: im.boundingSphere.center, radius: im.boundingSphere.radius, range: 250 });
       scene.add(im);
@@ -306,20 +320,7 @@ export async function createGroundWorldGPU({
   // 先烘焙岩塊落地接觸陰影，再建地面材質使其直接綁定結果貼圖
   const contactRT = bakeContactGPU(renderer, rockMeshes);
 
-  const mats = {
-    ground: groundMaterialGPU(aniso, terrainMapsGPU(mapBuf, Math.min(8, aniso)), meta.terrain_maps, contactRT.texture),
-    pyramid: stoneMaterialGPU(aniso, 'sandstone_blocks_05', 3.0, [1.0, 0.85, 0.7]),
-    dryhouse: stoneMaterialGPU(aniso, 'sandstone_blocks_05', 2.5, [0.88, 0.78, 0.66]),
-    tower: stoneMaterialGPU(aniso, 'sandstone_blocks_05', 2.0, [0.72, 0.7, 0.72]),
-    bob: stoneMaterialGPU(aniso, 'rock_face', 2.38, [0.7, 0.66, 0.66], 1.5, false),
-    cable: cableMaterialGPU(),
-    portal: portalVoidMaterialGPU(),
-    bronze: bronzeMaterialGPU(),
-    lake: lakeMaterialGPU(sky.cubeRT.texture),
-    wood: woodMaterialGPU(),
-    fiber: dryFiberMaterialGPU(),
-    rock: rockMat,
-  };
+  mats.ground = groundMaterialGPU(aniso, terrainMapsGPU(mapBuf, Math.min(8, aniso)), meta.terrain_maps, contactRT.texture);
 
   let terrain = null;
   sceneGlb.scene.traverse((o) => { if (o.isMesh && o.name.startsWith('Ground')) terrain = o; });
@@ -535,13 +536,35 @@ export async function createGroundWorldGPU({
     csm.updateFrustums();
   }
 
-  report(0.94, '編譯著色器…');
+  // 進地表前先建好 pipeline 並上傳貼圖與幾何，換場時才不會停頓。state 為進場當下的天空狀態。
+  // 暫時顯示所有物件並關閉視錐剔除：雪、火、蒸氣與身後的地形平常不在第一幀裡，之後才編譯會在遊玩中卡頓。
+  const drawables = () => {
+    const list = [];
+    scene.traverse((o) => { if (!o.isLight) list.push([o, o.visible, o.frustumCulled]); });
+    for (const [o] of list) { o.visible = true; o.frustumCulled = false; }
+    return () => { for (const [o, visible, culled] of list) { o.visible = visible; o.frustumCulled = culled; } };
+  };
+  async function warmup(state, frame) {
+    setFreeLens();
+    applyState(state, frame, true);
+    let restore = drawables();
+    // 並行編譯主場景的 pipeline，期間逐段讓出主執行緒；物件清單在呼叫當下就已收集好，可立即還原
+    const compiling = composer.scenePass.compileAsync(renderer);
+    restore();
+    await compiling;
+    // compileAsync 不含陰影與後製：實際畫一幀補齊，並等 GPU 做完。畫布內容隨即被下一幀太空畫面蓋掉
+    restore = drawables();
+    composer.render();
+    restore();
+    await renderer.backend.device.queue.onSubmittedWorkDone();
+  }
+
+  report(0.9, '載入貼圖…');
   await texturesLoaded();
-  report(1, '就緒');
 
   return {
     meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, renderAccum, player, opts, novelFx,
-    MB, SHUTTER, setLens, setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize,
+    MB, SHUTTER, setLens, setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize, warmup,
     getShadowSun: () => shadowSun,
     setShadowSun: (i) => { shadowSun = i; },
   };
