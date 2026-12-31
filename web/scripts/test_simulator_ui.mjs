@@ -30,7 +30,7 @@ const openFields = (pg) => pg.evaluate(() => { for (const d of document.querySel
 // 情境預設在面板上沒有按鈕，用除錯入口切換
 const selectPreset = (pg, id) => pg.evaluate((id) => window.trisolaris.debug.selectPreset(id), id);
 
-// 0. 第一次開啟的體驗：太陽都在畫面內、標籤不重疊、停止與失敗時有下一步。ONLY=first 只跑這一段
+// 0. 第一次開啟的體驗：太陽都在畫面內、標籤不重疊、停止與失敗時有下一步。ONLY=first 只跑這一段（含 0a）
 const booted = (pg) => pg.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
 {
   const DEVICES = { 桌面: { viewport: { width: 1440, height: 900 } }, 直式手機: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, 橫式手機: { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true } };
@@ -77,6 +77,119 @@ const booted = (pg) => pg.waitForFunction(() => document.body.classList.contains
   };
   const view = (pg) => pg.evaluate(() => { const { camera: c, controls } = window.trisolaris.debug.stage; return [...c.position.clone().sub(controls.target).toArray(), c.projectionMatrix.elements[8], c.projectionMatrix.elements[9]]; });
   const far = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+
+  // 0a. 取景與重試的邊界情況。ONLY=review 只跑這一段
+  const reach = (pg, v) => pg.waitForFunction((v) => window.trisolaris?.debug.view === v, v, { timeout: 60000 }).then(() => true, () => false);
+  const hold = (pg) => pg.evaluate(() => { if (window.trisolaris.debug.running) dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP' })); });
+  // 重新計算取景後鏡頭會移動多少：0 表示目前的取景符合現在的版面
+  const drift = async (pg) => { const a = await view(pg); await pg.evaluate(() => window.trisolaris.debug.stage.refit(true)); await pg.waitForTimeout(100); return far(a, await view(pg)); };
+  {
+    // 週期解後段：數值失效後的假軌跡不可把鏡頭拉遠；太陽真的飛離時鏡頭也不可超出 far
+    for (const device of ['桌面', '直式手機']) {
+      const { ctx, pg } = await start(device), bad = [], dist = [];
+      for (const [id, times] of [['goggles', [78, 79, 80]], ['unequal_r4', [74, 76, 78, 79]], ['freefall44', [81, 84, 90]]]) for (const t of times) {
+        const r = await pg.evaluate(([id, t]) => {
+          const T = window.trisolaris, D = T.debug, { stage } = D, cam = stage.camera;
+          D.selectPreset(id); D.advance(t); stage.resetView(); T.renderFrame(1);
+          const on = stage.source.bodies.slice(0, 3).filter((b) => { const q = b.position.clone().project(cam); return Math.abs(q.x) < 1 && Math.abs(q.y) < 1 && q.z < 1; }).length;
+          return { on, dist: cam.position.distanceTo(stage.controls.target), max: stage.controls.maxDistance, far: cam.far, t: D.sim.t };
+        }, [id, t]);
+        dist.push(`${id}@${r.t.toFixed(0)} ${r.dist.toFixed(1)}（${r.on} 顆）`);
+        if (!(r.dist < r.far * 0.8 && r.max < r.far * 0.8) || r.on < (id === 'freefall44' ? 2 : 3) || (id !== 'freefall44' && r.dist > 25)) bad.push(`${id}@${t}`);
+      }
+      check(`${device}：週期解後段重設視角，太陽仍在畫面內`, bad.length === 0, dist.join('、'));
+      await ctx.close();
+    }
+    {
+      const { ctx, pg } = await start('桌面');
+      // 非有限值停住後重設視角，再重跑：鏡頭一直是有限值
+      await pg.evaluate(() => { const { sim } = window.trisolaris.debug; sim.step = () => { sim.x[0] = NaN; }; }); await pg.waitForTimeout(300);
+      await pg.click('#reset-view'); await pg.waitForTimeout(200); const v0 = await view(pg);
+      await pg.click('[data-act="rerun"]'); await pg.waitForTimeout(300); const v1 = await view(pg), s1 = await suns(pg);
+      check('數值發散後重設視角再重跑，鏡頭與太陽正常', [...v0, ...v1].every((v) => Number.isFinite(v)) && s1.out.length === 0, `${v0.map((v) => v?.toFixed(2))} → ${v1.map((v) => v?.toFixed(2))} ${s1.out}`);
+
+      // 已墜毀的行星不影響取景
+      await pg.click('#reset-view');
+      const crash = await pg.evaluate(() => { const D = window.trisolaris.debug; D.selectPreset('three_suns'); while (D.sim.crashed < 0) D.advance(0.05); D.advance(0.5); D.stage.resetView();
+        return { planet: D.stage.source.extent().planet.length / 3, dist: D.stage.camera.position.distanceTo(D.stage.controls.target) }; });
+      check('已墜毀的行星不納入取景範圍', crash.planet === 0, JSON.stringify(crash));
+      await ctx.close();
+    }
+    {
+      // 跟隨期間改變版面，結束跟隨後符合新的版面；使用者縮放過則不調整
+      const { ctx, pg } = await start('桌面'); await hold(pg); await pg.click('[data-act="fold"]'); await pg.waitForTimeout(1000);
+      await pg.keyboard.press('KeyF'); await pg.waitForTimeout(1100);
+      await pg.setViewportSize({ width: 390, height: 844 }); await pg.waitForTimeout(300);
+      await pg.keyboard.press('KeyF'); await pg.waitForTimeout(1200);
+      const s = await suns(pg), d = await drift(pg);
+      check('跟隨期間轉向，結束後用新的取景', d < 1e-3 && s.out.length === 0, `與新取景相差 ${d.toFixed(3)} ${s.out.join('、')}`);
+      const offset = () => pg.evaluate(() => { const { view: v } = window.trisolaris.debug.stage.camera; return [v.offsetX / v.fullWidth, v.offsetY / v.fullHeight]; });
+      await pg.mouse.move(195, 450); await pg.mouse.wheel(0, 240); await pg.waitForTimeout(900);
+      const o0 = await offset(); await pg.keyboard.press('KeyF'); await pg.waitForTimeout(1100);
+      await pg.setViewportSize({ width: 1440, height: 900 }); await pg.waitForTimeout(300);
+      await pg.keyboard.press('KeyF'); await pg.waitForTimeout(1200); const o1 = await offset();
+      check('使用者縮放過：跟隨期間改變版面後畫面偏移不變', far(o0, o1) < 1e-6, `${o0.map((v) => v.toFixed(3))} → ${o1.map((v) => v.toFixed(3))}`);
+      await ctx.close();
+    }
+    {
+      // 匯入的初值與同名預設不同：範圍要涵蓋實際會走到的地方
+      const p = buildPreset('figure8'); p.init.vel[0] = p.init.vel[0].map((v) => v * 1.6);
+      const { ctx, pg } = await start('桌面', `#cfg=${encodeConfigHash({ ...p, preset: 'figure8' })}`);
+      const r = await pg.evaluate(() => { const D = window.trisolaris.debug, { source } = D.stage; D.stage.resetView();
+        const size = (a) => { let m = 0; for (let i = 0; i < a.length; i += 3) m = Math.max(m, Math.hypot(a[i], a[i + 1], a[i + 2])); return m; };
+        const want = size(source.extent().suns); let went = 0; for (let k = 0; k < 50; k++) { D.advance(0.1); went = Math.max(went, ...source.bodies.slice(0, 3).map((b) => b.position.distanceTo(source.center))); }
+        return { preset: D.config.preset, want, went }; });
+      check('匯入的初值與預設不同時，取景範圍涵蓋實際軌跡', r.preset === 'figure8' && r.want >= r.went - 0.02, JSON.stringify(r));
+      await ctx.close();
+    }
+    // 在地表時的版面變化：回到太空後取景符合太空的介面
+    for (const device of Object.keys(DEVICES)) {
+      const { ctx, pg } = await start(device, '&view=ground'), log = []; await hold(pg);
+      const back = async (name) => { await pg.click('#view-toggle'); await reach(pg, 'space'); await pg.waitForTimeout(500); const s = await suns(pg), d = await drift(pg); log.push([name, d, s.out]); };
+      const down = async () => { await pg.click('#view-toggle'); await reach(pg, 'ground'); await pg.waitForTimeout(400); };
+      await back('由地表開啟');
+      await down(); await pg.click('#sim-dash-toggle'); await pg.waitForTimeout(100); await back('開關儀表板');
+      const { width, height } = DEVICES[device].viewport;
+      await down(); await pg.setViewportSize({ width: height, height: width }); await pg.waitForTimeout(400); await back('轉向');
+      check(`${device}：由地表回到太空後，取景符合太空的版面`, log.every(([, d, out]) => d < 1e-3 && out.length === 0), log.map(([n, d, out]) => `${n} ${d.toFixed(3)} ${out.join('、')}`).join('；'));
+      await ctx.close();
+    }
+    // 任何素材下載失敗後重試：進入地表，且滑鼠與鍵盤只作用一份（失敗的那次不可留下監聽）；多個素材同時失敗時，重試一次就要成功
+    const watch = (pg) => pg.addInitScript(() => {
+      const add = EventTarget.prototype.addEventListener; window.__listeners = {};
+      EventTarget.prototype.addEventListener = function (type, ...a) { if (['mousemove', 'pointerlockchange', 'keydown', 'keyup', 'pointerdown'].includes(type)) window.__listeners[type] = (window.__listeners[type] ?? 0) + 1; return add.call(this, type, ...a); };
+    });
+    // 進入地表後：滑鼠移動 100 px 的轉角（度），與註冊過的輸入監聽數量
+    const input = (pg) => pg.evaluate(() => {
+      const listeners = JSON.stringify(Object.entries(window.__listeners).sort()), { camera } = window.trisolaris.debug, canvas = document.querySelector('#view');   // 先讀數量，之後的操作才不會影響它
+      Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => canvas });   // 無頭瀏覽器不能真的鎖定滑鼠
+      document.dispatchEvent(new Event('pointerlockchange'));
+      const q = camera.quaternion.clone(); document.dispatchEvent(new MouseEvent('mousemove', { movementX: 100 }));
+      return { turn: q.angleTo(camera.quaternion) * 180 / Math.PI, listeners };
+    });
+    let normal;
+    {
+      const { ctx, pg } = await start('桌面', '', watch);
+      await pg.click('#view-toggle'); await reach(pg, 'ground'); await pg.waitForTimeout(500);
+      normal = await input(pg);
+      await ctx.close();
+    }
+    for (const [name, files] of [['單張貼圖', ['cliff_side_diff_2k.jpg']], ['貼圖與岩塊', ['cliff_side_diff_2k.jpg', 'rocks.bin']], ['地形', ['ground_height.bin']], ['建築', ['scene.glb']], ['岩塊', ['rocks.glb']], ['地圖檔', ['terrain_maps.bin']]]) {
+      const { ctx, pg } = await start('桌面', '', watch); let block = true, asked = 0;
+      for (const f of files) await pg.route(`**/${f}`, (r) => { asked += f === files[0]; return block ? r.fulfill({ status: 404 }) : r.continue(); });
+      await pg.click('#view-toggle');
+      const reason = () => pg.waitForFunction(() => document.querySelector('[data-notice="load"]:not([hidden]) [data-reason]')?.textContent, null, { timeout: 60000 }).then((h) => h.jsonValue(), () => '');
+      const why = await reason(); await pg.waitForTimeout(1500); block = false;
+      await pg.click('[data-act="retry"]');
+      const went = await Promise.race([reach(pg, 'ground'), pg.waitForTimeout(1500).then(reason).then((m) => m || new Promise(() => {}))]); await pg.waitForTimeout(500);
+      const now = await pg.evaluate(() => ({ view: window.trisolaris.debug.view, notice: !document.querySelector('[data-notice="load"]').hidden }));
+      check(`${name}載入失敗，恢復後按重試進入地表`, files.some((f) => why.includes(f)) && went === true && now.view === 'ground' && !now.notice && asked === 2, JSON.stringify({ why, went, asked, ...now }));
+      const got = went === true ? await input(pg) : null;
+      check(`${name}重試後，滑鼠轉角與輸入監聽和正常載入相同`, normal.turn > 5 && Math.abs(got?.turn - normal.turn) < 0.01 && got.listeners === normal.listeners, `100 px 轉 ${got?.turn.toFixed(2)}°，正常 ${normal.turn.toFixed(2)}°；監聽 ${got?.listeners}，正常 ${normal.listeners}`);
+      await ctx.close();
+    }
+  }
+  if (process.env.ONLY === 'review') { await browser.close(); console.log(failed ? `\nFAIL (${failed})` : '\n=== all pass ==='); process.exit(failed ? 1 : 0); }
 
   for (const device of Object.keys(DEVICES)) {
     const { ctx, pg, thrown } = await start(device);
@@ -173,7 +286,6 @@ const booted = (pg) => pg.waitForFunction(() => document.body.classList.contains
   const shown = (pg, s) => pg.evaluate((s) => { const e = document.querySelector(s), r = e?.getBoundingClientRect(); if (!r?.width) return null; const top = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     return { text: e.innerText.trim(), hit: e.contains(top), inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, bottom: r.top > innerHeight * 0.7 }; }, s);
   const tap = (pg, s) => pg.click(s, { timeout: 5000 }).catch(() => {});   // 按不到時由後面的檢查報告，不中斷其他項目
-  const reach = (pg, v) => pg.waitForFunction((v) => window.trisolaris?.debug.view === v, v, { timeout: 30000 }).then(() => true, () => false);
   const notice = (pg, k) => shown(pg, `[data-notice="${k}"]`);
   const running = (pg) => pg.evaluate(() => window.trisolaris.debug.running);
   const pause = async (pg) => { const b = await shown(pg, '#bar [data-act="run"]'); if (!b?.hit) return { ok: false, b }; const r0 = await running(pg); await tap(pg, '#bar [data-act="run"]'); await pg.waitForTimeout(200);

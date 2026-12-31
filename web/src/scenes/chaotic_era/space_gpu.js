@@ -18,6 +18,7 @@ const HOME = new THREE.Vector3(0.55, 0.62, 1).normalize();
 const HOME_X = new THREE.Vector3(0, 1, 0).cross(HOME).normalize();
 const HOME_Y = HOME.clone().cross(HOME_X);
 const HOME_DIST = 5.6;
+const MAX_DIST = 220;      // 鏡頭最遠的距離：比 far（300）近，注視點後方 80 單位內的天體不會被裁掉
 const FIT_PAD = 26;        // 軌跡與可用區域邊緣的間距（px），留給光暈與標籤
 const HALO = 7;            // 光暈半徑是日面的幾倍
 const HALO_SPAN = 0.2;     // 自動取景時，最大一顆太陽的光暈直徑不超過畫面邊長（長寬的幾何平均）的這個比例；再近光暈會蓋過軌跡
@@ -338,6 +339,7 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
   controls.target.copy(center);
   camera.position.copy(center).addScaledVector(HOME, HOME_DIST);
 
+  // zoom：進行中的鏡頭移動。pan：連同畫面偏移移到起始視角；auto：不是使用者要求的，使用者一動鏡頭就停止
   let follow = false, k = 0, zoom = null, w = W, h = H;
   let extent = null, touched = false, fresh = true;   // touched：使用者自己轉動或縮放過，之後不再自動調整鏡頭
   let home = { dist: HOME_DIST, x: 0, y: 0 };   // 起始視角的距離，與注視點偏離畫面中央的比例（向右、向下為正）
@@ -365,8 +367,8 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
       return d;
     };
     const glow = HALO * radius * f / (HALO_SPAN * Math.sqrt(w * h));
-    const dist = Math.max(reach(suns), Math.min(reach(planet), HOME_DIST), glow);
-    controls.maxDistance = Math.max(25, dist * 1.5);
+    const dist = suns.length ? Math.min(Math.max(reach(suns), Math.min(reach(planet), HOME_DIST), glow), MAX_DIST) : HOME_DIST;
+    controls.maxDistance = Math.min(Math.max(25, dist * 1.5), MAX_DIST);
     home = { dist, x: (r.x + r.w / 2) / w - 0.5, y: (r.y + r.h / 2) / h - 0.5 };
   }
   const goHome = () => {
@@ -377,10 +379,11 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
   };
   // 可用區域改變（開關面板、介面就緒）：使用者沒動過鏡頭才重新對準，instant 為 false 時平滑移動
   const refit = (instant = false) => {
-    if (touched || follow) return;
+    if (touched) return;
     fit();
+    if (follow) return;   // 跟隨行星時不動鏡頭，結束跟隨再移到新的取景
     if (instant) { goHome(); fresh = true; return; }
-    zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: home.dist, x: shift.x, y: shift.y, auto: true };
+    zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: home.dist, x: shift.x, y: shift.y, pan: true, auto: true };
   };
 
   function layout() {
@@ -406,7 +409,7 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
   };
   const setFollow = (on) => {
     follow = on;
-    zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: on ? FOLLOW_DIST : home.dist };
+    zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: on ? FOLLOW_DIST : home.dist, x: shift.x, y: shift.y, pan: !on && !touched };
   };
   const syncFollow = () => {
     const b = document.querySelector('#follow');
@@ -433,7 +436,7 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
       const e = zoom.s * zoom.s * (3 - 2 * zoom.s);
       p.copy(camera.position).sub(focus).setLength(zoom.from * Math.pow(zoom.to / zoom.from, e));
       camera.position.copy(focus).add(p);
-      if (zoom.auto) {
+      if (zoom.pan) {
         shift.x = THREE.MathUtils.lerp(zoom.x, home.x, e);
         shift.y = THREE.MathUtils.lerp(zoom.y, home.y, e);
         applyShift();
