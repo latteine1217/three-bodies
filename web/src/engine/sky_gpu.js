@@ -649,14 +649,14 @@ export class SkyGPU {
 
   update(state, camera) {
     const u = this._u;
-    const drawn = [0, 1, 2].map((i) => drawnRadius(state.ang[i], state.dist?.[i]));
+    const drawn = [0, 1, 2].map((i) => drawnRadius(state.ang[i], state.dist[i]));
     starMatrix(this.spin, state.t, u.uStarRot.value);
     const gains = [0, 0, 0];
     const flys = [0, 0, 0];
     for (let i = 0; i < 3; i++) {
       this._sunDirVecs[i].copy(state.sunDir[i]);
       gains[i] = this.meta.sky_gain * Math.min(state.flux[i], 60);
-      flys[i] = flying(state.ang[i], state.dist?.[i]);
+      flys[i] = flying(state.ang[i], state.dist[i]);
       const nearer = [0, 1, 2].filter((k) => k !== i && isNearer(state, k, i));
       const D = SUN_DISTANCES[nearer.length];
       const r = D * Math.sin(drawn[i]);
@@ -710,7 +710,7 @@ export class SkyGPU {
       const m = this.suns[i].material.uniforms;
       const big = THREE.MathUtils.smoothstep(THREE.MathUtils.radToDeg(state.ang[i]), 1.5, 4.5);
       m.uBig.value = big;
-      m.uLevel.value = THREE.MathUtils.lerp(THREE.MathUtils.lerp(30, 120, flying(state.ang[i], state.dist?.[i])), 6, big) / exposure;
+      m.uLevel.value = THREE.MathUtils.lerp(THREE.MathUtils.lerp(30, 120, flying(state.ang[i], state.dist[i])), 6, big) / exposure;
       m.uT.value = time;
       m.uDustTau.value = dust.sigma * dust.height * 1.5;
       m.uSunAtmo.value = dust.sunAtmo ?? 1;

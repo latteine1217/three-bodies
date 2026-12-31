@@ -1,4 +1,4 @@
-// 亂紀元畫面質感的回歸測試（需先開 vite dev server）。每段都以「關掉該效果」或反例畫面對照，沒接上或開錯時會 FAIL：
+// 地表畫面質感的回歸測試（需先開 vite dev server）：在模擬器的地表重播 fixtures/film_frames.json 的天空與鏡頭（見 ce_page.mjs）。每段都以「關掉該效果」或反例畫面對照，沒接上或開錯時會 FAIL：
 //   sun      巨日比周圍天空亮、邊緣比中心暗且偏暖（舊版是全白的平面圓）；小太陽維持亮點
 //   horizon  沙塵讓遠方地面與天空在地平線的落差變小
 //   giantsky 太陽很近時天空不是藍的；恆紀元、夜晚、飛星期的天空不變；逐幀沒有跳變（以 haze: 0 = 舊版天空對照）
@@ -7,11 +7,12 @@
 //   frost    冰封畫面同時有霜與露出的岩石；恆紀元沒有霜
 //   lava     酷熱時有熔岩、平時沒有；裂縫有熱有冷
 //   heat     熱浪只在酷熱時啟用、只動地平線附近
-//   terrain  天際線有山（不是平線）、近景有岩脊與明暗；機位在地面以上、太陽不被地形擋住
+//   terrain  天際線有山（不是平線）、近景有岩脊與明暗；低空的太陽不被地形擋住
 //   slide    鏡頭平移時地面貼圖不滑動；素材缺檔時不會啟動
-//   record   景深、運動模糊只在錄影；子幀不跨越切鏡；同一幀重算逐像素相同
+//   record   景深只在錄影；同一幀重算逐像素相同
 // 用法：HC_URL=http://localhost:5173 node scripts/test_ce_look.mjs
 import { chromium } from 'playwright';
+import { FILM, groundUrl, installFrames } from './ce_page.mjs';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173').replace(/\/$/, '');
 const W = 960, H = 540;
@@ -21,25 +22,32 @@ let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const errors = [];
-async function open(query, setup) {
+const launch = async () => {
   const page = await browser.newPage({ viewport: { width: W, height: H } });
   page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
-  await setup?.(page);
-  await page.goto(`${URL0}/?scene=chaotic_era&${query}`);
-  await page.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 120000 });
+  return page;
+};
+const ready = (page) => page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
+async function open(frames) {
+  const page = await launch();
+  await page.goto(groundUrl(URL0, W, H));
+  await ready(page);
+  await installFrames(page, frames);
   return page;
 }
 // 算第 f 幀，回傳由上往下的 RGBA；set 為 { opts 鍵: 值 }，contact 特別處理，算完還原
-const shot = async (page, f, set = {}) => Uint8Array.from(Buffer.from(await page.evaluate(([f, set]) => {
-  const d = window.trisolaris.debug, old = { ...d.opts };
+const shot = async (page, f, set = {}) => Uint8Array.from(Buffer.from(await page.evaluate(async ([f, set]) => {
+  const D = window.trisolaris.debug, d = D.ground, old = { ...d.opts };
   const { contact, ...o } = set;
   Object.assign(d.opts, o);
-  if (contact !== undefined) d.contact.on.value = contact;
-  window.trisolaris.renderFrame(f);
-  Object.assign(d.opts, old); d.contact.on.value = 1;
-  const c = document.createElement('canvas'); c.width = d.renderer.domElement.width; c.height = d.renderer.domElement.height;
-  const g = c.getContext('2d'); g.drawImage(d.renderer.domElement, 0, 0);
+  // materials_gpu.js 的 uniform；dev server 對同一路徑回傳同一個模組實例
+  const { contactGPU } = await import('/src/scenes/chaotic_era/materials_gpu.js');
+  if (contact !== undefined) contactGPU.on.value = contact;
+  window.__ce.draw(f);
+  Object.assign(d.opts, old); contactGPU.on.value = 1;
+  const c = document.createElement('canvas'); c.width = D.renderer.domElement.width; c.height = D.renderer.domElement.height;
+  const g = c.getContext('2d'); g.drawImage(D.renderer.domElement, 0, 0);
   const a = g.getImageData(0, 0, c.width, c.height).data; let s = '';
   for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768));
   return btoa(s);
@@ -51,12 +59,12 @@ const ring = (a, cx, cy, r) => { const s = [0, 0, 0]; let n = 0;
   for (let i = 0; i < 48; i++) { const x = cx + r * Math.cos(i * Math.PI / 24), y = cy + r * Math.sin(i * Math.PI / 24);
     if (x < 0 || y < 0 || x >= W || y >= H) continue; const p = px(a, x, y); n++; for (let k = 0; k < 3; k++) s[k] += p[k]; }
   return s.map((v) => v / n); };
-const sunAt = (page, i) => page.evaluate((i) => { const d = window.trisolaris.debug, m = d.sky.suns[i], V = d.THREE.Vector3;
+const sunAt = (page, i) => page.evaluate((i) => { const d = window.trisolaris.debug, m = d.ground.sky.suns[i], V = d.THREE.Vector3;
   const p = m.position.clone().project(d.camera), up = new V(0, 1, 0).applyQuaternion(d.camera.quaternion);
   const q = m.position.clone().addScaledVector(up, m.scale.x).project(d.camera);
   return { x: (p.x + 1) / 2, y: (1 - p.y) / 2, r: Math.abs(q.y - p.y) / 2, big: m.material.uniforms.uBig.value }; }, i);
 
-const page = await open(`record&w=${W}&h=${H}&mb=1`);
+const page = await open();
 
 console.log('=== sun ===');
 {
@@ -67,7 +75,7 @@ console.log('=== sun ===');
   check(lum(limb) < lum(mid) - 2 && limb[0] - limb[2] > mid[0] - mid[2] + 6,
     `f885 周邊減光且偏暖：亮度 ${lum(limb).toFixed(0)} < ${lum(mid).toFixed(0)}，R−B ${(limb[0] - limb[2]).toFixed(0)} > ${(mid[0] - mid[2]).toFixed(0)}`);
   await shot(page, 1030);
-  const b = await page.evaluate(() => Math.max(...window.trisolaris.debug.sky.suns.map((m) => m.material.uniforms.uBig.value)));
+  const b = await page.evaluate(() => Math.max(...window.trisolaris.debug.ground.sky.suns.map((m) => m.material.uniforms.uBig.value)));
   check(b === 0, `f1030 小太陽維持亮點：uBig = ${b}`);
 }
 
@@ -84,11 +92,11 @@ console.log('=== giantsky ===');
 {
   // 直接讀天空（照明用、不含星星與鏡頭後製）在指定方向的線性顏色 × 曝光。dirs 為世界方向；'side' = 與最亮太陽夾 90°、偏上方 40°
   const probe = (frames, dirs, haze) => page.evaluate(async ([frames, dirs, haze]) => {
-    const d = window.trisolaris.debug, { THREE: T, sky, renderer: r } = d, old = d.opts.haze;
+    const { THREE: T, renderer: r, ground: d } = window.trisolaris.debug, { sky } = d, old = d.opts.haze;
     const rt = new T.RenderTarget(1, 1, { type: T.FloatType }), cam = new T.PerspectiveCamera(0.5, 1, 0.1, 10);
     d.opts.haze = haze;
     const out = [];   // WebGPU 的讀回是非同步的：逐方向畫完就等它讀回，不影響下一次繪製
-    for (const f of frames) { window.trisolaris.renderFrame(f);
+    for (const f of frames) { window.__ce.draw(f);
       const u = sky.domeMat.uniforms, gain = u.uSunGain.value.toArray(), i = [0, 1, 2].reduce((a, b) => (Math.asin(u.uSunDir.value[b].y) > 0 && gain[b] > gain[a]) || u.uSunDir.value[a].y <= 0 ? b : a), s = u.uSunDir.value[i], row = [];
       out.push(row);
       for (const v of dirs) { const p = new T.Vector3().crossVectors(s, new T.Vector3(0, 1, 0)).normalize(), q = new T.Vector3().crossVectors(p, s);
@@ -110,11 +118,11 @@ console.log('=== giantsky ===');
   // 日暈不可滲到地平線以下：照明 cube map 的下半球是地面反光，漏光會讓岩塊由下往上受光。取巨日同方位、d.y = -0.3
   const Y = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
   for (const f of [873, 885, 2490]) {
-    const w = await page.evaluate((f) => { window.trisolaris.renderFrame(f); const u = window.trisolaris.debug.sky.domeMat.uniforms, g = u.uSunGain.value.toArray(), s = u.uSunDir.value[g.indexOf(Math.max(...g))], h = Math.hypot(s.x, s.z), c = Math.sqrt(1 - 0.09); return [s.x / h * c, -0.3, s.z / h * c]; }, f);
+    const w = await page.evaluate((f) => { window.__ce.draw(f); const u = window.trisolaris.debug.ground.sky.domeMat.uniforms, g = u.uSunGain.value.toArray(), s = u.uSunDir.value[g.indexOf(Math.max(...g))], h = Math.hypot(s.x, s.z), c = Math.sqrt(1 - 0.09); return [s.x / h * c, -0.3, s.z / h * c]; }, f);
     const a = Y((await probe([f], [w], 1))[0][0]), b = Y((await probe([f], [w], 0))[0][0]);
     check(a < 2 * b, `f${f} 地平線下照明亮度 ${a.toFixed(4)} < 2 × 舊版 ${b.toFixed(4)}`); }
   // 沙塵濃度（天空沙塵層與遠景空氣透視共用）逐幀連續：以平常濃度 1/2200 為單位。用匯出的 energy 會在太陽跨過地平線時單幀跳 0.55
-  const sig = await page.evaluate(() => { const o = []; for (let f = 856; f <= 886; f++) { window.trisolaris.renderFrame(f); o.push(window.trisolaris.debug.dust.value.x * 2200); } return o; });
+  const sig = await page.evaluate(async () => { const { dustGPU } = await import('/src/scenes/chaotic_era/materials_gpu.js'), o = []; for (let f = 856; f <= 886; f++) { window.__ce.draw(f); o.push(dustGPU.value.x * 2200); } return o; });
   const jump = Math.max(...sig.slice(1).map((v, i) => Math.abs(v - sig[i])));
   check(jump < 0.3 && Math.max(...sig) > 1.5, `f856~886 沙塵濃度逐幀最大差 ${jump.toFixed(2)} < 0.3，最濃 ${Math.max(...sig).toFixed(2)} > 1.5`);
   // 逐幀連續：固定世界方向（不受切鏡影響），v / (1 + v) 壓到 0~1 後相鄰幀的最大差；太陽升落本來就快，以舊版同一段為基準
@@ -179,13 +187,13 @@ console.log('=== lava ===');
 
 console.log('=== heat ===');
 {
-  const a = await shot(page, 660), hor = 1 - await page.evaluate(() => window.trisolaris.debug.lens.uniforms.uHorizon.value);
+  const a = await shot(page, 660), hor = 1 - await page.evaluate(() => window.trisolaris.debug.ground.lens.uniforms.uHorizon.value);
   const b = await shot(page, 660, { heat: 0 }), diff = (y0, y1) => { let s = 0, n = 0;
     for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = 0; x < W; x++) { s += Math.abs(lum(px(a, x, y)) - lum(px(b, x, y))); n++; } return s / n; };
   const hy = Math.round(hor * H), near = diff(hy - 12, hy + 12), far = diff(0, hy - 160);
   check(near > 0.8 && far < 0.05, `f660 熱浪只動地平線附近：近 ${near.toFixed(2)} > 0.8、遠 ${far.toFixed(3)} < 0.05`);
   await shot(page, 1500);
-  const u = await page.evaluate(() => window.trisolaris.debug.lens.uniforms.uHeat.value);
+  const u = await page.evaluate(() => window.trisolaris.debug.ground.lens.uniforms.uHeat.value);
   check(u === 0, `f1500 冰封時熱浪關閉：${u}`);
 }
 
@@ -205,23 +213,13 @@ console.log('=== terrain ===');
         if (r > 100) { const a = Math.floor((Math.atan2(p[i], -p[i + 2]) * 57.2958 + 360) % 360); sky[a] = Math.max(sky[a], Math.atan2(p[i + 1] - eye, r) * 57.2958); } } }
     const m = sky.reduce((x, y) => x + y) / 360, sd = Math.sqrt(sky.reduce((x, y) => x + (y - m) ** 2, 0) / 360);
     slopes.sort((x, y) => x - y);
-    // 機位離地、太陽遮擋：每 10 幀抽一幀。太陽圓盤中心在畫面內且仰角 > 6° 時，視線不可碰到地形、岩塊或地標
-    let clear = 1e9, seen = 0; const blocked = [], down = new V(0, -1, 0);
-    for (let f = 1; f <= 2700; f += 10) {
-      window.trisolaris.renderFrame(f);
-      const c = d.camera.position.clone(), h = hit(c.clone().setY(50), down, ground); clear = Math.min(clear, c.y - h.point.y);
-      for (const s of d.sky.suns) { const q = s.position.clone().sub(c).normalize(), p = s.position.clone().project(d.camera);
-        if (q.y < Math.sin(6 / 57.2958) || p.z > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
-        seen++; if (hit(c, q, solid)) blocked.push(f); } }
     // 日落鏡頭（f1062，太陽仰角 5.4°）
-    window.trisolaris.renderFrame(1062);
-    const s = d.sky.suns[1], q = s.position.clone().sub(d.camera.position).normalize();
-    return { m, sd, p90: slopes[Math.floor(slopes.length * 0.9)], clear, seen, blocked, set: !hit(d.camera.position.clone(), q, solid), el: Math.asin(q.y) * 57.2958 };
+    window.__ce.draw(1062);
+    const s = d.ground.sky.suns[1], q = s.position.clone().sub(d.camera.position).normalize();
+    return { m, sd, p90: slopes[Math.floor(slopes.length * 0.9)], set: !hit(d.camera.position.clone(), q, solid), el: Math.asin(q.y) * 57.2958 };
   });
   check(t.sd > 1.0 && t.m > 2.0, `天際線不是平線：平均仰角 ${t.m.toFixed(2)}° > 2、標準差 ${t.sd.toFixed(2)}° > 1`);
   check(t.p90 > 15, `8~60 m 地面坡度 90 百分位 ${t.p90.toFixed(1)}° > 15`);
-  check(t.clear > 0.5, `所有機位離地 ≥ ${t.clear.toFixed(2)} m > 0.5`);
-  check(t.seen > 20 && t.blocked.length === 0, `畫面內仰角 > 6° 的太陽 ${t.seen} 次都沒被擋：${t.blocked.join(' ') || '無'}`);
   check(t.set, `f1062 日落的太陽（仰角 ${t.el.toFixed(1)}°）沒被擋`);
   // 近地面的局部對比：8 px 方塊與四鄰平均的亮度差，取中位數（單一岩塊或暗角不影響；f2685 白晝，畫面下方 30%）
   const a = await shot(page, 2685), v = [];
@@ -241,16 +239,16 @@ console.log('=== slide ===');
   const cor = await page.evaluate(() => {
     const d = window.trisolaris.debug, T = d.THREE, V = T.Vector3, ray = new T.Raycaster(), ground = [], pts = [];
     ray.firstHitOnly = true;
-    window.trisolaris.renderFrame(420);
+    window.__ce.draw(420);
     d.scene.traverse((o) => { if (o.name === 'GroundChunk') ground.push(o); });
     for (const g of ground) { const p = g.geometry.attributes.position.array, n = g.geometry.attributes.normal.array;
       for (let i = 0; i < p.length; i += 3) { const r = Math.hypot(p[i], p[i + 2]); if (r > 450 && r < 950) pts.push([new V(p[i], p[i + 1], p[i + 2]), new V(n[i], n[i + 1], n[i + 2])]); } }
-    const U = d.lens.uniforms, keep = [U.uGrain.value, U.uVignette.value, U.uDispersion.value, d.camera.fov, d.dof?.enabled];
-    U.uGrain.value = U.uVignette.value = U.uDispersion.value = 0; if (d.dof) d.dof.enabled = false;
+    const { lens, dof, composer } = d.ground, U = lens.uniforms, keep = [U.uGrain.value, U.uVignette.value, U.uDispersion.value, d.camera.fov, dof?.enabled];
+    U.uGrain.value = U.uVignette.value = U.uDispersion.value = 0; if (dof) dof.enabled = false;
     d.camera.fov = 40; d.camera.updateProjectionMatrix();
     const c = document.createElement('canvas'); c.width = d.renderer.domElement.width; c.height = d.renderer.domElement.height;
     const g = c.getContext('2d', { willReadFrequently: true });
-    const view = (at, dir, dist) => { d.camera.position.copy(at).addScaledVector(dir, dist); d.camera.lookAt(at); d.camera.updateMatrixWorld(); d.renderer.updateFrame(1 / 30); d.composer.render();   // 不經 renderFrame，自己推進 frameId，場景與陰影才會重畫
+    const view = (at, dir, dist) => { d.camera.position.copy(at).addScaledVector(dir, dist); d.camera.lookAt(at); d.camera.updateMatrixWorld(); d.renderer.updateFrame(1 / 30); composer.render();   // 不經 renderFrame，自己推進 frameId，場景與陰影才會重畫
 
       g.drawImage(d.renderer.domElement, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
     const vis = (p) => { const q = p.clone().sub(d.camera.position), L = q.length(); ray.set(d.camera.position, q.normalize()); ray.far = L + 5; const h = ray.intersectObjects(ground, false)[0]; return h && h.distance > L - 0.5; };
@@ -270,17 +268,17 @@ console.log('=== slide ===');
       const m = [0, 1].map((k) => z.reduce((s, v) => s + v[k], 0) / z.length), cv = (i, j) => z.reduce((s, v) => s + (v[i] - m[i]) * (v[j] - m[j]), 0);
       out.push(cv(0, 1) / Math.sqrt(cv(0, 0) * cv(1, 1)));
     }
-    [U.uGrain.value, U.uVignette.value, U.uDispersion.value, d.camera.fov] = keep; if (d.dof) d.dof.enabled = keep[4]; d.camera.updateProjectionMatrix();
+    [U.uGrain.value, U.uVignette.value, U.uDispersion.value, d.camera.fov] = keep; if (dof) dof.enabled = keep[4]; d.camera.updateProjectionMatrix();
     return out.sort((x, y) => x - y);
   });
   check(cor.length >= 5 && cor[0] > SLIDE_MIN, `鏡頭前進 3 m，${cor.length} 處山坡同一點亮度的相關係數最低 ${cor[0]?.toFixed(3)} > ${SLIDE_MIN}（${cor.map((v) => v.toFixed(2)).join(' ')}）`);
-  // 素材缺檔：不可帶著壞貼圖進入場景
+  // 素材缺檔：不可帶著壞貼圖進入地表
   const p = await browser.newPage(); let msg = '';
   p.on('pageerror', (e) => { msg += e.message; }); p.on('console', (m) => { if (m.type() === 'error') msg += m.text(); });
   await p.route('**/terrain_maps.bin', (r) => r.fulfill({ status: 404, body: 'x' }));
-  await p.goto(`${URL0}/?scene=chaotic_era&frame=420`);
-  const ready = await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 15000 }).then(() => true, () => false);
-  check(!ready && msg.includes('載入失敗'), `terrain_maps.bin 缺檔時停在載入並說明原因：ready ${ready}`);
+  await p.goto(`${URL0}/?scene=simulator&view=ground`);
+  const entered = await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 15000 }).then(() => true, () => false);
+  check(!entered && msg.includes('載入失敗'), `terrain_maps.bin 缺檔時停在載入並說明原因：ready ${entered}`);
   await p.close();
 }
 
@@ -301,7 +299,7 @@ console.log('=== atmo ===');
   check(iceD.max > 8 && iceD.mean > 0.5 && iceDay.max === 0,
     `f1893 冰晶光學：最大差 ${iceD.max.toFixed(1)} > 8、平均 ${iceD.mean.toFixed(2)} > 0.5；f191 差 ${iceDay.max}`);
   // 2. 深度冰封大氣塌縮：f1661 空氣透視距離拉長、夜空背景變暗；f191 無變化
-  const thinOn = await shot(page, 1661), hlOn = await page.evaluate(() => window.trisolaris.debug.sky.domeMat.uniforms.uAtmo.value);
+  const thinOn = await shot(page, 1661), hlOn = await page.evaluate(() => window.trisolaris.debug.ground.sky.domeMat.uniforms.uAtmo.value);
   const thinOff = await shot(page, 1661, { thin: 0 });
   const bgLum = (a) => { let s = 0, n = 0; for (let y = 10; y < 120; y++) for (let x = 10; x < 300; x++) { const l = lum(px(a, x, y)); if (l < 40) { s += l; n++; } } return s / Math.max(n, 1); };
   const lOn = bgLum(thinOn), lOff = bgLum(thinOff);
@@ -332,7 +330,7 @@ console.log('=== novel ===');
 {
   const info = await page.evaluate(() => {
     const d = window.trisolaris.debug;
-    window.trisolaris.renderFrame(600);
+    window.__ce.draw(600);
     const pivots = [], counts = { dryhouse: 0, lake: 0, bronze: 0, portal: 0, rope: 0, tree: 0, scroll: 0 };
     d.scene.traverse((o) => {
       if (o.name.startsWith('Pivot')) pivots.push(o.rotation.x);
@@ -357,18 +355,14 @@ console.log('=== novel ===');
   const sIce = maxDiff(await shot(page, 1882), await shot(page, 1882, { snow: 0 }));
   const sDay = maxDiff(await shot(page, 191), await shot(page, 191, { snow: 0 }));
   check(sIce.n > 80 && sDay.m === 0, `C2 極寒降雪：f1882 影響 ${sIce.n} px（最大差 ${sIce.m.toFixed(1)}），f191 差 ${sDay.m}`);
-  // C4 恆紀元夜篝火：找恆紀元中 night > 0.7 的幀，開關 fires 有差；亂紀元 f1500 篝火全滅
-  const stNightF = await page.evaluate(async () => {
-    const t = await (await fetch('/scenes/chaotic_era/timeline.json')).json();
-    const k = t.frames.findIndex((f) => f.t < t.meta.stable_end - 0.2 && f.night > 0.7);
-    return k + 1;
-  });
+  // C4 恆紀元夜篝火：f70 是恆紀元的夜晚（night > 0.7），開關 fires 有差；亂紀元 f1500 篝火全滅
+  const stNightF = 70;
   const fSt = maxDiff(await shot(page, stNightF), await shot(page, stNightF, { fires: 0 }));
-  const campCh = await page.evaluate(() => { window.trisolaris.renderFrame(1500); return window.trisolaris.debug.novelFx.fires.campfires.some((g) => g.sp.visible); });
-  check(stNightF > 0 && fSt.n > 40 && !campCh, `C4 恆紀元夜篝火：f${stNightF} 影響 ${fSt.n} px，亂紀元 f1500 篝火熄滅 (${!campCh})`);
+  const campCh = await page.evaluate(() => { window.__ce.draw(1500); return window.trisolaris.debug.ground.novelFx.fires.campfires.some((g) => g.sp.visible); });
+  check(FILM.frames[stNightF].night > 0.7 && fSt.n > 40 && !campCh, `C4 恆紀元夜篝火：f${stNightF} 影響 ${fSt.n} px，亂紀元 f1500 篝火熄滅 (${!campCh})`);
   // C7 湖泊蒸汽雲：巨日酷熱 f2490 可見、恆紀元 f191 隱藏
-  const stHot = await page.evaluate(() => { window.trisolaris.renderFrame(2490); return window.trisolaris.debug.novelFx.steam.mesh.visible; });
-  const stCold = await page.evaluate(() => { window.trisolaris.renderFrame(191); return window.trisolaris.debug.novelFx.steam.mesh.visible; });
+  const stHot = await page.evaluate(() => { window.__ce.draw(2490); return window.trisolaris.debug.ground.novelFx.steam.mesh.visible; });
+  const stCold = await page.evaluate(() => { window.__ce.draw(191); return window.trisolaris.debug.ground.novelFx.steam.mesh.visible; });
   check(stHot && !stCold, `C7 湖泊蒸發水蒸氣雲：f2490 可見 (${stHot})、f191 隱藏 (${!stCold})`);
 }
 
@@ -376,12 +370,11 @@ console.log('=== record ===');
 {
   const a = await shot(page, 640), b = await (await shot(page, 1500), shot(page, 640));
   check(a.every((v, i) => v === b[i]), 'f640 重算逐像素相同');
-  // 分鏡裡沒有鏡頭看得到 2 m 內的地面（14 mm、仰角 ≥ 11°），景深改以俯視的機位驗證：f1965 的仰角換成 -8°、離地 1.2 m
-  const low = await open(`record&w=${W}&h=${H}&mb=1`, async (p) => p.route('**/timeline.json', async (r) => {
-    const res = await r.fetch(), t = await res.json(), c = t.frames[1964].cam, yaw = -250 * Math.PI / 180, pit = -8 * Math.PI / 180;
-    c[1] = 1.2;   // three.js 四元數 = 繞 Y 轉 yaw × 繞 X 轉 pitch
-    c.splice(3, 4, Math.cos(yaw / 2) * Math.sin(pit / 2), Math.sin(yaw / 2) * Math.cos(pit / 2), -Math.sin(yaw / 2) * Math.sin(pit / 2), Math.cos(yaw / 2) * Math.cos(pit / 2));
-    await r.fulfill({ response: res, json: t }); }));
+  // 固定資料裡沒有鏡頭看得到 2 m 內的地面（14 mm、仰角 ≥ 11°），景深改以俯視的機位驗證：f1965 的仰角換成 -8°、離地 1.2 m
+  const yaw = -250 * Math.PI / 180, pit = -8 * Math.PI / 180, cam = [...FILM.frames[1965].cam];
+  cam[1] = 1.2;   // three.js 四元數 = 繞 Y 轉 yaw × 繞 X 轉 pitch
+  cam.splice(3, 4, Math.cos(yaw / 2) * Math.sin(pit / 2), Math.sin(yaw / 2) * Math.cos(pit / 2), -Math.sin(yaw / 2) * Math.sin(pit / 2), Math.cos(yaw / 2) * Math.cos(pit / 2));
+  const low = await open({ ...FILM.frames, 1965: { ...FILM.frames[1965], cam } });
   const soft = await shot(low, 1965), sharp = await shot(low, 1965, { dof: false });
   let near = 0, far = 0;   // 最大差：畫面下緣（前景）與上半（遠景）
   soft.forEach((v, i) => { const y = i / 4 / W, e = Math.abs(v - sharp[i]); if (y > H * 0.85) near = Math.max(near, e); else if (y < H * 0.5) far = Math.max(far, e); });
@@ -395,26 +388,11 @@ console.log('=== record ===');
     check(bad <= 3, `錄影：f${f} 3.3 m 外（上方 ${y1} 列）景深前後最大差 ${bad} ≤ 3`);
   }
   await low.close();
-  const mb = await open(`record&w=${W}&h=${H}&mb=4`);
-  const m = await shot(mb, 1661), still = await shot(page, 1661);
-  check(m.some((v, i) => Math.abs(v - still[i]) > 12), 'f1661 星空錄影：mb = 4 有運動模糊');
-  // 鏡頭俯仰時運動模糊不可讓靜止的岩塊失焦：子幀期間鏡頭不動
-  const cams = await mb.evaluate(() => { const d = window.trisolaris.debug, out = new Set(), o = d.renderer.render;
-    d.renderer.render = function (sc, c) { if (sc === d.scene && c === d.camera) out.add(c.matrixWorld.elements.join()); return o.call(this, sc, c); };
-    window.trisolaris.renderFrame(915); d.renderer.render = o; return out.size; });
-  check(cams === 1, `錄影：f915 各子幀共用同一個鏡頭：${cams} 種`);
-  // 切鏡：包一層 state 讀子幀的時間，必須全部留在該幀所屬的鏡頭內
-  const [A, B] = await mb.evaluate(async () => (await (await fetch('/scenes/chaotic_era/timeline.json')).json()).meta.shots);
-  for (const [f, [lo, hi]] of [[A[1], A], [B[0], B]]) {
-    const seen = await mb.evaluate((f) => { const d = window.trisolaris.debug, out = [], o = d.sky.update;
-      d.sky.update = function (s, c) { out.push(s.frame); return o.call(this, s, c); };
-      window.trisolaris.renderFrame(f); d.sky.update = o; return out; }, f);
-    check(seen.length >= 5 && seen.every((x) => x >= lo && x <= hi), `f${f} 子幀留在鏡頭 [${lo}, ${hi}]：${seen.map((x) => x.toFixed(2)).join(' ')}`);
-  }
-  await mb.close();
-  const live = await open('frame=640&mb=8');
-  const s = await live.evaluate(() => { const d = window.trisolaris.debug; return { dof: d.dof, mb: d.MB }; });
-  check(s.dof === null && s.mb === 1, `互動模式沒有景深與運動模糊：dof ${s.dof}、MB ${s.mb}`);
+  const live = await launch();
+  await live.goto(`${URL0}/?scene=simulator&view=ground`);
+  await ready(live);
+  const dof = await live.evaluate(() => window.trisolaris.debug.ground.dof);
+  check(dof === null, `互動模式沒有景深：dof ${dof}`);
   await live.close();
 }
 check(errors.length === 0, `主控台無錯誤 ${errors.slice(0, 3).join(' | ')}`);

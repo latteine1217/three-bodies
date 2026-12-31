@@ -12,7 +12,7 @@ import { UNIT } from '../src/scenes/simulator/orbit_gallery.js';
 import { orbitDigest } from './orbit_digest.mjs';
 import { ERA_META, Telemetry, HABITABLE, HABITABLE_MARGIN, HOLD, sunFlux, groundEra, groundTempC } from '../src/scenes/simulator/telemetry.js';
 import { LiveSky, horizon, discOverlap, sunVisibility } from '../src/scenes/chaotic_era/live.js';
-import { surfaceGain } from '../src/scenes/chaotic_era/space.js';
+import { surfaceGain } from '../src/scenes/chaotic_era/space_data.js';
 import { newState } from '../src/scenes/chaotic_era/timeline.js';
 
 let failed = 0;
@@ -239,8 +239,8 @@ check('週期解資料完整，分享連結與 JSON 可還原（含依名稱還�
 
 // 4b. 推演所有預設到 t = 10：紀元名稱、溫度與畫面說同一件事
 const starsOf = (init) => ({ gain: init.mass.map((m, i) => luminosity(m, init.temp[i]) * CANONICAL_REF.fluxUnit), radius: init.mass.map(sunRadius) });
-const begin = (cfg, opt = { eclipse: true }) => {
-  const sim = new NBody(cfg.init, cfg.params), stars = starsOf(cfg.init), live = new LiveSky({ ...CANONICAL_REF, observer: makeObserver(cfg.observer) }, opt), tel = new Telemetry();
+const begin = (cfg) => {
+  const sim = new NBody(cfg.init, cfg.params), stars = starsOf(cfg.init), live = new LiveSky({ ...CANONICAL_REF, observer: makeObserver(cfg.observer) }), tel = new Telemetry();
   live.reset(stars, sim.x, sim.v, 0);
   tel.reset(live.full[0] + live.full[1] + live.full[2]);
   tel.step({ sim, stars, h: 0 });
@@ -351,10 +351,9 @@ const circles = (sim) => {
   check('圓盤交集面積', discOverlap(1, 1, 2) === 0 && discOverlap(1, 2, 0.5) === 1 && near(discOverlap(2, 1, 0), 0.25) && near(discOverlap(1, 1, 1), (2 * Math.PI / 3 - Math.sqrt(3) / 2) / Math.PI), '相離 0、全遮 1、環食 0.25、半徑相同且相距一個半徑 0.391');
   const ob = CANONICAL_REF.observer, h = horizon(ob, 0), dir = h.up.map((u, k) => 0.6 * u + 0.8 * h.east[k]), at = (d) => dir.map((c) => c * d);
   const x = [...at(1.5), ...at(0.1), ...h.up.map((u) => -9 * u), 0, 0, 0], v = new Array(12).fill(0), stars = { gain: [1, 0.02, 0.01], radius: [0.02, 0.02, 0.02] };
-  const on = new LiveSky(CANONICAL_REF, { eclipse: true }), off = new LiveSky(CANONICAL_REF);
-  on.reset(stars, x, v, 0); off.reset(stars, x, v, 0);
-  check('全食：被遮太陽的照度與平行光歸零', on.flux[0] === 0 && on.energy[0] === 0 && on.flux[1] === off.flux[1] && near(off.ground - on.ground, off.flux[0] * on.sun[0][1]), `太陽 A 照度 ${off.flux[0].toFixed(3)} → ${on.flux[0]}，地面受照 ${off.ground.toFixed(3)} → ${on.ground.toFixed(3)}`);
-  check('日食開關預設關閉（電影版沙盒不變）', near(off.flux[0], 1 / 1.5 ** 2), `照度 ${off.flux[0].toFixed(3)}`);
+  const on = new LiveSky(CANONICAL_REF);
+  on.reset(stars, x, v, 0);   // full：不計日食的照度
+  check('全食：被遮太陽的照度與平行光歸零', on.flux[0] === 0 && on.energy[0] === 0 && near(on.full[0], 1 / 1.5 ** 2) && on.flux[1] === on.full[1] && near(on.ground, on.full[1] * on.sun[1][1]), `太陽 A 照度 ${on.full[0].toFixed(3)} → ${on.flux[0]}，地面受照只剩太陽 B 的 ${on.ground.toFixed(3)}`);
   const fake = { x, sunDistance: (i) => Math.hypot(...[0, 1, 2].map((k) => x[i * 3 + k])) };
   check('儀表板與地面用同一個照度', sunFlux(fake, stars).every((f, i) => near(f, on.flux[i])), sunFlux(fake, stars).map((f) => f.toFixed(3)).join(' / '));
   // 逐漸移入：可見比例由 1 單調降到 0，沒有跳變
@@ -371,12 +370,10 @@ const circles = (sim) => {
     `${[1000, 2000, 3400, 7400, 15000, 40000].map((T) => `${T} K ${shown(T).toFixed(2)}`).join('、')}；溫度差 25% 時最小 ${Math.min(...ratio).toFixed(3)} 倍`);
 }
 
-// 6b. state 帶出的距離：模擬器（trueDist）是真實距離，預設（電影版沙盒）為 null
+// 6b. state 帶出的是真實距離
 {
-  const { sim, stars, live } = begin(buildPreset('chaotic_era'), { trueDist: true }), out = live.fill(newState()), film = new LiveSky(CANONICAL_REF);
-  film.reset(stars, sim.x, sim.v, 0);
-  check('fill() 帶出真實距離', out.dist?.length === 3 && out.dist.every((d, i) => Math.abs(d - sim.sunDistance(i)) < 1e-12), out.dist?.map((d) => d.toFixed(3)).join(' / '));
-  check('fill() 預設不帶距離（電影版沙盒不變）', film.fill(newState()).dist === null, 'dist = null');
+  const { sim, live } = begin(buildPreset('chaotic_era')), out = live.fill(newState());
+  check('fill() 帶出真實距離', out.dist.length === 3 && out.dist.every((d, i) => Math.abs(d - sim.sunDistance(i)) < 1e-12), out.dist.map((d) => d.toFixed(3)).join(' / '));
 }
 
 // 7. 夜裡地面受照為 0；當地溫度由 live.temp 換算

@@ -8,20 +8,20 @@ export const SUN_DISTANCES = [24000, 36000, 48000];
 
 // 飛星：太陽遠到看不見外層氣體時，只剩一個亮核（原著設定）。距離（模擬單位）由 FLY_NEAR 到 FLY_FAR 之間，畫出的視半徑
 // 由真實值平滑縮到 CORE（1080p、14 mm 鏡頭下直徑約 3 px）；照度、溫度與天空仍用真實值。
-// 即時推演的 state 帶有真實距離 dist（太陽半徑隨質量改變，不能由視半徑反推）；影片資料沒有這個欄位，三顆太陽半徑都是 R_SUN，由視半徑反推
-const R_SUN = 0.02, FLY_NEAR = 1.0, FLY_FAR = 1.6;   // R_SUN 同 sim/sky.py；FLY_NEAR 同 simulate.py 的 R_FAR
+// 依真實距離 dist 判定：太陽半徑隨質量改變，不能由視半徑反推
+const FLY_NEAR = 1.0, FLY_FAR = 1.6;   // FLY_NEAR 同 simulate.py 的 R_FAR
 const CORE = THREE.MathUtils.degToRad(0.09);
 // 真實視半徑大於 GIANT 的太陽是巨日（同紀元判定），不縮小：質量約 6.3 以上時，起點由 FLY_NEAR 延到視半徑降為 GIANT 的距離，終點等比例延後
 const GIANT = THREE.MathUtils.degToRad(5);
-export const flying = (ang, dist = R_SUN / Math.sin(ang)) => {
+export const flying = (ang, dist) => {
   const from = Math.max(1, dist * Math.sin(ang) / Math.sin(GIANT) / FLY_NEAR);
   return THREE.MathUtils.smoothstep(dist, FLY_NEAR * from, FLY_FAR * from);
 };
 export function drawnRadius(ang, dist) {
   return ang * Math.pow(CORE / ang, flying(ang, dist));   // 對數內插：每段距離縮小的比例均勻
 }
-// 第 k 顆太陽是否比第 i 顆近（同距離時編號小的算近）。半徑都相同時視半徑大者就是近者
-export const isNearer = ({ ang, dist }, k, i) => (dist ? dist[k] < dist[i] : ang[k] > ang[i]) || ((dist ?? ang)[k] === (dist ?? ang)[i] && k < i);
+// 第 k 顆太陽是否比第 i 顆近（同距離時編號小的算近）
+export const isNearer = ({ dist }, k, i) => dist[k] < dist[i] || (dist[k] === dist[i] && k < i);
 
 // 極寒大氣凝結塌縮（相對密度 0.24~1.0）：深度冰封（temp < -0.82）時大氣漸趨稀薄，散射、氣輝與空氣透視同步衰減
 export function atmoDensity(temp) {
@@ -53,7 +53,7 @@ function hazeAmount(flux, temp) {
   return 1 - (1 - big) * (1 - hot);
 }
 // 第 i 顆太陽實際照亮揚塵的程度：太陽露出地平線才照得到（仰角 -視半徑 → 6° 漸增），夜裡為 0。
-// 不用 timeline 的 energy：它在 -1.5°~2° 之間由 0 到滿，太陽每幀升 2~5° 時會單幀跳變
+// 不用 state 的 energy：它在 -1.5°~2° 之間由 0 到滿，太陽每幀升 2~5° 時會單幀跳變
 export function sunHaze(state, i, temp) {
   const lit = THREE.MathUtils.smoothstep(Math.asin(THREE.MathUtils.clamp(state.sunDir[i].y, -1, 1)), -state.ang[i], 0.1);
   return hazeAmount(state.flux[i], temp) * lit * (1 - state.night);

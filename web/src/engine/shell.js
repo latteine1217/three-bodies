@@ -1,6 +1,6 @@
 // 互動介面（各場景共用）：時間軸播放、電影鏡頭／自由視角切換、資訊列。
 // 場景提供 frames、fps、update(frame, cinematic)、hud(frame) → { era, clock }，可選 player、onResize 、view（get／set 'ground'｜'space'：太空／地面視角切換）
-// hold()（回傳 true 時時間軸凍結，P 交給場景處理）與 autoCamera()（自由視角時 #mode 按鈕上的文字，預設「電影鏡頭 (C)」）。
+// hold()：回傳 true 時時間軸凍結，P 交給場景處理。
 // freeOnly: true：場景沒有電影鏡頭，地面一律是自由視角（沒有 #mode 按鈕與 C 鍵；第一次的機位由場景呼叫 player.enable 決定）。
 import * as THREE from 'three';
 
@@ -27,20 +27,15 @@ export function start(sc, { camera, renderer, initialFrame, isStopped = () => fa
     player.controls.addEventListener('unlock', () => help.classList.remove('dim'));
   };
 
-  const labelMode = () => {
-    const s = cinematic ? '自由視角 (C)' : sc.autoCamera?.() ?? '電影鏡頭 (C)';
-    if (modeBtn.textContent !== s) modeBtn.textContent = s;
-  };
   const setMode = (cin) => {
     if (!player || sc.freeOnly) return;
     cinematic = cin;
-    labelMode();
+    modeBtn.textContent = cin ? '自由視角 (C)' : '電影鏡頭 (C)';
     document.body.classList.toggle('free', !cin);
     if (cin) player.disable();
     else player.enable(camera);
   };
-  // C 鍵與 #mode 按鈕共用：太空視角與淡出期間鎖住，否則會在換場後凍結成自由視角、回地面時不是原本的電影鏡頭
-  const toggleMode = () => { if (!inSpace && !target) setMode(!cinematic); };
+  const toggleMode = () => setMode(!cinematic);
   // 太空／地面視角：畫面淡出到黑、換場、再淡入；時間軸不動。若場景提供 view.prepare(next)，可於切入前按需載入素材
   const { view } = sc, viewBtn = $('#view-toggle'), canvas = $('#view');
   let inSpace = view?.get() === 'space', target = inSpace, fade = 0, switching = false;
@@ -123,7 +118,6 @@ export function start(sc, { camera, renderer, initialFrame, isStopped = () => fa
     if (!inSpace) player?.update(dt);
     sc.update(frame, cinematic, dt);
     slider.value = frame;
-    labelMode();   // 場景的自動鏡頭可能換了（例如進出推演沙盒）
     const h = sc.hud(frame);
     $('#era').textContent = h.era;
     $('#clock').textContent = h.clock;

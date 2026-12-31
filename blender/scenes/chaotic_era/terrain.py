@@ -310,11 +310,18 @@ class Terrain:
         return np.round(np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
-def polar_mesh(terrain, n_ang=900, n_rad=700):
-    """放射狀網格：相鄰頂點的張角固定（0.4° × 徑向 1.4%），螢幕上的密度由近到遠大致相同。
-    回傳 (頂點, 四邊形, 中心三角形扇)。"""
+N_ANG, N_RAD = 900, 700  # 放射狀網格的方位數與半徑數（截到 R_EDGE 之前）
+
+
+def polar_radii(n_rad=N_RAD):
     r = np.geomspace(R_IN, R_OUT, n_rad)
-    r = r[r <= R_EDGE]
+    return r[r <= R_EDGE]
+
+
+def polar_mesh(terrain, n_ang=N_ANG, n_rad=N_RAD):
+    """放射狀網格：相鄰頂點的張角固定（0.4° × 徑向 1.4%），螢幕上的密度由近到遠大致相同。
+    回傳 (頂點, 四邊形, 中心三角形扇)。頂點順序與面的切法改變時，網頁端 terrain_mesh.js 要一起改。"""
+    r = polar_radii(n_rad)
     n_rad = len(r)
     a = np.arange(n_ang) * 2 * np.pi / n_ang
     Rr, A = np.meshgrid(r, a, indexing="ij")
@@ -327,6 +334,17 @@ def polar_mesh(terrain, n_ang=900, n_rad=700):
     k = np.arange(n_ang)
     fan = np.stack([np.full(n_ang, n_rad * n_ang), (k + 1) % n_ang, k], 1)
     return v, q, fan
+
+
+def save_heights(path, heights, radii, n_ang=N_ANG):
+    """網頁用的高度檔：x、y 與三角形都能由半徑數列與方位數重建（web 的 terrain_mesh.js），只存高度。
+    格式（little-endian）："TRH1"、uint32 方位數、uint32 環數、uint32 0，float64 半徑 × 環數，float32 高度 ×（環數 × 方位數 + 中心點）。"""
+    heights = np.asarray(heights, "<f4")
+    if len(heights) != len(radii) * n_ang + 1:
+        raise ValueError(f"高度 {len(heights)} 個，與網格 {len(radii)} 環 × {n_ang} 方位 + 1 不符")
+    with open(path, "wb") as f:
+        f.write(b"TRH1" + np.array([n_ang, len(radii), 0], "<u4").tobytes())
+        f.write(np.asarray(radii, "<f8").tobytes() + heights.tobytes())
 
 
 # ---------------------------------------------------------------- 地殼裂縫（可無縫重複）

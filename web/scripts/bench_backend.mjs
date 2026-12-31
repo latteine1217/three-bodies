@@ -89,30 +89,6 @@ const recordScene = (id, frames) => ({
   setup: (v) => { window.__bench = { frame: () => window.trisolaris.renderFrame(v.f) }; },
 });
 
-// 亂紀元：錄影模式的代表影格（景深開啟；mb 未寫的是 1），加上推演沙盒的互動模式。
-// 影片裡沒有三顆太陽同時高掛又都入鏡的影格：three_suns 取三顆都在畫面內、最低一顆仰角 13° 的 f1407
-const ceFrame = (f, extra = '', mb = 1) => ({ query: `scene=chaotic_era&record&w=${W}&h=${H}&mb=${mb}${extra}`, f });
-const CHAOTIC_ERA = {
-  ground: ceFrame(900), ground_hot: ceFrame(2500), space: ceFrame(900, '&view=space'),
-  sunrise: ceFrame(774), giant: ceFrame(885), snow: ceFrame(1882), flying: ceFrame(1700), eclipse: ceFrame(478), three_suns: ceFrame(1407),
-  night: ceFrame(1661), mb: ceFrame(900, '', 8), mb_stars: ceFrame(1661, '', 8),
-  sandbox_space: { query: 'scene=chaotic_era&frame=300&view=space', f: 300, sandbox: true },
-  sandbox_ground: { query: 'scene=chaotic_era&frame=300', f: 300, sandbox: true },
-};
-async function setupChaoticEra(v) {
-  const T = window.trisolaris;
-  if (v.sandbox) {
-    while (!document.querySelector('#sandbox-open').onclick) await new Promise((ok) => { setTimeout(ok, 50); });   // 介面晚於場景就緒
-    // 理由同模擬器：推演照常每幀進行，但慢到量測期間畫面維持同一時刻
-    document.querySelector('#speed').replaceChildren(new Option('bench', '0.001', true, true));
-    document.querySelector('#sandbox-open').click();
-    document.querySelector('[data-preset=figure8]').click();
-    document.querySelector('[data-act=go]').click();
-    T.debug.sandbox.advance(1.5);
-  }
-  window.__bench = { frame: () => T.renderFrame(v.f) };
-}
-
 // 人列計算機：六個錄影幀，加一組自由視角（非錄影頁：沒有景深，從面板的「陣中」位置以 1.7 m 眼高前進，fov 70°）。renderFrame 一律走電影鏡頭，因此改寫兩個後端共有的 shots.place 來擺自由視角的鏡頭；時間固定在全陣運算中
 const HUMAN_COMPUTER = recordScene('human_computer', [120, 720, 1650, 2760, 3000, 3500]);
 HUMAN_COMPUTER.views.free = { query: 'scene=human_computer', f: 3000, walk: 0.05 };
@@ -131,7 +107,6 @@ HUMAN_COMPUTER.setup = (v) => {
 };
 const SCENES = {
   simulator: { views: SIMULATOR, setup: setupSimulator },
-  chaotic_era: { views: CHAOTIC_ERA, setup: setupChaoticEra },
   human_computer: HUMAN_COMPUTER,
 };
 const scene = SCENES[opt.scene];

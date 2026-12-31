@@ -147,7 +147,7 @@ const newProfile = () => { const d = mkdtempSync(join(tmpdir(), 'bench-realtime-
 const drop = (d) => { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); profiles.delete(d); };
 const report = {}, problems = [];
 // 先讓兩個伺服器各讀一次大檔：素材第一次從磁碟讀取可能要數十秒，不是要比較的東西
-for (const s of SIDES) for (const f of ['scene.glb', 'terrain_maps.bin', 'rocks.glb', 'rocks.bin']) await (await fetch(`${s.base}/scenes/chaotic_era/${f}`)).arrayBuffer();
+for (const s of SIDES) for (const f of ['scene.glb', 'ground_height.bin', 'terrain_maps.bin', 'rocks.glb', 'rocks.bin']) await (await fetch(`${s.base}/scenes/chaotic_era/${f}`)).arrayBuffer();
 try {
   for (const mode of MODES) {
     const cols = mode === 'fps' ? STEADY : ENTER, uncapped = mode === 'fps' || opt.uncapped;

@@ -1,16 +1,16 @@
-"""把地面視角場景匯出給 three.js（web/）：幾何 glb、PBR 貼圖、逐幀時間軸。
+"""把地面視角場景匯出給 three.js（web/）：幾何 glb、PBR 貼圖、地表參數。
 
 用法（先以 build.py 建好 renders/pov_<data>.blend）：
   blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py
 輸出到 web/public/scenes/chaotic_era/（貼圖到 web/public/common/textures/）：
-  scene.glb       地形（含 UV = 世界 XY 公尺）、金字塔、巨擺；three.js 依物件名稱重建材質
+  scene.glb       金字塔、巨擺等地標（不含地形）；three.js 依物件名稱重建材質
+  ground_height.bin  地形高度（格式見 terrain.py 的 save_heights）；網格由網頁端 terrain_mesh.js 重建
   rocks.glb       12 種岩塊形狀（Rock<k>，6 種 × 遠景 subdiv 3／近景 subdiv 4）
-  rocks.bin       各實例的 4x4 變換（float32、column-major、three.js 座標），依形狀排序；數量見 timeline meta
+  rocks.bin       各實例的 4x4 變換（float32、column-major、three.js 座標），依形狀排序；數量見 ground_meta.json
                   （GN 實例不會被 glTF 匯出器輸出，故從 depsgraph 取出）
   terrain_maps.bin  2048² × 3 層 RGBA8：±1536 m 俯視圖、±64 m 俯視圖（法線 xy、積沙、凹處）、可重複的龜裂網（見 terrain.py）
-  timeline.json   逐幀：太陽方向／視半徑／照度／光源強度、溫度、曝光 EV、星空與氣輝強度、相機
+  ground_meta.json  地表參數：自轉、太陽顏色與亮度、霧、岩塊數、貼圖尺寸、巨擺、火炬與篝火位置（納入 git）
 座標一律轉成 three.js（Y 向上）：Blender (x, y, z) → (x, z, -y)。
-動畫資料直接從 .blend 逐幀取值，確保與 EEVEE 版（v4）同一幀完全對齊。
 """
 
 import json
@@ -24,7 +24,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build as bp  # noqa: E402  與 Blender 版共用常數與公式（build 會把 blender/ 加進 sys.path）
 from common.paths import web_scene_dir  # noqa: E402
-from common.web import C, copy_textures, export_instances, to3  # noqa: E402
+from common.web import copy_textures, export_instances, to3  # noqa: E402
 
 ROOT = bp.ROOT
 OUT = web_scene_dir("chaotic_era")
@@ -44,6 +44,20 @@ def export_maps(ter=None):
     print(f"=== terrain_maps.bin {len(maps)} layers ===")
 
 
+def export_heights(ter=None):
+    """地形高度檔。以高度場重算後與 .blend 的 Ground 核對：.blend 是舊地形時岩塊與地標會懸空，直接報錯。"""
+    ter = ter or bp.terrain.Terrain()
+    v = bp.terrain.polar_mesh(ter)[0]
+    me = bpy.data.objects["Ground"].data
+    co = np.empty(3 * len(me.vertices), np.float32)
+    me.vertices.foreach_get("co", co)
+    if co.size != v.size or np.abs(co.reshape(-1, 3) - v).max() > 1e-3:
+        raise RuntimeError(".blend 的 Ground 與 terrain.py 不一致：請先重跑 build.py")
+    path = OUT / "ground_height.bin"
+    bp.terrain.save_heights(path, v[:, 2], bp.terrain.polar_radii())
+    print(f"=== ground_height.bin {len(v)} verts, {path.stat().st_size / 1e6:.1f} MB ===")
+
+
 def export_glb():
     # 擺錘以 rest pose 匯出，擺動由 three.js 依同一公式計算
     for o in bpy.data.objects:
@@ -51,7 +65,7 @@ def export_glb():
             o.animation_data_clear()
             o.rotation_euler = (0, 0, 0)
     bpy.context.scene.frame_set(1)
-    keep = ("Ground", "Pyramid", "Bronze", "Dryhouse", "Lake", "Tower", "Plinth", "Capital", "Beam",
+    keep = ("Pyramid", "Bronze", "Dryhouse", "Lake", "Tower", "Plinth", "Capital", "Beam",
             "Bollard", "Rope", "Bob", "Pendulums", "Pivot", "Props", "DeadTree", "Dehydrated")
     for o in bpy.data.objects:
         o.select_set(o.name.startswith(keep))
@@ -96,53 +110,29 @@ def _landmarks_meta(ter):
     return {"torches": torches, "lake": lake, "campfires": fires}
 
 
-def export_timeline(rock_counts, ter, data="frames"):
-    scene = bpy.context.scene
-    sky = dict(np.load(ROOT / "data" / f"{data}_sky.npz"))
-    F = len(sky["t"])
-    dirs, flux = sky["dir"], sky["flux"]
-    elev = np.arcsin(np.clip(dirs[..., 2], -1, 1))
-    night = bp.night_amount(flux, np.degrees(elev))
-    cam = scene.camera
-    lights = [bpy.data.objects[f"SunLight{i + 1}"].data for i in range(3)]
-    frames = []
-    for f in range(1, F + 1):
-        scene.frame_set(f)
-        m = C @ cam.matrix_world.to_3x3()
-        q = m.to_quaternion()
-        frames.append({
-            "sun": [to3(dirs[f - 1, i]) for i in range(3)],
-            "ang": [round(float(a), 5) for a in sky["ang_r"][f - 1]],
-            "flux": [round(float(x), 4) for x in flux[f - 1]],
-            "energy": [round(lt.energy, 4) for lt in lights],  # 含地平線淡出
-            "t": round(float(sky["t"][f - 1]), 6),  # 幀與模擬時間不成線性（見 sky.py 時間重映射）
-            "temp": round(float(sky["temp"][f - 1]), 4),
-            "ev": round(scene.view_settings.exposure, 4),
-            "night": round(float(night[f - 1]), 4),
-            "cam": to3(cam.matrix_world.translation) + [round(x, 5) for x in (q.x, q.y, q.z, q.w)]
-            + [round(cam.data.lens, 3)],
-        })
+def export_meta(rock_counts, ter, data="frames"):
+    sky = np.load(ROOT / "data" / f"{data}_sky.npz")
     meta = {
-        "fps": bp.FPS, "frames": F, "t_sim": [float(sky["t"][0]), float(sky["t"][-1])],
-        "spin": {"omega": float(sky["spin"][0]), "lat": float(sky["spin"][1])}, "stable_end": float(sky["stable_end"]),
+        "fps": bp.FPS, "spin": {"omega": float(sky["spin"][0]), "lat": float(sky["spin"][1])}, "stable_end": float(sky["stable_end"]),
         "sun_colors": bp.SUN_COLORS, "sun_light_gain": bp.SUN_LIGHT_GAIN, "sky_gain": bp.SKY_GAIN,
-        "night_glow": bp.NIGHT_GLOW, "haze_length": bp.HAZE_LENGTH, "sensor_width_mm": cam.data.sensor_width,
-        "shots": bp.shot_ranges(F), "rock_counts": rock_counts,
-        "terrain_maps": {"half": MAP_HALF, "crack_tile": bp.terrain.CRACK_TILE, "crack_cells": bp.terrain.CRACK_CELLS},
+        "night_glow": bp.NIGHT_GLOW, "haze_length": bp.HAZE_LENGTH, "sensor_width_mm": bpy.context.scene.camera.data.sensor_width,
+        "rock_counts": rock_counts,
+        "terrain_maps": {"half": MAP_HALF, "crack_tile": bp.terrain.CRACK_TILE},
         "pendulum": {"period_s": 4.0, "amp_deg": 32, "phase_step": 0.0},  # C1：原著所有巨擺同步擺動
         "novel": _landmarks_meta(ter),
     }
-    path = OUT / "timeline.json"
-    path.write_text(json.dumps({"meta": meta, "frames": frames}, separators=(",", ":")))
-    print(f"=== timeline.json {F} frames, {path.stat().st_size / 1e6:.1f} MB ===")
+    path = OUT / "ground_meta.json"
+    path.write_text("{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in meta.items()) + "\n}\n")
+    print(f"=== ground_meta.json {path.stat().st_size} bytes ===")
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     ter = bp.terrain.Terrain()
     counts = export_rocks()
-    export_timeline(counts, ter)  # 先取動畫（export_glb 會清掉擺錘動畫）
+    export_meta(counts, ter)
     export_glb()
+    export_heights(ter)
     export_maps(ter)
     copy_textures()
 

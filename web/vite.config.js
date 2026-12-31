@@ -6,7 +6,6 @@ export default {
   base: './',
   publicDir: process.env.DEPLOY_NO_PUBLIC === '1' ? false : 'public',
   define: {
-    __WITH_CHAOTIC_ERA__: has('chaotic_era'),
     __WITH_HUMAN_COMPUTER__: has('human_computer'),
   },
   build: {

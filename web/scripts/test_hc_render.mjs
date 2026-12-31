@@ -1,10 +1,11 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
 // 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗色依原著（只有內存與顯示陣列有彩色旗）、人物照片材質與近遠景交界的亮度、遠景 DDA 的取樣混疊（同心圓、地平線雜訊帶）。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire、look（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
+//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire、look（省略時全部執行；bloom 測 engine/post_gpu.js，用三體模擬器的地表）
 //   look：電影感升級（黃昏斜光、開場側逆光、沙塵、鼓樓燈火、bloom 門檻與色散、錄影景深與運動模糊）各效果「沒開／開錯」
 import { chromium } from 'playwright';
 import { HC_GPU } from './test_hc_util.mjs';
+import { FILM, groundUrl, installFrames } from './ce_page.mjs';
 import { arrayAt } from '../src/scenes/human_computer/shots.js';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -424,22 +425,23 @@ if (run('sky')) {
 
 // ---------------------------------------------------------------- 後製：停用 bloom
 if (run('bloom')) {
-  console.log('=== engine/post.js：bloom.enabled = false 時不可再疊加上一幀留下的 bloom（chaotic_era 幀 2500 巨日）===');
-  // 幀 2500：巨日在畫面內。運鏡在 timeline.json 裡，重新匯出後巨日可能移出畫面（原本的幀 900 就是），那時下面的前提檢查會失敗，要改選別的幀
+  console.log('=== engine/post_gpu.js：bloom.enabled = false 時不可再疊加上一幀留下的 bloom（地表，固定資料幀 2500 巨日）===');
+  // 幀 2500：巨日在畫面內
   const F = 2500, W = 1280, H = 720;
   // 讀回幀 F：bloomOn 決定先以 bloom 開啟算一次（緩衝留下巨日輝光）；最後一次算圖時 bloom 停用與否由 bloomFinal 決定
   const grab = async (warm, bloomFinal) => {
     const ctx = await newContext({ viewport: { width: W, height: H } });
     const page = await ctx.newPage();
     watch(page);
-    await page.goto(`${URL0}?scene=chaotic_era&record&w=${W}&h=${H}`);
+    await page.goto(groundUrl(URL0, W, H));
     await ready(page);
+    await installFrames(page, { [F]: FILM.frames[F] });
     const s = await page.evaluate(({ F, warm, bloomFinal }) => {
       const d = window.trisolaris.debug, gpu = window.__hc;
-      const bloom = d.bloom ?? d.composer.passes.find((p) => p.constructor.name === 'UnrealBloomPass');
-      if (warm) { bloom.enabled = true; window.trisolaris.renderFrame(F); }
+      const { bloom } = d.ground;
+      if (warm) { bloom.enabled = true; window.__ce.draw(F); }
       bloom.enabled = bloomFinal;
-      window.trisolaris.renderFrame(F);
+      window.__ce.draw(F);
       const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
       const px = new Uint8Array(sz.x * sz.y * 4);
       gpu.read(0, 0, sz.x, sz.y, px);

@@ -45,7 +45,7 @@ await page.addInitScript(() => {
   }
 });
 
-// 1. 首頁。部署版：直接進入模擬器，舊的電影版連結也是；dev：選單第一項為三體模擬器
+// 1. 首頁。部署版：直接進入模擬器，舊的電影版連結也是；dev：選單恰有兩個場景，舊的電影版連結回到選單並說明
 if (DEPLOY) {
   for (const q of ['', '?scene=chaotic_era']) {
     await page.goto(`${BASE}/${q}`);
@@ -64,14 +64,18 @@ if (DEPLOY) {
     href: a.getAttribute('href'),
     title: a.querySelector('b')?.textContent,
   })));
-  check('選單第一項為三體模擬器', menuItems[0]?.href === '?scene=simulator' && menuItems[0]?.title === '三體模擬器',
+  check('選單恰有三體模擬器與人列計算機', menuItems.map((m) => m.href).join() === '?scene=simulator,?scene=human_computer' && menuItems[0].title === '三體模擬器',
     menuItems.map((m) => m.title).join(' / '));
   if (OUT) await page.screenshot({ path: `${OUT}/menu.png` });
+  await page.goto(`${BASE}/?scene=chaotic_era`);
+  await page.waitForSelector('#menu li a');
+  const old = await page.evaluate(() => ({ text: document.querySelector('#menu p').textContent, items: document.querySelectorAll('#menu li a').length, menu: document.body.classList.contains('menu') }));
+  check('舊的電影版連結回到選單並顯示找不到場景', old.menu && old.items === 2 && old.text.includes('找不到場景「chaotic_era」'), old.text);
 }
 
 // 2. 啟動模擬器：直接進運行中太空視角，且未預載地表素材
 const groundRequests = [];
-page.on('request', (req) => { if (req.url().includes('scene.glb') || req.url().includes('terrain_maps')) groundRequests.push(req.url()); });
+page.on('request', (req) => { if (req.url().includes('scene.glb') || req.url().includes('ground_height') || req.url().includes('terrain_maps')) groundRequests.push(req.url()); });
 await page.goto(`${BASE}/?scene=simulator`);
 await page.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
 await page.waitForTimeout(500);
@@ -228,7 +232,7 @@ check('Three Body Orbits 的 5 組標示數值來源與授權，穩定性連到�
   check('按住 Enter 或 Space 開窗不會立刻選取，放開再按才選取', Object.values(seen).every(Boolean), JSON.stringify(seen));
 
   // 太空視角：拖曳進行中開窗，繼續拖也不轉鏡頭；放開、關窗後移動滑鼠也不轉。先等拖曳本身的阻尼慣性停下
-  const offset = () => page.evaluate(() => window.trisolaris.debug.stage.stateCam.offset.toArray());
+  const offset = () => page.evaluate(() => { const { camera, controls } = window.trisolaris.debug.stage; return camera.position.clone().sub(controls.target).toArray(); });
   const gap = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const c0 = await offset();
   await page.mouse.move(500, 450); await page.mouse.down(); await page.mouse.move(560, 450, { steps: 5 });
@@ -915,22 +919,19 @@ check('橫式手機開儀表板時隱藏搖桿、拖曳仍可轉頭，收起後�
   JSON.stringify([L0, L1, L1w, L2], (k, v) => (typeof v === 'number' ? +v.toFixed(2) : v)));
 await land.close();
 
-// 9c. 觸控控制只在模擬器啟用：其他場景不建立搖桿與跳躍鈕（部署版沒有這兩個場景）
+// 9c. 觸控控制只在模擬器啟用：人列計算機不建立搖桿與跳躍鈕（部署版沒有這個場景）
 if (!DEPLOY) {
-  const made = [];
-  for (const id of ['chaotic_era', 'human_computer']) {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-    const op = await ctx.newPage();
-    op.on('pageerror', (e) => errs.push(`${id} pageerror: ${e.message}`));
-    await op.goto(`${BASE}/?scene=${id}`);
-    await op.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
-    await op.evaluate(() => document.querySelector('#mode').click());
-    await op.touchscreen.tap(195, 400);
-    await op.waitForTimeout(200);
-    made.push(await op.evaluate(() => `${document.body.classList.contains('free')}:${!!document.querySelector('#touch-pad')}`));
-    await ctx.close();
-  }
-  check('亂紀元與人列計算機不建立觸控搖桿', made.join() === 'true:false,true:false', `自由視角:有搖桿 = ${made.join('、')}`);
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const op = await ctx.newPage();
+  op.on('pageerror', (e) => errs.push(`human_computer pageerror: ${e.message}`));
+  await op.goto(`${BASE}/?scene=human_computer`);
+  await op.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 120000 });
+  await op.evaluate(() => document.querySelector('#mode').click());
+  await op.touchscreen.tap(195, 400);
+  await op.waitForTimeout(200);
+  const made = await op.evaluate(() => `${document.body.classList.contains('free')}:${!!document.querySelector('#touch-pad')}`);
+  await ctx.close();
+  check('人列計算機不建立觸控搖桿', made === 'true:false', `自由視角:有搖桿 = ${made}`);
 }
 
 // 10. WebGPU 裝置中斷：以替換 GPUDevice.lost 注入。就緒後中斷要停止推演與繪製；載入中中斷時訊息不可被載入進度或 ready 蓋掉

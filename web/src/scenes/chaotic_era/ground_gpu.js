@@ -8,11 +8,12 @@ import {
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { loadBin } from './timeline.js';
+import { parseHeights, buildTerrain, unpackMaps } from './terrain_mesh.js';
 import { SkyGPU } from '../../engine/sky_gpu.js';
 import { sunHaze, atmoDensity } from '../../engine/sky_math.js';
 import { texturesLoaded } from '../../engine/shaderlib.js';
 import {
-  sharedGPU, tempGPU, dustGPU, contactGPU, MAPS_BYTES, terrainMapsGPU, createGroundFogNode,
+  sharedGPU, tempGPU, dustGPU, contactGPU, terrainMapsGPU, createGroundFogNode,
   groundTexturesGPU, groundMaterialGPU, stoneMaterialGPU, rockMaterialGPU, cableMaterialGPU, portalVoidMaterialGPU,
   bronzeMaterialGPU, lakeMaterialGPU, woodMaterialGPU, dryFiberMaterialGPU,
 } from './materials_gpu.js';
@@ -21,8 +22,52 @@ import { makePostGPU } from '../../engine/post_gpu.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain } from '../../engine/chunks.js';
 
+// scene.glb 的物件（blender/scenes/chaotic_era/build.py 命名）：材質（mats 的鍵；null 是群組，沒有網格）、名稱規則、應有的數量。
+// 每一種都核對數量，少任何一個就拒絕載入；數量變多可以。新增種類或減少數量時要改這張表
+const PARTS = [
+  ['portal', /^PyramidPortalVoid$/, 1], ['portal', /^DryhousePortal\d+$/, 5],
+  ['pyramid', /^PyramidTier\d+$/, 14], ['pyramid', /^PyramidBrazier\d+$/, 2],
+  ...['Stair', 'PortalL', 'PortalR', 'PortalLintel', 'ObsWallN', 'ObsWallE', 'ObsWallW', 'ObsWallSL', 'ObsWallSR', 'ObsPedestal', 'ObsScopeBase']
+    .map((n) => ['pyramid', new RegExp(`^Pyramid${n}$`), 1]),
+  ['dryhouse', /^DryhouseBase\d+$/, 5], ['dryhouse', /^DryhouseMid\d+$/, 5], ['dryhouse', /^DryhouseRoof\d+$/, 5],
+  ['dryhouse', /^DryhouseBut\d+_-?\d+_-?\d+$/, 30],
+  ['bronze', /^BronzeRing\d+$/, 2], ['bronze', /^BronzeScope$/, 1], ['bronze', /^BronzeSphere$/, 1],
+  ['lake', /^Lake$/, 1],
+  ['wood', /^DeadTree\d+_t$/, 4], ['wood', /^DeadTree\d+_t_\d+$/, 12], ['wood', /^DeadTree\d+_t_\d+_\d+$/, 24],
+  ['fiber', /^Dehydrated\d+$/, 8],
+  ['cable', /^Rope\d+_c$/, 3], ['cable', /^Rope\d+_\d+$/, 18], ['cable', /^RopePull\d+_-?\d+$/, 6],
+  ['bob', /^Bob\d+$/, 3],
+  ['tower', /^Tower\d+-?\d+$/, 6], ['tower', /^Plinth\d+-?\d+$/, 6], ['tower', /^Capital\d+-?\d+$/, 6],
+  ['tower', /^Beam\d+$/, 3], ['tower', /^Bollard\d+_-?\d+$/, 6],
+  [null, /^Pyramid$/, 1], [null, /^Dryhouses$/, 1], [null, /^Dryhouse\d+$/, 5], [null, /^Pendulums$/, 1], [null, /^Pivot\d+$/, 3],
+  [null, /^Props$/, 1], [null, /^DeadTree\d+$/, 4],
+];
+
+// 依規則表核對 glb 的物件；不認得的與數量不足的一次全部列出。訊息中的 # 代表編號
+function checkNames(root, url, parts) {
+  const unknown = [], count = parts.map(() => 0);
+  root.traverse((o) => {
+    if (o === root) return;
+    const k = parts.findIndex(([mat, re]) => !!mat === !!o.isMesh && re.test(o.name));
+    if (k < 0) unknown.push(o.name || '（未命名）');
+    else count[k]++;
+  });
+  const missing = parts.flatMap(([, re, need], k) => {
+    if (count[k] >= need) return [];
+    const kind = re.source.slice(1, -1).replace(/(-\?)?\\d\+/g, '#');
+    return need === 1 ? [kind] : [`${kind}（應有 ${need} 個，只有 ${count[k]} 個）`];
+  });
+  if (!unknown.length && !missing.length) return;
+  const why = [unknown.length && `不認得的物件 ${unknown.join('、')}`, missing.length && `缺少物件 ${missing.join('、')}`].filter(Boolean).join('；');
+  const hint = unknown.some((n) => n.startsWith('Ground')) ? '這是仍含地形的舊版，請重新匯出或複製，並重新整理頁面' : '請重新匯出或複製；場景的物件有增減時要改 ground_gpu.js 的 PARTS';
+  throw new Error(`${url} 的內容不符：${why}。${hint}`);
+}
+
+export const partMaterial = (name) => PARTS.find(([mat, re]) => mat && re.test(name))?.[0];
+export const checkScene = (root, url = 'scene.glb') => checkNames(root, url, PARTS);
+export const checkRocks = (root, count, url = 'rocks.glb') => checkNames(root, url, Array.from({ length: count }, (_, k) => ['rock', new RegExp(`^Rock${k}$`), 1]));
+
 export const EXPOSURE_BIAS = -0.35;
-const SHUTTER = 0.5;
 const FSTOP = 0.6;
 
 async function fetchBytes(url, onBytes) {
@@ -63,15 +108,12 @@ async function fetchBin(url, bytes, onBytes) {
   return buf;
 }
 
+// 地表參數（blender 的 export_web.py 匯出；部署版另有 assets：壓縮後的檔名）
 export async function loadGroundMetaGPU(dir) {
-  for (const file of ['ground_meta.json', 'timeline.json']) {
-    const r = await fetch(dir + file);
-    if (!r.ok) continue;
-    const json = await r.json().catch(() => null);
-    const meta = json?.meta ?? json;
-    if (meta?.rock_counts && meta?.terrain_maps?.half) return meta;
-  }
-  throw new Error(`載入失敗：找不到 ${dir}ground_meta.json 或 timeline.json`);
+  const url = `${dir}ground_meta.json`, r = await fetch(url);
+  const meta = r.ok ? await r.json().catch(() => null) : null;   // vite 對不存在的檔案回傳 index.html
+  if (!meta?.rock_counts || !meta.terrain_maps?.half) throw new Error(`載入失敗：${url} 缺檔或內容不完整`);
+  return meta;
 }
 
 // 為每個岩塊 chunk 補上 per-instance 的 instanceMatrix 四個欄向量（交錯在同一個緩衝）：落地點 aRock（亂數與落地高度由它算出）
@@ -184,9 +226,9 @@ function bakeContactGPU(renderer, rockMeshes) {
 
 export async function createGroundWorldGPU({
   dir, meta, record = false, params = new URLSearchParams(), W, H, canvas, renderer, scene, camera,
-  say = () => {}, onProgress = null,
+  onProgress = null,
 }) {
-  const report = (ratio, label) => { say(label); onProgress?.(ratio, label); };
+  const report = (ratio, label) => onProgress?.(ratio, label);
   report(0.05, '載入天空查表…');
   const sky = await SkyGPU.create(meta);
   sky.addTo(scene);
@@ -265,16 +307,15 @@ export async function createGroundWorldGPU({
   const gltf = new GLTFLoader();
   const assets = meta.assets ?? {};
   const sceneUrl = dir + (assets.scene ?? 'scene.glb');
+  const heightUrl = dir + (assets.ground_height ?? 'ground_height.bin');
   const rocksGlbUrl = dir + (assets.rocks_glb ?? 'rocks.glb');
   const rocksBinUrl = dir + (assets.rocks_bin ?? 'rocks.bin');
   const mapsUrl = dir + (assets.terrain_maps ?? 'terrain_maps.bin');
-  const mapsDim = assets.terrain_maps_dim ?? 2048;
-  const mapsBytes = mapsDim === 2048 ? MAPS_BYTES : mapsDim * mapsDim * 12;
   const rockBytes = 64 * meta.rock_counts.reduce((a, b) => a + b, 0);
 
-  const parts = { scene: 0, maps: 0, rocks: 0 };
+  const parts = { height: 0, scene: 0, maps: 0, rocks: 0 };
   const bump = () => {
-    const pct = 0.12 + 0.70 * (parts.scene * 0.52 + parts.maps * 0.45 + parts.rocks * 0.03);
+    const pct = 0.12 + 0.70 * (parts.height * 0.25 + parts.scene * 0.02 + parts.maps * 0.68 + parts.rocks * 0.05);
     report(Math.min(pct, 0.84), `下載地形與建築… ${Math.round(pct * 100)}%`);
   };
   const loadGlb = async (url, key) => {
@@ -292,12 +333,17 @@ export async function createGroundWorldGPU({
     });
   };
 
-  const [sceneGlb, rockGlb, rockBuf, mapBuf] = await Promise.all([
+  const [heightBuf, sceneGlb, rockGlb, rockBuf, mapBuf] = await Promise.all([
+    fetchBytes(heightUrl, onProgress ? (l, t) => { parts.height = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
     loadGlb(sceneUrl, 'scene'),
     loadGlb(rocksGlbUrl, 'rocks'),
     fetchBin(rocksBinUrl, rockBytes, onProgress ? (l, t) => { parts.rocks = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
-    fetchBin(mapsUrl, mapsBytes, onProgress ? (l, t) => { parts.maps = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
+    fetchBytes(mapsUrl, onProgress ? (l, t) => { parts.maps = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
   ]);
+
+  const heights = parseHeights(heightBuf, heightUrl), maps = unpackMaps(mapBuf, mapsUrl);
+  checkScene(sceneGlb.scene, sceneUrl);
+  checkRocks(rockGlb.scene, meta.rock_counts.length, rocksGlbUrl);
 
   report(0.86, '建立地表材質與實例…');
   const rockMats = new Float32Array(rockBuf);
@@ -323,38 +369,30 @@ export async function createGroundWorldGPU({
   // 先烘焙岩塊落地接觸陰影，再建地面材質使其直接綁定結果貼圖
   const contactRT = bakeContactGPU(renderer, rockMeshes);
 
-  mats.ground = groundMaterialGPU(aniso, terrainMapsGPU(mapBuf, Math.min(8, aniso)), meta.terrain_maps, contactRT.texture);
+  mats.ground = groundMaterialGPU(aniso, terrainMapsGPU(maps, Math.min(8, aniso)), meta.terrain_maps, contactRT.texture);
 
-  let terrain = null;
-  sceneGlb.scene.traverse((o) => { if (o.isMesh && o.name.startsWith('Ground')) terrain = o; });
-  for (const g of chunkTerrain(terrain.geometry)) {
+  const { position, normal, index } = buildTerrain(heights);
+  const terrain = new THREE.BufferGeometry();
+  terrain.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  terrain.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  terrain.setIndex(new THREE.BufferAttribute(index, 1));
+  for (const g of chunkTerrain(terrain)) {
     const c = new THREE.Mesh(g, mats.ground);
     c.name = 'GroundChunk';
     c.renderOrder = -1 + Math.min(g.boundingSphere.center.length() / 2e4, 0.99);
-    terrain.parent.add(c);
+    sceneGlb.scene.add(c);
     casters.push({ obj: c, center: g.boundingSphere.center, radius: g.boundingSphere.radius, range: 500 });
   }
-  terrain.removeFromParent();
-  terrain.geometry.dispose();
   sceneGlb.scene.traverse((o) => {
     if (o.name.startsWith('Pivot')) pivots.push(o);
     if (!o.isMesh) return;
     const n = o.name;
-    o.material = n.startsWith('Ground') ? mats.ground
-      : n === 'PyramidPortalVoid' || n.startsWith('DryhousePortal') ? mats.portal
-      : n.startsWith('Pyramid') ? mats.pyramid
-      : n.startsWith('Dryhouse') ? mats.dryhouse
-      : n.startsWith('Bronze') ? mats.bronze
-      : n === 'Lake' ? mats.lake
-      : n.startsWith('DeadTree') ? mats.wood
-      : n.startsWith('Dehydrated') ? mats.fiber
-      : n.startsWith('Rope') ? mats.cable
-      : n.startsWith('Bob') ? mats.bob : mats.tower;
+    if (n !== 'GroundChunk') o.material = mats[partMaterial(n)];
     o.castShadow = n !== 'Lake';
     o.receiveShadow = true;
     o.geometry.computeBoundsTree({ maxDepth: 64 });
     groundMeshes.push(o);
-    if (!n.startsWith('Ground') && n !== 'Lake' && !n.startsWith('Dehydrated')) obstacleMeshes.push(o);
+    if (n !== 'GroundChunk' && n !== 'Lake' && !n.startsWith('Dehydrated')) obstacleMeshes.push(o);
   });
   pivots.sort((a, b) => a.name.localeCompare(b.name));
   scene.add(sceneGlb.scene);
@@ -362,14 +400,13 @@ export async function createGroundWorldGPU({
 
   const pr = renderer.getPixelRatio();
   let curH = H;
-  const { composer, lens, bloom, dof, renderAccum } = makePostGPU(renderer, scene, camera, W * pr, H * pr, { dof: record });
+  const { composer, lens, bloom, dof } = makePostGPU(renderer, scene, camera, W * pr, H * pr, { dof: record });
   lens.uniforms.uContrast.value = 1.14;
   lens.uniforms.uDispersion.value = 0.003;
   lens.uniforms.uVignette.value = 0.38;
   lens.uniforms.uGrain.value = 0.05;
   bloom.strength = 0.22;
   bloom.radius = 0.8;
-  const MB = record ? Math.max(1, Math.round(+(params.get('mb') || 1))) : 1;
   lens.uniforms.uAspect.value = W / H;
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envRT = null;
@@ -379,26 +416,15 @@ export async function createGroundWorldGPU({
     envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
     ice: 1, thin: 1, ember: 1, sunAtmo: 1, dual: 1, flyHalo: 1, snow: 1, fires: 1, steam: 1,
   };
-  let shadowSun = 0, lastLens = -1, envCounter = 0;
+  let shadowSun = 0, lensReady = false, envCounter = 0;
   const fwd = new THREE.Vector3();
-  const hfovToV = (mm) => {
-    const h = 2 * Math.atan(meta.sensor_width_mm / 2 / mm);
-    return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(h / 2) / camera.aspect));
-  };
-  function setLens(mm) {
-    if (mm === lastLens) return;
-    camera.fov = hfovToV(mm);
-    camera.updateProjectionMatrix();
-    csm.updateFrustums();
-    lastLens = mm;
-  }
   const freeFov = () => Math.max(70, 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(25)) / camera.aspect)));
   function setFreeLens() {
-    if (lastLens === 0) return;
+    if (lensReady) return;
     camera.fov = freeFov();
     camera.updateProjectionMatrix();
     csm.updateFrustums();
-    lastLens = 0;
+    lensReady = true;
   }
   function updateCasters() {
     for (const c of casters) c.obj.castShadow = c.center.distanceTo(camera.position) - c.radius < c.range;
@@ -532,8 +558,8 @@ export async function createGroundWorldGPU({
   function onResize(nw = innerWidth, nh = innerHeight) {
     curH = nh;
     lens.uniforms.uAspect.value = nw / nh;
-    if (lastLens >= 0) {
-      camera.fov = lastLens > 0 ? hfovToV(lastLens) : freeFov();
+    if (lensReady) {
+      camera.fov = freeFov();
       camera.updateProjectionMatrix();
     }
     csm.updateFrustums();
@@ -566,9 +592,8 @@ export async function createGroundWorldGPU({
   await texturesLoaded();
 
   return {
-    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, renderAccum, player, opts, novelFx,
-    MB, SHUTTER, setLens, setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize, warmup,
+    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, player, opts, novelFx,
+    setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize, warmup,
     getShadowSun: () => shadowSun,
-    setShadowSun: (i) => { shadowSun = i; },
   };
 }
