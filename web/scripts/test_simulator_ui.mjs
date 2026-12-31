@@ -25,6 +25,9 @@ const browser = await chromium.launch({
   args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'],
 });
 
+// 情境預設在面板上沒有按鈕，用除錯入口切換
+const selectPreset = (pg, id) => pg.evaluate((id) => window.trisolaris.debug.selectPreset(id), id);
+
 const errs = [];
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
@@ -81,6 +84,7 @@ const boot = await page.evaluate(async () => {
     running: D.running,
     groundLoaded: !!D.ground,
     preset: D.config.preset,
+    presetButtons: document.querySelectorAll('#sim-panel [data-preset]').length,
     t: D.sim.t,
     era: document.querySelector('#era')?.textContent,
     isWebGPU: D.renderer?.backend?.isWebGPUBackend === true,
@@ -89,6 +93,7 @@ const boot = await page.evaluate(async () => {
 });
 check('模擬器使用原生 WebGPU 後端（無退回 WebGL）', boot.isWebGPU && boot.backendType === 'webgpu', `backend=${boot.backendType}, isWebGPU=${boot.isWebGPU}`);
 check('模擬器啟動即運行太空視角', boot.view === 'space' && boot.running && boot.t > 0, `t=${boot.t.toFixed(3)}, era=${boot.era}`);
+check('面板沒有情境預設按鈕，開場仍是亂紀元', boot.presetButtons === 0 && boot.preset === 'chaotic_era', `按鈕 ${boot.presetButtons} 個、preset=${boot.preset}`);
 check('啟動時不預載地表大檔', !boot.groundLoaded && groundRequests.length === 0, `groundRequests=${groundRequests.length}`);
 
 // 2b. 無 WebGPU 支援時明確告知，禁止隱式退回 WebGL
@@ -143,7 +148,7 @@ await page.waitForTimeout(120);
 await page.click('[data-tab="temp"]');
 
 // 4. 切換預設：三日凌空
-await page.click('[data-preset="three_suns"]');
+await selectPreset(page, 'three_suns');
 await page.waitForTimeout(200);
 await page.evaluate(() => window.trisolaris.debug.advance(0.6));
 await page.waitForTimeout(200);
@@ -160,7 +165,7 @@ const orbit = (pg) => pg.evaluate(() => {
   const D = window.trisolaris.debug, info = document.querySelector('[data-orbit-info]');
   return { preset: D.config.preset, selected: [...document.querySelectorAll('.cell[aria-pressed="true"]')].map((b) => b.dataset.orbitId).join(), label: document.querySelector('#sim-orbit').innerText.trim(), thumb: document.querySelectorAll('#sim-orbit path').length, contain: D.config.params.contain, collide: D.config.params.collide, point: document.querySelector('[data-key="pointMass"]').checked, vel: D.config.init.vel, running: D.running,
     info: info.hidden ? '' : info.innerText.replace(/\s+/g, ' '), links: [...info.querySelectorAll('a')].map((a) => a.href), open: document.querySelector('#orbit-gallery').open,
-    dirty: !document.querySelector('[data-act="apply-foot"]').hidden, pressed: document.querySelectorAll('[data-preset][aria-pressed="true"]').length };
+    dirty: !document.querySelector('[data-act="apply-foot"]').hidden };
 });
 const o0 = await orbit(page), lazy = await page.evaluate(() => !performance.getEntriesByType('resource').some((e) => e.name.includes('orbit_paths')));
 check('未選週期解時按鈕顯示提示，軌跡資料尚未載入', o0.label === '選擇週期解…' && o0.selected === '' && !o0.thumb && lazy, JSON.stringify({ label: o0.label, lazy }));
@@ -169,7 +174,7 @@ const missed = [], unlabeled = [], unsourced = [];
 for (const id of ids) {
   await pick(page, id);
   const s = await orbit(page), o = PERIODIC.find((q) => q.id === id), { holds } = o;
-  if (s.preset !== id || s.selected !== id || s.contain || s.collide !== false || !s.point || !s.running || s.dirty || s.open || s.pressed || s.label !== o.name || s.thumb !== 3 || !/週期 \d/.test(s.info) || !s.links.includes(SOURCES[o.src].url)) missed.push(id);
+  if (s.preset !== id || s.selected !== id || s.contain || s.collide !== false || !s.point || !s.running || s.dirty || s.open || s.label !== o.name || s.thumb !== 3 || !/週期 \d/.test(s.info) || !s.links.includes(SOURCES[o.src].url)) missed.push(id);
   if (o.data ? !(s.info.includes('數值：Three Body Orbits（CC BY 4.0）') && s.links.some((l) => l.startsWith('https://www.threebodyorbits.com/')) && s.links.includes('https://creativecommons.org/licenses/by/4.0/')) : s.info.includes('Three Body Orbits')) unsourced.push(id);
   if (o.stable !== undefined && !s.links.includes(o.stableSrc ? SOURCES[o.stableSrc].url : STABILITY_SOURCE.url)) unsourced.push(id);
   if (holds ? !s.info.includes(`不穩定解，約 ${holds} 個週期後偏離`) : s.info.includes('不穩定')) unlabeled.push(id);
@@ -246,9 +251,9 @@ const o1 = await orbit(page);
 if (OUT) { await page.evaluate(() => window.trisolaris.debug.advance(3)); await page.waitForTimeout(300); await page.screenshot({ path: `${OUT}/periodic_desktop.png` }); }
 await page.click('[data-act="share"]');
 const orbitUrl = page.url();
-await page.click('[data-preset="three_suns"]');
+await selectPreset(page, 'three_suns');
 const o2 = await orbit(page);
-check('改選情境預設後週期解清空', o2.selected === '' && o2.label === '選擇週期解…' && !o2.thumb && o2.info === '' && o2.pressed === 1, JSON.stringify({ selected: o2.selected, info: o2.info, pressed: o2.pressed }));
+check('改選情境預設後週期解清空', o2.selected === '' && o2.label === '選擇週期解…' && !o2.thumb && o2.info === '' && o2.preset === 'three_suns', JSON.stringify({ preset: o2.preset, selected: o2.selected, info: o2.info }));
 const shared = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 shared.on('pageerror', (e) => errs.push(`shared pageerror: ${e.message}`));
 await shared.goto(orbitUrl);
@@ -302,7 +307,7 @@ check('修正後套用新初值生效', Math.abs(appliedMass - 1.25) < 1e-5, `ma
   check('點質量預設改緯度後套用仍忽略碰撞，分享亦同', normal.collide && !normal.box && [a, b, c].every((s) => s.collide === false && s.box && s.orbit === a.orbit) && b.lat === 10 && c.lat === 10 && b.preset === null,
     JSON.stringify([a, b, c].map((s) => [s.collide, s.box, s.lat, s.preset])));
   check('取消「點質量」後套用恢復碰撞', d.collide === true && !d.box, `collide=${d.collide}`);
-  await page.click('[data-preset="chaotic_era"]');   // 還原成下一段分享測試的自訂初值
+  await selectPreset(page, 'chaotic_era');   // 還原成下一段分享測試的自訂初值
   await page.fill('[data-key="mass.0"]', '1.25');
   await page.click('[data-act="apply-foot"]');
   await page.waitForTimeout(150);
@@ -319,7 +324,7 @@ const restoredMass = await page.evaluate(() => window.trisolaris.debug.config.in
 check('透過分享連結還原自訂初值', Math.abs(restoredMass - 1.25) < 1e-5, `mass0=${restoredMass}`);
 
 // 7. 切到地表：按需載入三體星地表並渲染
-await page.click('[data-preset="chaotic_era"]');
+await selectPreset(page, 'chaotic_era');
 await page.waitForTimeout(150);
 await page.click('#view-toggle');
 await page.waitForFunction(() => window.trisolaris.debug.view === 'ground' && !!window.trisolaris.debug.ground, null, { timeout: 120000 });
@@ -400,7 +405,7 @@ const f1 = await pose(page);
 await page.keyboard.up('KeyW');
 await page.evaluate(() => document.activeElement.blur());
 check('輸入框打字時不移動', moved(w1, typed) < 1e-6 && Math.abs(typed.y - w1.y) < 1e-3 && moved(f0, f1) < 1e-6, `打字位移 ${moved(w1, typed).toFixed(4)} m（高度差 ${Math.abs(typed.y - w1.y).toExponential(1)}）、行走中改點輸入框後位移 ${moved(f0, f1).toFixed(4)} m`);
-await page.click('[data-preset="chaotic_era"]');   // 還原輸入框內容
+await selectPreset(page, 'chaotic_era');   // 還原輸入框內容
 
 // 選完倍速後 WASD 立即有效（焦點不留在選單上）
 await page.focus('#speed');
@@ -515,7 +520,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   await view('space');
   // 數值發散與相撞的文字分開：兩者都讓推演停住（broken），有相撞時說相撞
   const halt = async (hit) => {
-    await page.click('[data-preset="chaotic_era"]');
+    await selectPreset(page, 'chaotic_era');
     await page.evaluate((hit) => { const { sim, advance } = window.trisolaris.debug; sim.step = () => { sim.x[0] = NaN; if (hit) sim.collision = hit; }; advance(0.01); }, hit);
     await page.waitForTimeout(300);
     await page.keyboard.press('KeyP');   // 停住後不能再切回推演
@@ -525,7 +530,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   const nan = await halt(null), hit = await halt({ i: 1, j: 2, t: 0 });
   check('數值發散的文字', nan.era.includes('數值發散') && nan.btn === '已發散' && nan.disabled && !nan.running && !nan.text.includes('相撞'), `${nan.era}｜${nan.btn}`);
   check('相撞時不說發散', hit.era === '太陽 B 與太陽 C 相撞，推演停止' && hit.title === hit.era && hit.btn === '已停止' && hit.disabled && !hit.running && !hit.text.includes('發散'), `${hit.era}｜${hit.btn}（提示：${hit.title}）`);
-  await page.click('[data-preset="chaotic_era"]');
+  await selectPreset(page, 'chaotic_era');
   await page.waitForTimeout(200);
   const again = await page.evaluate(() => { const b = document.querySelector('[data-act="run"]'); return { btn: b.textContent, title: b.title, disabled: b.disabled }; });
   check('重選預設後按鈕恢復', again.btn === '暫停' && !again.disabled && again.title.startsWith('暫停'), JSON.stringify(again));
@@ -535,7 +540,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
   await page.evaluate(() => window.trisolaris.debug.advance(0.5)); await page.waitForTimeout(200);
   const d2 = await hud(), n2 = await page.evaluate(() => window.trisolaris.debug.telemetry.history.length);
   check('墜毀後儀表板保留墜毀前的值', d1.dash.startsWith('墜毀前') && d1.dash === d2.dash && !d1.dash.includes('照度 0.00') && n1 === n2 && !d1.readout.includes('°C'), `${d1.era}｜${d1.dash}｜歷史 ${n1} → ${n2}`);
-  await page.click('[data-preset="chaotic_era"]');
+  await selectPreset(page, 'chaotic_era');
 }
 
 // 7c-2. 真正的相撞，由畫面迴圈推進到相撞為止：隨機種子 18 由地面看；三日凌空由太空看（行星已先墜毀）。兩視角、儀表板、事件日誌說同一件事
@@ -637,7 +642,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
         globalOn: composer.renderer.shadowMap.enabled && composer.renderer.backend?.isWebGPUBackend === true,
       };
       // 白天（chaotic_era）：切換預設、暫停省繪、移動（含 player.update 貼地浮點雜訊）、轉頭、重設、恢復推演
-      document.querySelector('[data-preset="chaotic_era"]').click();
+      D.selectPreset('chaotic_era');
       pause();
       const preset = [step(), step(), step()];
       const nx = P.feet.x + 0.5, g = P.groundAt(nx, P.feet.y, P.feet.z);
@@ -663,7 +668,7 @@ check('從地表切回太空視角正常', await page.evaluate(() => window.tris
       pause();
       const afterSunrise = step();
       // 留待下一段測試縮放與回地面：切回白天 chaotic_era 並暫停穩定
-      document.querySelector('[data-preset="chaotic_era"]').click();
+      D.selectPreset('chaotic_era');
       pause();
       step(); step();
       return { init, preset, moved, turned, reset, resumed, night, sunrise, afterSunrise };

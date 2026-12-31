@@ -124,11 +124,11 @@ for (const { id, T: period } of PERIODIC) {
   check('雙星＋遠星總動量 ≤ 1e-12，行星 40 單位內繞著太陽 A', P <= 1e-12 && sim.crashed < 0 && !sim.collision && far < 0.5, `|P| = ${P.toExponential(1)}，離太陽 A ≤ ${far.toFixed(3)}`);
 }
 
-// 1d. 原著亂紀元：判定甩出後不翻回（飛遠的行星與某顆太陽速度碰巧接近時，兩體能量會短暫為負）
+// 1d. 亂紀元：判定甩出後不翻回（飛遠的行星與某顆太陽速度碰巧接近時，兩體能量會短暫為負）
 {
   const { init, params } = buildPreset('chaotic_era'), sim = new NBody(init, params), flips = [];
   while (sim.t < 30 && !sim.collision) { for (let k = 0; k < 20 * sim.sub; k++) sim.step(); if (sim.ejected() !== (flips.length % 2 === 1)) flips.push(sim.t); }
-  check('原著亂紀元判定甩出後不翻回', flips.length === 1, `t = ${flips.map((t) => t.toFixed(2)).join('、')}`);
+  check('亂紀元判定甩出後不翻回', flips.length === 1, `t = ${flips.map((t) => t.toFixed(2)).join('、')}`);
 }
 
 // 2. 觀測者參數驗證與換算
@@ -331,7 +331,7 @@ const circles = (sim) => {
     }
     runs++;
   }
-  check('原著亂紀元、三日凌空與隨機預設不出現環繞三日', runs === 52 && seen.length === 0, seen.join('、') || `${runs} 組，各 30 單位`);
+  check('亂紀元、三日凌空與隨機預設不出現環繞三日', runs === 52 && seen.length === 0, seen.join('、') || `${runs} 組，各 30 單位`);
 
   // 靜止的構型，直接餵給 Telemetry。太陽 A 在外側、行星在它外面 d 處並與它同速：離 A 小於 A 與最近鄰間距的一半時屬於 A，超過才是環繞整個系統
   // speed：行星的切向速度。此處對整個系統的脫離速度約 1.48

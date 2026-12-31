@@ -41,7 +41,7 @@ function planetAround(pos, vel, mass, host, a, phi, inc = 0) {
   };
 }
 
-// 1. 原著亂紀元（t = 9.0，對應 sim/simulate.py --seed 352 143）：由恆紀元切入大亂紀元、冰封與巨日逼近
+// 1. 亂紀元（t = 9.0）：初值來自 sim/simulate.py 的隨機搜尋（--seed 352 143），並非小說設定；由恆紀元切入大亂紀元、冰封與巨日逼近
 function presetChaoticEra() {
   return {
     init: {
@@ -156,7 +156,7 @@ function presetRandom(rnd = Math.random) {
 }
 
 export const PRESETS = Object.freeze([
-  { id: 'chaotic_era', name: '原著亂紀元', summary: '恆紀元轉入甩出、冰封與巨日', make: presetChaoticEra },
+  { id: 'chaotic_era', name: '亂紀元', summary: '恆紀元轉入甩出、冰封與巨日', make: presetChaoticEra },
   { id: 'binary_distant', name: '雙星＋遠星', summary: '長恆紀元與週期熱擾動', make: presetBinaryDistant },
   { id: 'three_suns', name: '三日凌空', summary: '三輪太陽近距同掛天際', make: presetThreeSuns },
   { id: 'random', name: '隨機束縛', summary: '每次生成新三體初值', make: presetRandom },

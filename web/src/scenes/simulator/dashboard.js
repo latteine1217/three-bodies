@@ -1,4 +1,4 @@
-// 三體模擬器介面：右側參數與預設抽屜、左下即時紀元儀表板（Canvas2D 折線圖＋紀元時間帶＋事件日誌）、分享與 JSON 匯出入。
+// 三體模擬器介面：右側參數與週期解抽屜、左下即時紀元儀表板（Canvas2D 折線圖＋紀元時間帶＋事件日誌）、分享與 JSON 匯出入。
 // 設計依循 glanceable-ui：只留必要標籤、預選預設立即運行、不靠大段說明文字引導、窄螢幕自動收合。
 import * as THREE from 'three';
 import { NAMES, DEFAULTS, blackbody } from '../chaotic_era/nbody.js';
@@ -13,8 +13,8 @@ const fmt = (x) => String(+Number(x).toFixed(5));
 const SHORT = 560;   // 低於此高度（px）時，儀表板與觸控搖桿放不下同一側
 const hexRgb = (rgb) => `#${new THREE.Color(...rgb).getHexString()}`;
 
-// 預設分兩區：情境用按鈕並排；週期解數量多，用懸浮窗的軌跡縮圖挑選（orbit_gallery.js），選了才顯示該解的資料
-const SCENARIOS = PRESETS.filter((p) => !p.periodic), ORBITS = PRESETS.filter((p) => p.periodic);
+// 面板只列週期解：數量多，用懸浮窗的軌跡縮圖挑選（orbit_gallery.js），選了才顯示該解的資料。情境預設不列在面板，供開場與 ?preset= 使用
+const ORBITS = PRESETS.filter((p) => p.periodic);
 
 export function createSimulatorUI({
   onSelectPreset,
@@ -45,13 +45,6 @@ export function createSimulatorUI({
         </div>
       </header>
       <div class="sim-body">
-        <section class="sim-sec">
-          <div class="sim-sec-head"><span>情境預設</span></div>
-          <div class="sim-presets">
-            ${SCENARIOS.map((p) => `<button type="button" data-preset="${p.id}" title="${p.summary}">${p.name}</button>`).join('')}
-          </div>
-        </section>
-
         <section class="sim-sec sim-periodic">
           <div class="sim-sec-head"><span id="sim-orbit-label">週期解</span></div>
           <button type="button" id="sim-orbit" aria-haspopup="dialog" aria-labelledby="sim-orbit-label sim-orbit-name"><span data-orbit-thumb></span><span id="sim-orbit-name" data-orbit-name>選擇週期解…</span></button>
@@ -193,7 +186,6 @@ export function createSimulatorUI({
   const field = Object.fromEntries(inputs.map((e) => [e.dataset.key, e]));
   const dots = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-dot="${i}"]`));
   const minis = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-mini="${i}"]`));
-  const presetBtns = [...panel.querySelectorAll('[data-preset]')];
   const orbitInfo = $('[data-orbit-info]');
   const gallery = createOrbitGallery({ presets: ORBITS, trigger: $('#sim-orbit'), onOpen: haltInput, onSelect: onSelectPreset });
   // 開窗時中止已在進行的場景操作：showModal() 只擋得住之後才開始的輸入，按住的移動鍵、搖桿、游標鎖定與畫布上的拖曳都會繼續
@@ -259,9 +251,6 @@ export function createSimulatorUI({
   runBtn.onclick = () => onToggleRun();
   resetBtn.onclick = () => onReset();
 
-  for (const b of presetBtns) {
-    b.onclick = () => onSelectPreset(b.dataset.preset);
-  }
   for (const b of applyBtns) {
     b.onclick = () => onApply(readRaw());
   }
@@ -301,7 +290,6 @@ export function createSimulatorUI({
   }
 
   function showPreset(id) {
-    for (const b of presetBtns) b.setAttribute('aria-pressed', String(b.dataset.preset === id));
     const o = ORBITS.find((p) => p.id === id)?.periodic;
     gallery.show(o ? id : null);
     orbitInfo.hidden = !o;
