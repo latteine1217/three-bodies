@@ -8,6 +8,7 @@ import {
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { loadBin } from './timeline.js';
+import { parseHeights, buildTerrain } from './terrain_mesh.js';
 import { SkyGPU } from '../../engine/sky_gpu.js';
 import { sunHaze, atmoDensity } from '../../engine/sky_math.js';
 import { texturesLoaded } from '../../engine/shaderlib.js';
@@ -265,6 +266,7 @@ export async function createGroundWorldGPU({
   const gltf = new GLTFLoader();
   const assets = meta.assets ?? {};
   const sceneUrl = dir + (assets.scene ?? 'scene.glb');
+  const heightUrl = dir + (assets.ground_height ?? 'ground_height.bin');
   const rocksGlbUrl = dir + (assets.rocks_glb ?? 'rocks.glb');
   const rocksBinUrl = dir + (assets.rocks_bin ?? 'rocks.bin');
   const mapsUrl = dir + (assets.terrain_maps ?? 'terrain_maps.bin');
@@ -272,9 +274,9 @@ export async function createGroundWorldGPU({
   const mapsBytes = mapsDim === 2048 ? MAPS_BYTES : mapsDim * mapsDim * 12;
   const rockBytes = 64 * meta.rock_counts.reduce((a, b) => a + b, 0);
 
-  const parts = { scene: 0, maps: 0, rocks: 0 };
+  const parts = { height: 0, scene: 0, maps: 0, rocks: 0 };
   const bump = () => {
-    const pct = 0.12 + 0.70 * (parts.scene * 0.52 + parts.maps * 0.45 + parts.rocks * 0.03);
+    const pct = 0.12 + 0.70 * (parts.height * 0.18 + parts.scene * 0.02 + parts.maps * 0.76 + parts.rocks * 0.04);
     report(Math.min(pct, 0.84), `下載地形與建築… ${Math.round(pct * 100)}%`);
   };
   const loadGlb = async (url, key) => {
@@ -292,12 +294,18 @@ export async function createGroundWorldGPU({
     });
   };
 
-  const [sceneGlb, rockGlb, rockBuf, mapBuf] = await Promise.all([
+  const [heightBuf, sceneGlb, rockGlb, rockBuf, mapBuf] = await Promise.all([
+    fetchBytes(heightUrl, onProgress ? (l, t) => { parts.height = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
     loadGlb(sceneUrl, 'scene'),
     loadGlb(rocksGlbUrl, 'rocks'),
     fetchBin(rocksBinUrl, rockBytes, onProgress ? (l, t) => { parts.rocks = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
     fetchBin(mapsUrl, mapsBytes, onProgress ? (l, t) => { parts.maps = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
   ]);
+
+  const heights = parseHeights(heightBuf, heightUrl);
+  sceneGlb.scene.traverse((o) => {
+    if (o.name.startsWith('Ground')) throw new Error(`${sceneUrl} 是舊版（仍含地形 ${o.name}）：請重新匯出或複製，並重新整理頁面`);
+  });
 
   report(0.86, '建立地表材質與實例…');
   const rockMats = new Float32Array(rockBuf);
@@ -325,17 +333,18 @@ export async function createGroundWorldGPU({
 
   mats.ground = groundMaterialGPU(aniso, terrainMapsGPU(mapBuf, Math.min(8, aniso)), meta.terrain_maps, contactRT.texture);
 
-  let terrain = null;
-  sceneGlb.scene.traverse((o) => { if (o.isMesh && o.name.startsWith('Ground')) terrain = o; });
-  for (const g of chunkTerrain(terrain.geometry)) {
+  const { position, normal, index } = buildTerrain(heights);
+  const terrain = new THREE.BufferGeometry();
+  terrain.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  terrain.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  terrain.setIndex(new THREE.BufferAttribute(index, 1));
+  for (const g of chunkTerrain(terrain)) {
     const c = new THREE.Mesh(g, mats.ground);
     c.name = 'GroundChunk';
     c.renderOrder = -1 + Math.min(g.boundingSphere.center.length() / 2e4, 0.99);
-    terrain.parent.add(c);
+    sceneGlb.scene.add(c);
     casters.push({ obj: c, center: g.boundingSphere.center, radius: g.boundingSphere.radius, range: 500 });
   }
-  terrain.removeFromParent();
-  terrain.geometry.dispose();
   sceneGlb.scene.traverse((o) => {
     if (o.name.startsWith('Pivot')) pivots.push(o);
     if (!o.isMesh) return;

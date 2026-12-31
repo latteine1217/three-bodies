@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import * as THREE from 'three';
 import * as skyMod from '../src/engine/sky.js';
+import { parseHeights } from '../src/scenes/chaotic_era/terrain_mesh.js';
 import * as timeline from '../src/scenes/chaotic_era/timeline.js';
 import { horizon, LiveSky } from '../src/scenes/chaotic_era/live.js';
 import { makeObserver, CANONICAL_REF } from '../src/scenes/simulator/presets.js';
@@ -93,11 +94,9 @@ check('星空與太陽同步自轉', md < 0.15 * ms, `太陽相對星空 ${md.to
 }
 
 // 2. 太陽在地形之外、視半徑正確、近的太陽整顆在遠的前面且會把遠的挖掉
-// Ground 是以原點為中心的圓盤：自由視角站在邊緣看對側 = 直徑。半徑取自 scene.glb 的頂點範圍
-const glb = fs.readFileSync(new URL('../public/scenes/chaotic_era/scene.glb', import.meta.url));
-const gj = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)));
-const gb = gj.meshes[gj.nodes.find((n) => n.name.startsWith('Ground')).mesh].primitives.map((p) => gj.accessors[p.attributes.POSITION]);
-const TERRAIN_R = 2 * Math.max(...gb.flatMap((a) => [a.max[0], -a.min[0], a.max[2], -a.min[2]]));
+// 地形是以原點為中心的圓盤：自由視角站在邊緣看對側 = 直徑。半徑取自高度檔
+const hb = fs.readFileSync(new URL('../public/scenes/chaotic_era/ground_height.bin', import.meta.url));
+const TERRAIN_R = 2 * parseHeights(new Uint8Array(hb).buffer, 'ground_height.bin').radii.at(-1);
 const rad = THREE.MathUtils.degToRad;
 let nearest = Infinity, angErr = 0, badOrder = 0, badOcc = 0, flyMin = Infinity, flyMax = 0;
 for (let f = 1; f <= tl.F; f++) {

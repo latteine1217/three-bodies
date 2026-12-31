@@ -3,7 +3,8 @@
 用法（先以 build.py 建好 renders/pov_<data>.blend）：
   blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py
 輸出到 web/public/scenes/chaotic_era/（貼圖到 web/public/common/textures/）：
-  scene.glb       地形（含 UV = 世界 XY 公尺）、金字塔、巨擺；three.js 依物件名稱重建材質
+  scene.glb       金字塔、巨擺等地標（不含地形）；three.js 依物件名稱重建材質
+  ground_height.bin  地形高度（格式見 terrain.py 的 save_heights）；網格由網頁端 terrain_mesh.js 重建
   rocks.glb       12 種岩塊形狀（Rock<k>，6 種 × 遠景 subdiv 3／近景 subdiv 4）
   rocks.bin       各實例的 4x4 變換（float32、column-major、three.js 座標），依形狀排序；數量見 timeline meta
                   （GN 實例不會被 glTF 匯出器輸出，故從 depsgraph 取出）
@@ -44,6 +45,20 @@ def export_maps(ter=None):
     print(f"=== terrain_maps.bin {len(maps)} layers ===")
 
 
+def export_heights(ter=None):
+    """地形高度檔。以高度場重算後與 .blend 的 Ground 核對：.blend 是舊地形時岩塊與地標會懸空，直接報錯。"""
+    ter = ter or bp.terrain.Terrain()
+    v = bp.terrain.polar_mesh(ter)[0]
+    me = bpy.data.objects["Ground"].data
+    co = np.empty(3 * len(me.vertices), np.float32)
+    me.vertices.foreach_get("co", co)
+    if co.size != v.size or np.abs(co.reshape(-1, 3) - v).max() > 1e-3:
+        raise RuntimeError(".blend 的 Ground 與 terrain.py 不一致：請先重跑 build.py")
+    path = OUT / "ground_height.bin"
+    bp.terrain.save_heights(path, v[:, 2], bp.terrain.polar_radii())
+    print(f"=== ground_height.bin {len(v)} verts, {path.stat().st_size / 1e6:.1f} MB ===")
+
+
 def export_glb():
     # 擺錘以 rest pose 匯出，擺動由 three.js 依同一公式計算
     for o in bpy.data.objects:
@@ -51,7 +66,7 @@ def export_glb():
             o.animation_data_clear()
             o.rotation_euler = (0, 0, 0)
     bpy.context.scene.frame_set(1)
-    keep = ("Ground", "Pyramid", "Bronze", "Dryhouse", "Lake", "Tower", "Plinth", "Capital", "Beam",
+    keep = ("Pyramid", "Bronze", "Dryhouse", "Lake", "Tower", "Plinth", "Capital", "Beam",
             "Bollard", "Rope", "Bob", "Pendulums", "Pivot", "Props", "DeadTree", "Dehydrated")
     for o in bpy.data.objects:
         o.select_set(o.name.startswith(keep))
@@ -143,6 +158,7 @@ def main():
     counts = export_rocks()
     export_timeline(counts, ter)  # 先取動畫（export_glb 會清掉擺錘動畫）
     export_glb()
+    export_heights(ter)
     export_maps(ter)
     copy_textures()
 

@@ -71,7 +71,7 @@ if (DEPLOY) {
 
 // 2. 啟動模擬器：直接進運行中太空視角，且未預載地表素材
 const groundRequests = [];
-page.on('request', (req) => { if (req.url().includes('scene.glb') || req.url().includes('terrain_maps')) groundRequests.push(req.url()); });
+page.on('request', (req) => { if (req.url().includes('scene.glb') || req.url().includes('ground_height') || req.url().includes('terrain_maps')) groundRequests.push(req.url()); });
 await page.goto(`${BASE}/?scene=simulator`);
 await page.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 });
 await page.waitForTimeout(500);

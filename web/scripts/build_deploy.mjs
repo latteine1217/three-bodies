@@ -121,6 +121,7 @@ ensureDir(ceOut);
 const tl = JSON.parse(fs.readFileSync(path.join(ceSrc, 'timeline.json'), 'utf8'));
 const assets = {
   scene: 'scene.glb.gz',
+  ground_height: 'ground_height.bin.gz',
   rocks_glb: 'rocks.glb.gz',
   rocks_bin: 'rocks.bin.gz',
   terrain_maps: 'terrain_maps_1k.bin.gz',
@@ -130,11 +131,12 @@ tl.meta.assets = assets;
 fs.writeFileSync(path.join(ceOut, 'ground_meta.json'), JSON.stringify(tl.meta));
 
 const sceneGz = writeGzip(fs.readFileSync(path.join(ceSrc, 'scene.glb')), path.join(ceOut, assets.scene));
+const heightGz = writeGzip(fs.readFileSync(path.join(ceSrc, 'ground_height.bin')), path.join(ceOut, assets.ground_height));
 const rocksGlbGz = writeGzip(fs.readFileSync(path.join(ceSrc, 'rocks.glb')), path.join(ceOut, assets.rocks_glb));
 const rocksBinGz = writeGzip(fs.readFileSync(path.join(ceSrc, 'rocks.bin')), path.join(ceOut, assets.rocks_bin));
 const map1k = downsampleTerrainMaps(fs.readFileSync(path.join(ceSrc, 'terrain_maps.bin')));
 const mapsGz = writeGzip(map1k, path.join(ceOut, assets.terrain_maps));
-console.log(`地表素材壓縮完成：scene=${fmtMB(sceneGz)}, terrain_maps_1k=${fmtMB(mapsGz)}, rocks=${fmtMB(rocksGlbGz + rocksBinGz)}`);
+console.log(`地表素材壓縮完成：scene=${fmtMB(sceneGz)}, ground_height=${fmtMB(heightGz)}, terrain_maps_1k=${fmtMB(mapsGz)}, rocks=${fmtMB(rocksGlbGz + rocksBinGz)}`);
 
 // 5. 若指定 --include-hc，複製人列計算機素材
 if (includeHc) {
