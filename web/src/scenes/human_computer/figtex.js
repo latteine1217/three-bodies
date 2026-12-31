@@ -6,9 +6,11 @@
 //   R = 亮度比值 / 2（線性亮度 ÷ 整張平均）、GB = 法線 xy（OpenGL）、A = 粗糙度比值 / 2（÷ 整張平均）。
 // 三者整張平均都是 1（法線平均為平的），遠處 mipmap 自然退回原本的顏色與粗糙度：近景與遠景 DDA 代理的交界不會跳色。
 // 六種材質疊成一張 1024² × 6 的 DataArrayTexture，三平面投影每個投影面只取一次樣（不分 diff／nor／rough 三張）。
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { diffuseColor, materialMetalness, materialRoughness, normalGeometry, positionGeometry, positionView, varying, vertexColor } from 'three/tsl';
+import { chunk, entry, namedTex, priv } from './wgsl_util.js';
 
-// 圖層順序即 GLSL 的 FIG_* 常數。p = [tile, kA, kR, kN]：tile 為一張貼圖的邊長 [m]（Poly Haven 標示的實際尺寸 0.26~0.6 m；
+// 圖層順序即 WGSL 的 FIG_* 常數。p = [tile, kA, kR, kN]：tile 為一張貼圖的邊長 [m]（Poly Haven 標示的實際尺寸 0.26~0.6 m；
 // 麻布放大成粗麻、皮膚縮小，見各行說明），kA 亮度對比、kR 粗糙度比值的強度、kN 法線強度（見 figApply）
 export const FIG_LAYERS = [
   // 麻布：戰袍、文官袍、行縢、旗面、華蓋。實際 0.27 m 是細麻；秦軍的粗麻布紗較粗，放大到 0.5 m
@@ -82,43 +84,42 @@ export async function loadFigTex(maxAniso) {
   return t;
 }
 
-// 共用 GLSL：figSurf(p, w, dpx, dpy, layer, tile, ...) 在物件空間 p（三平面權重 w = figW(法線)）做三平面投影，回傳亮度比值、粗糙度比值與
-// 高度梯度 g（物件空間，無因次的斜率）。dpx、dpy = dFdx(p)、dFdy(p)：由呼叫端在一致控制流程中先算好（取樣用 textureGrad，
-// 可以放在依部位分支的程式裡）。凹凸以 figBump 套用：dFdx(h) = dot(g, dpx)，姿勢是剛體旋轉，物件空間的梯度直接換算成螢幕
+// 共用 WGSL：figSurf(p, w, dpx, dpy, layer, tile, ...) 在物件空間 p（三平面權重 w = figW(法線)）做三平面投影，回傳亮度比值、粗糙度比值與
+// 高度梯度 g（物件空間，無因次的斜率）。dpx、dpy = dpdx(p)、dpdy(p)：由呼叫端在一致控制流程中先算好（取樣用 textureSampleGrad，
+// 可以放在依部位分支的程式裡）。凹凸以 figBump 套用：dpdx(h) = dot(g, dpx)，姿勢是剛體旋轉，物件空間的梯度直接換算成螢幕
 // 空間的高度差，不需要切線空間或旋轉矩陣。
-export const FIGTEX = /* glsl */ `
-uniform highp sampler2DArray uFigTex;
-${FIG_LAYERS.map(({ key }, k) => `const int FIG_${key} = ${k};`).join('\n')}
-const vec4 FIG_P[${FIG_LAYERS.length}] = vec4[](${FIG_LAYERS.map(({ p }) => `vec4(${p.map((x) => x.toFixed(3)).join(', ')})`).join(', ')});
-vec2 figSlope(vec4 t) {
-  vec2 n = t.gb * 2.0 - 1.0;
+export const FIGTEX = /* wgsl */ `
+${FIG_LAYERS.map(({ key }, k) => `const FIG_${key} = ${k};`).join('\n')}
+const FIG_P = array<vec4f, ${FIG_LAYERS.length}>(${FIG_LAYERS.map(({ p }) => `vec4f(${p.map((x) => x.toFixed(3)).join(', ')})`).join(', ')});
+fn figSlope(t: vec4f) -> vec2f {
+  let n = t.yz * 2.0 - 1.0;
   return -n / sqrt(max(1.0 - dot(n, n), 0.09));   // 切線空間法線 (−∂h/∂u, −∂h/∂v, 1) 的斜率；斜率上限 ~3.3
 }
 // 三平面權重 |n|⁸，權重 < 0.05 的投影面不取樣：曲面上多數像素只取 1~2 面（|n|⁴、0.02 時多取 2~3 面，review r4 Finding 1）
-vec3 figW(vec3 n) {
-  vec3 w = abs(n); w *= w; w *= w; w *= w;
-  w = step(0.05 * (w.x + w.y + w.z), w) * w;
+fn figW(n: vec3f) -> vec3f {
+  var w = abs(n); w *= w; w *= w; w *= w;
+  w = step(vec3f(0.05 * (w.x + w.y + w.z)), w) * w;
   return w / (w.x + w.y + w.z);
 }
 // 回傳 vec2(亮度比值, 粗糙度比值)；g 累加高度梯度
-vec2 figSurf(vec3 p, vec3 w, vec3 dpx, vec3 dpy, int layer, float tile, out vec3 g) {
-  float s = 1.0 / tile, L = float(layer);
-  vec2 r = vec2(0.0);
-  g = vec3(0.0);
+fn figSurf(p: vec3f, w: vec3f, dpx: vec3f, dpy: vec3f, layer: i32, tile: f32, g: ptr<function, vec3f>) -> vec2f {
+  let s = 1.0 / tile;
+  var r = vec2f(0.0);
+  *g = vec3f(0.0);
   if (w.x > 0.0) {
-    vec4 t = textureGrad(uFigTex, vec3(p.zy * s, L), dpx.zy * s, dpy.zy * s);
-    vec2 d = figSlope(t);
-    r += w.x * t.ra; g += w.x * vec3(0.0, d.y, d.x);
+    let t = textureSampleGrad(uFigTex, uFigTex_sampler, p.zy * s, layer, dpx.zy * s, dpy.zy * s);
+    let d = figSlope(t);
+    r += w.x * t.xw; *g += w.x * vec3f(0.0, d.y, d.x);
   }
   if (w.y > 0.0) {
-    vec4 t = textureGrad(uFigTex, vec3(p.xz * s, L), dpx.xz * s, dpy.xz * s);
-    vec2 d = figSlope(t);
-    r += w.y * t.ra; g += w.y * vec3(d.x, 0.0, d.y);
+    let t = textureSampleGrad(uFigTex, uFigTex_sampler, p.xz * s, layer, dpx.xz * s, dpy.xz * s);
+    let d = figSlope(t);
+    r += w.y * t.xw; *g += w.y * vec3f(d.x, 0.0, d.y);
   }
   if (w.z > 0.0) {
-    vec4 t = textureGrad(uFigTex, vec3(p.xy * s, L), dpx.xy * s, dpy.xy * s);
-    vec2 d = figSlope(t);
-    r += w.z * t.ra; g += w.z * vec3(d.x, d.y, 0.0);
+    let t = textureSampleGrad(uFigTex, uFigTex_sampler, p.xy * s, layer, dpx.xy * s, dpy.xy * s);
+    let d = figSlope(t);
+    r += w.z * t.xw; *g += w.z * vec3f(d.x, d.y, 0.0);
   }
   return r * 2.0;
 }
@@ -129,39 +130,44 @@ vec2 figSurf(vec3 p, vec3 w, vec3 dpx, vec3 dpy, int layer, float tile, out vec3
 // 依像素足跡 fw（物件空間）略過：一個像素涵蓋一張貼圖的 FIG_FADE 以上時（≥ 30 texel，取樣落在 1024² 的第 5 層 mip 以上，
 // 只剩幾 % 的起伏）該尺度不取樣，在 FIG_FADE / 2 ~ FIG_FADE 間淡出（不跳變）。兩個尺度都略過時等於原色（比值 1），
 // 與 mipmap 收斂到的值相同。遠處 10 px 高的士兵、騎兵因此不再每像素取 6 次樣（review r4 Finding 1）
-const float FIG_MACRO = 6.0, FIG_FADE = 0.03;
-vec3 figApply(vec3 p, vec3 n, vec3 dpx, vec3 dpy, int layer, float tile, float kA, float kR, float kN,
-              inout vec3 alb, inout float rough) {
-  float fw = max(length(dpx), length(dpy));
-  float fBig = 1.0 - smoothstep(0.5, 1.0, fw / (tile * FIG_MACRO * FIG_FADE));
-  if (fBig <= 0.0) return vec3(0.0);
-  float fSmall = 1.0 - smoothstep(0.5, 1.0, fw / (tile * FIG_FADE));
-  vec3 w = figW(n), g1 = vec3(0.0), g2;
-  vec2 r = figSurf(p + tile * vec3(2.37, 1.61, 3.13), w, dpx, dpy, layer, tile * FIG_MACRO, g2);
+const FIG_MACRO = 6.0; const FIG_FADE = 0.03;
+fn figApply(p: vec3f, n: vec3f, dpx: vec3f, dpy: vec3f, layer: i32, tile: f32, kA: f32, kR: f32, kN: f32, alb: ptr<function, vec3f>, rough: ptr<function, f32>) -> vec3f {
+  let fw = max(length(dpx), length(dpy));
+  let fBig = 1.0 - smoothstep(0.5, 1.0, fw / (tile * FIG_MACRO * FIG_FADE));
+  if (fBig <= 0.0) { return vec3f(0.0); }
+  let fSmall = 1.0 - smoothstep(0.5, 1.0, fw / (tile * FIG_FADE));
+  let w = figW(n); var g1 = vec3f(0.0); var g2: vec3f;
+  var r = figSurf(p + tile * vec3f(2.37, 1.61, 3.13), w, dpx, dpy, layer, tile * FIG_MACRO, &g2);
   if (fSmall > 0.0) {
-    vec2 r1 = figSurf(p, w, dpx, dpy, layer, tile, g1);
-    r *= mix(vec2(1.0), r1, fSmall);
+    let r1 = figSurf(p, w, dpx, dpy, layer, tile, &g1);
+    r *= mix(vec2f(1.0), r1, fSmall);
   }
-  r = mix(vec2(1.0), r, fBig);
-  alb *= max(mix(1.0, r.x, kA), 0.0);
-  rough = clamp(rough * mix(1.0, r.y, kR), 0.08, 1.0);
+  r = mix(vec2f(1.0), r, fBig);
+  *alb *= max(mix(1.0, r.x, kA), 0.0);
+  *rough = clamp(*rough * mix(1.0, r.y, kR), 0.08, 1.0);
   return (g1 * fSmall + g2 * fBig) * kN;
 }
 // 以圖層的預設參數（FIG_P）套用
-vec3 figMat(vec3 p, vec3 n, vec3 dpx, vec3 dpy, int layer, inout vec3 alb, inout float rough) {
-  vec4 P = FIG_P[layer];
+fn figMat(p: vec3f, n: vec3f, dpx: vec3f, dpy: vec3f, layer: i32, alb: ptr<function, vec3f>, rough: ptr<function, f32>) -> vec3f {
+  let P = FIG_P[layer];
   return figApply(p, n, dpx, dpy, layer, P.x, P.y, P.z, P.w, alb, rough);
 }
 // 以螢幕空間的高度差擾動法線（Mikkelsen 的表面梯度；pos 為檢視空間位置，n 為檢視空間法線）
-vec3 figBump(vec3 pos, vec3 n, float dhx, float dhy) {
-  vec3 dpx = dFdx(pos), dpy = dFdy(pos);   // 一致控制流程內先求導，再依高度差略過
-  if (abs(dhx) + abs(dhy) < 1e-7) return n;
-  vec3 r1 = cross(dpy, n), r2 = cross(n, dpx);
-  float det = dot(dpx, r1);
-  vec3 g = dhx * r1 + dhy * r2;
-  return abs(det) < 1e-12 ? n : normalize(abs(det) * n - sign(det) * g);
+fn figBump(pos: vec3f, n: vec3f, dhx: f32, dhy: f32) -> vec3f {
+  let dpx = dpdx(pos); let dpy = dpdy(pos);   // 一致控制流程內先求導，再依高度差略過
+  if (abs(dhx) + abs(dhy) < 1e-7) { return n; }
+  let r1 = cross(dpy, n); let r2 = cross(n, dpx);
+  let det = dot(dpx, r1);
+  let g = dhx * r1 + dhy * r2;
+  return select(normalize(abs(det) * n - sign(det) * g), n, (abs(det) < 1e-12));
 }
 `;
+// FIGTEX 與它的貼圖（同一張貼圖共用一份節點）
+const figChunks = new Map();
+export function figTexChunk(figTex) {
+  if (!figChunks.has(figTex)) figChunks.set(figTex, chunk(FIGTEX, [namedTex('uFigTex', figTex)]));
+  return figChunks.get(figTex);
+}
 
 // 城樓人物（platform.glb，tower.py 的頂點色材質）：材質名 → 圖層。建築材質（Earth、Brick…、Bronze）不在此表
 export const PLATFORM_FIG = {
@@ -171,7 +177,7 @@ export const PLATFORM_FIG = {
   FigSkin: 'SKIN',      // 皮膚（頭髮、眼睛也在這個材質，顏色深、看不出差別）
   Banner: 'LINEN',      // 華蓋、旗
 };
-// FigLacquer 的金屬度（GLSL 運算式，g = 頂點色綠色通道）：只有青銅甲釘（tower.py 頂點色 (0.30, 0.22, 0.12)）為 0.9。
+// FigLacquer 的金屬度（WGSL 運算式，g = 頂點色綠色通道）：只有青銅甲釘（tower.py 頂點色 (0.30, 0.22, 0.12)）為 0.9。
 // 同材質的漆甲與戟桿、旗桿 g ≤ 0.11，文官的笏（象牙／竹，(0.78, 0.74, 0.60)）g = 0.74，皆為 0（review r4 Finding 2：
 // 原本只有下限，笏被當成青銅）。test_hc_figures 第 6 節以 platform.glb 的頂點色逐色核對
 export const LACQUER_METAL = '0.9 * smoothstep(0.12, 0.18, g) * (1.0 - smoothstep(0.32, 0.42, g))';
@@ -184,49 +190,33 @@ export const CLOTH_LOOK = [
   [[0.62, 0.42, 0.13], [0.46, 0.33, 0.13]],
 ];
 const CLOTH_MATS = new Set(['Banner', 'Figures']);
-const v3 = (c) => `vec3(${c.map((x) => x.toFixed(3)).join(', ')})`;
-// 布的透光（約當 subsurface 0.2）：背光面加上 0.2 × 反照率 × 太陽 × max(−n·L, 0)，逆光看華蓋、旗面時透出布色
-const CLOTH_GLSL = `
-  float gTrans = 0.0;
-  {
-    vec3 vc = vColor.rgb;
-${CLOTH_LOOK.map(([a, b], k) => `    if (distance(vc, ${v3(a)}) < 0.02) { diffuseColor.rgb *= ${v3(b)} / ${v3(a)}; gTrans = ${k < 2 ? '0.2' : '0.0'};${k === 1 ? ' gRough = max(gRough, 0.85);' : ''} }`).join('\n')}
-  }`;
-// 回傳 onBeforeCompile 的修改（非人物材質回傳 null）。城樓不動：三平面投影用物件空間的位置（原點在城樓附近，
+const v3 = (c) => `vec3f(${c.map((x) => x.toFixed(3)).join(', ')})`;
+// 布的透光（約當 subsurface 0.2）：背光面加上 0.2 × 反照率 × 太陽 × max(−n·L, 0)，逆光看華蓋、旗面時透出布色（HcMaterial.hcTrans）
+const CLOTH = CLOTH_LOOK.map(([a, b], k) => `  if (distance(vc, ${v3(a)}) < 0.02) { alb *= ${v3(b)} / ${v3(a)}; pTrans = ${k < 2 ? '0.2' : '0.0'};${k === 1 ? ' pRough = max(pRough, 0.85);' : ''} }`).join('\n');
+// 把照片材質掛到城樓人物的 HcMaterial（非人物材質回傳 false）。城樓不動：三平面投影用物件空間的位置（原點在城樓附近，
 // 世界座標在 3.3 km 外，float 只剩 0.24 mm 解析度，比 7 cm 一張的皮膚貼圖的 texel 還粗）
-export function figPlatformPatch(material, figTex) {
+export function figPlatform(material, figTex) {
   const layer = PLATFORM_FIG[material.name];
-  if (!layer) return null;
+  if (!layer) return false;
   if (!material.vertexColors) throw new Error(`platform.glb 的人物材質 ${material.name} 應以頂點顏色上色`);
   const cloth = CLOTH_MATS.has(material.name);
-  // 每個錨點都要命中（同 weathering.js）：three 升級改了 chunk 名稱時丟錯，不靜默失效（review r4 Finding 5）
-  const sub = (src, kind, tag, text) => {
-    if (!src.includes(tag)) throw new Error(`figPlatformPatch：${material.name} 的 ${kind} shader 找不到 ${tag}`);
-    return src.replace(tag, text);
-  };
-  return (shader) => {
-    shader.uniforms.uFigTex = { value: figTex };
-    let vs = shader.vertexShader, fs = shader.fragmentShader;
-    vs = sub(vs, 'vertex', '#include <common>', '#include <common>\nvarying vec3 vFigP;\nvarying vec3 vFigN;');
-    vs = sub(vs, 'vertex', '#include <begin_vertex>', '#include <begin_vertex>\nvFigP = position; vFigN = objectNormal;');
-    fs = sub(fs, 'fragment', '//__MAT_DECL__', '//__MAT_DECL__\nvarying vec3 vFigP;\nvarying vec3 vFigN;\n' + FIGTEX);
-    fs = sub(fs, 'fragment', '#include <color_fragment>', `#include <color_fragment>
-        float gRough = roughness, gMetal = metalness;
-        vec3 gDpx = dFdx(vFigP), gDpy = dFdy(vFigP);
-        vec3 gG = figMat(vFigP, normalize(vFigN), gDpx, gDpy, FIG_${layer}, diffuseColor.rgb, gRough);
-        ${layer === 'LACQUER' ? `{ float g = vColor.g; gMetal = max(gMetal, ${LACQUER_METAL}); }   // 青銅甲釘` : ''}
-        ${cloth ? CLOTH_GLSL : ''}`);
-    if (cloth) fs = sub(fs, 'fragment', '#include <lights_fragment_end>', `#include <lights_fragment_end>
-        #if NUM_DIR_LIGHTS > 0
-        // 與 three 的 Lambert 漫射同單位（BRDF_Lambert = RECIPROCAL_PI · c），gTrans 即背光面相對正面漫射的比例
-        reflectedLight.directDiffuse += gTrans * RECIPROCAL_PI * diffuseColor.rgb * directionalLights[0].color
-          * max(dot(-normal, directionalLights[0].direction), 0.0);
-        #endif`);
-    fs = sub(fs, 'fragment', '#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;');
-    fs = sub(fs, 'fragment', '#include <metalnessmap_fragment>', 'float metalnessFactor = gMetal;');
-    fs = sub(fs, 'fragment', '#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        normal = figBump(-vViewPosition, normal, dot(gG, gDpx), dot(gG, gDpy));`);
-    shader.vertexShader = vs;
-    shader.fragmentShader = fs;
-  };
+  const nV = material.geometryNormal();
+  const surf = entry(/* wgsl */ `fn figPlatform(c: vec3f, vc: vec3f, p: vec3f, n: vec3f, rough0: f32, metal0: f32, posV: vec3f, nV: vec3f) -> vec3f {
+  var alb = c; var rough = rough0; pMetal = metal0;
+  let dx = dpdx(p); let dy = dpdy(p);
+  let g3 = figMat(p, normalize(n), dx, dy, FIG_${layer}, &alb, &rough);
+  pRough = rough;
+  ${layer === 'LACQUER' ? `let g = vc.y; pMetal = max(pMetal, ${LACQUER_METAL});   // 青銅甲釘` : ''}
+${cloth ? CLOTH : ''}
+  pNormal = figBump(posV, nV, dot(g3, dx), dot(g3, dy));
+  return alb;
+}`, [figTexChunk(figTex), chunk('var<private> pRough: f32; var<private> pMetal: f32; var<private> pTrans: f32 = 0.0; var<private> pNormal: vec3f;')])({
+    c: diffuseColor.rgb, vc: vertexColor().rgb, p: varying(positionGeometry), n: varying(normalGeometry),
+    rough0: materialRoughness, metal0: materialMetalness, posV: positionView, nV }).toVar();
+  material.hcColor = surf;
+  material.roughnessNode = priv(surf, 'pRough', 'float');
+  material.metalnessNode = priv(surf, 'pMetal', 'float');
+  material.normalNode = priv(surf, 'pNormal', 'vec3');
+  if (cloth) material.hcTrans = priv(surf, 'pTrans', 'float');
+  return true;
 }

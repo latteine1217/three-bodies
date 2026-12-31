@@ -1,4 +1,4 @@
-// 人列計算機的效能剖析：在幾個代表幀，各設定交錯輪流量 30 幀（最後讀回 1 像素同步），取 5 輪中位數。
+// 人列計算機的效能剖析：在幾個代表幀，各設定交錯輪流量 30 幀（最後等 GPU 佇列完成），取 5 輪中位數。
 // 用法：node scripts/bench_hc.mjs [W H]；量測時 GPU 上不能有其他工作
 import { chromium } from 'playwright';
 const W = +(process.argv[2] || 1920), H = +(process.argv[3] || 1080);
@@ -6,10 +6,9 @@ const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--u
 const p = await b.newPage({ viewport: { width: W, height: H } });
 await p.goto(`${process.env.HC_URL ?? 'http://localhost:5173'}/?scene=human_computer&record&w=${W}&h=${H}`);
 await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 120000 });
-const r = await p.evaluate(() => {
+const r = await p.evaluate(async () => {
   const d = window.trisolaris.debug;
-  const gl = d.renderer.getContext(), px = new Uint8Array(4);
-  const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const sync = () => window.trisolaris.gpuSync();
   const cfg = {
     full: () => {},
     'far hidden': () => { d.army.far.visible = false; },
@@ -25,10 +24,10 @@ const r = await p.evaluate(() => {
     for (let round = 0; round < 5; round++) {
       for (const [k, set] of Object.entries(cfg)) {
         reset(); set();
-        window.trisolaris.renderFrame(f); sync();
+        window.trisolaris.renderFrame(f); await sync();
         const t = performance.now();
         for (let i = 0; i < 30; i++) window.trisolaris.renderFrame(f + i * 0.01);
-        sync();
+        await sync();
         ms[k].push((performance.now() - t) / 30);
       }
     }

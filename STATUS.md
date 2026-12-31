@@ -26,6 +26,7 @@
   `nbody.js`（即時積分、恆星性質、輸入檢查）、`live.js`（地面天象與自動鏡頭）。
 - 人列計算機：`circuit.js`（加法器電路）、`components.js`（部件配置與佔位的唯一來源）、`army.js`（士兵，近景網格＋遠景 DDA）、`cavalry.js`（騎兵、鼓樓）、
   `shots.js`（事件時間與分鏡）、`labels.js`、`sky_hc.js`、`smoke_hc.js`、`horizon.js`、`ground_detail.js`、`weathering.js`（建築風化）、`figtex.js`（人物貼圖）。
+  原生 WebGPU：`army_wgsl.js`（士兵與遠景 DDA 的 WGSL）、`materials_gpu.js`（建築與人物的節點材質 `HcMaterial`）、`accum_gpu.js`（運動模糊，共用引擎提供 `renderAccum` 後刪除）、`wgsl_util.js`。
 - 素材：`web/public/common/`（天空查表、貼圖）、`web/public/scenes/<id>/`。
 
 ## 流程
@@ -84,7 +85,7 @@
 | `node scripts/test_hc_interact.mjs` | 需要 | 面板下令、準星點兵、行走碰撞、上大階梯與鼓樓 |
 | `node scripts/test_hc_layout.mjs` | 需要 | 電路板版圖的空格在遠景、近景、陰影、碰撞一致；人數減少 ≤ 12% |
 | `node scripts/test_hc_look.mjs [段名…]` | 需要 | 顏色、軍陣微擾、顯示陣列、標註、揚塵、布料透光 |
-| `node scripts/test_hc_render.mjs [段名…]` | 需要 | 陰影、跨載入確定性、遠近景 LOD 亮度、地平線、旗色、貼圖、摩爾紋、電影感效果 |
+| `node scripts/test_hc_render.mjs [段名…]` | 需要 | 陰影、跨載入確定性（偶爾失敗，見「已知陷阱」）、遠近景 LOD 亮度、地平線、旗色、貼圖、摩爾紋、電影感效果 |
 | `node scripts/walk_test.mjs [DIR] [場景]` | 需要 | 自由視角煙霧測試：走、跑、跳（印出位置，不判定 PASS） |
 | `node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址> [--views …] [--rounds 5] [--out DIR]` | 兩個（各自的版本） | 兩個後端逐輪交錯量測並比對同一幀：各輪 ms／幀、中位數、比值、平均差、PSNR、並排圖與放大差異圖；超過 `--max`（1.05）或有主控台錯誤時結束碼為 1。GPU 必須空閒 |
 | `node scripts/bench.mjs [W H 起始幀]`、`node scripts/bench_hc.mjs [W H]` | 需要 | 亂紀元、人列計算機的交錯效能剖析；GPU 必須空閒 |
@@ -182,8 +183,8 @@
   | 四、鎖死 | 74.5~88 s | alarm、frozen、verdict | 77.5 s 停止與警報 |
   | 五、熱啟動與運算 | 88~122 s | cavalry、fire、scribes、finale | 88 s 第二道啟動波；114.5~119.5 s 部件標籤 |
 
-- **效能**：v8 合併後 GPU 空閒、1080p、record 模式（幀：ms）：120：22.1、720：42.8（錄影專用景深）、1170：25.5、1650：38.3、2160：35.0、2760：27.6、3000：36.8、3500：33.4。
-  劇照第 1 階段之後尚未在空閒時量測。
+- **效能**：WebGPU 版，1080p、record 模式，五輪中位數（幀：ms）：120：20.4、720：47.9（錄影專用景深）、1650：38.9、2760：25.7、3000：38.7、3500：34.0；自由視角（陣中）23.5。
+  與 WebGL 版的比值 0.92~1.03，見歷程「2026-12-31 人列計算機改用原生 WebGPU」。
 
 ## 公開發布（GitHub）
 - 線上版：https://latteine1217.github.io/three-bodies/（`gh-pages` 分支＝`web/dist-deploy` 內容）；原始碼：https://github.com/latteine1217/three-bodies（`main`）。
@@ -221,7 +222,9 @@
 - 體積模式的等效法線要加入太陽水平方向的近似，否則側光、逆光整片全黑；身體顏色用依穿透率加權的色帶平均，用格內中點取色會出現同心圓。
 - DDA 每格約 200 個運算、佔幀時間 ~20 ms，每格多 5% 運算就多 ~1 ms；暫存器壓力也會變慢（快取貼圖、跨迴圈全域值都已否決）。
 - 標籤錨點不可取分區矩形中心（環狀的內存、快取會落在 CPU 上）。
-- `test_hc_interact` 以 `?raw` 取 `army.js` 的 `DETAIL` 原文，裡面不可有 JS 插值。
+- WGSL 的 `select` 兩邊都會算；由 GLSL 的三元或 `&&` 短路改寫時，昂貴的分支要用 `if`（旗面精篩每格都算曾讓遠景慢 10~15%）。
+- 遠景視線起點在近景窗口內時直接跳到離開窗口的那一格；這段與下面的 DDA 迴圈必須走同樣的格序，改動後以逐像素比對驗證。
+- WebGPU 重算同一幀不保證逐位元相同（1080p 幀 540 約 2~3% 的重算有差異，多為 ±1，少數像素達 65／255；CPU 送出的資料相同，只有 three.js 的最小場景也會發生，WebGL 沒有）。`test_hc_render` 的 determinism 段因此偶爾失敗。
 
 **自由視角**
 - 擋路射線在腳上 0.5 m，兩階合計須 < 0.5 m 才走得上去；每幀擺動的物件（鼓手手臂）不可加入碰撞。
@@ -276,6 +279,13 @@
 - 沙盒的飛星判定（`sky.js` `flying()`）以固定太陽半徑 0.02 由視半徑反推距離；沙盒半徑隨質量改變，大質量太陽要更遠才算飛星。地面與太空判斷一致，暫不改。 模擬器依真實距離判斷，不受影響。
 
 ## 歷程
+
+### 2026-12-31 人列計算機改用原生 WebGPU（第 3 階段，agent/gpu-hc，未合併）
+- `?scene=human_computer` 的錄影與自由視角只用 WebGPU，不支援時顯示原因，不退回 WebGL。士兵數量、LOD、陰影、揚塵、旗幟與後製都保留；瀏覽器測試的檢查項數不少於 WebGL 版。
+- Apple M3、無頭 Chrome、1080p，與 WebGL 版五輪交錯，WebGPU／WebGL 中位數比值：幀 120 0.940、720 1.010、1650 1.025、2760 0.923、3000 1.010、3500 0.971、自由視角 0.983。平均差 0.05~1.01／255，平均亮度相差 ≤ 0.1／255。
+- 達標靠兩項遠景修正：旗面精篩只在需要時計算；起點在近景窗口內的視線不再逐格走過窗口。
+- 剩餘差異：幀 720 的 1.01 主要來自共用 `post_gpu.js` 景深取樣螺旋上下相反（關掉景深為 0.16）；其餘為半影抖動雜訊的 y 方向與 MSAA 取樣點。
+- 已否決：遠景盒子的 `frag_depth, greater`（Chrome 159 預設不開放）；以 compute 預算士兵外觀（上限約 0.5 ms）。
 
 ### 2026-12-31 模擬器改用原生 WebGPU（第 1 階段）
 - `7488444` 已併入 `main`（agy 移植 `241c9b6`，審查 8 項修正與量測 `9378a43`）。三體模擬器只用 WebGPU，不支援時顯示原因，不退回 WebGL；亂紀元與人列計算機仍用 WebGL。錄影的運動模糊（`renderAccum`）留給第 2 階段。

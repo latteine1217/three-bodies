@@ -1,4 +1,4 @@
-// 部件標籤：每個部件、三條總線與時鐘各一個「中文名 English」標籤，畫在 WebGL 裡（錄影讀 canvas，HTML 疊層拍不到）。
+// 部件標籤：每個部件、三條總線與時鐘各一個「中文名 English」標籤，畫在主畫布上（錄影讀 canvas，HTML 疊層拍不到）。
 // 做法：主畫面（含後製）畫完後，以像素座標的正交相機把標籤疊上去：不受沙塵、景深、運動模糊、色調映射、泛光與色散影響，
 // 螢幕上固定大小。貼圖與畫布像素 1:1（依 pixelRatio 重畫、最近點取樣、位置對齊整數像素）：v7 的字發糊是因為貼圖以 2 倍
 // 解析度畫再雙線性縮小（每個像素取 2 × 2 平均）、字又小（14／9 px）且帶一圈模糊暗影，不是被後製處理到。
@@ -6,7 +6,8 @@
 // 優先，其餘由近到遠；與已放好的重疊就往上推，推超過 MAX_PUSH 仍重疊（或出了畫面）就不畫，所以標籤彼此不重疊，
 // 也不會疊成一長欄；遠處依距離淡出。排版只看當幀鏡頭，錄影可重現。
 // 錨點來自 components.js（labelAnchors 保證落在自己的部件內；BUS、CLOCK）。
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { attribute, positionGeometry, uniform, varying, vec4 } from 'three/tsl';
 import { BUS, CLOCK, COMPONENTS, labelAnchors } from './components.js';
 
 const FONT = '"PingFang TC", "Heiti TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
@@ -23,6 +24,7 @@ const BUS_COLORS = { address: [0.80, 0.55, 0.06], data: [0.06, 0.28, 0.70], cont
 // 標籤貼圖（極簡標註）：極淡的半透明底（不透明度 0.15）＋上下各一條 1 像素的米白細線（亮的沙塵與暗的軍陣上都看得出框的
 // 範圍）＋米白中文＋淡灰的大寫英文。字以 1 像素的深色描邊取代模糊的暗影，邊緣才銳利。總線另加一塊小色塊。
 // u：設計尺寸 → 畫布像素的倍率（uiScale × pixelRatio）。回傳的 w、h 是畫布像素（整數）
+const LINE = new THREE.Color(1, 0.95, 0.85).convertLinearToSRGB().toArray();   // 引線與錨點的米白（sRGB 編碼值，見 render）
 const BG_ALPHA = 0.15;
 function drawLabel(zh, en, color, u) {
   const px = (v) => Math.round(v * u);
@@ -61,7 +63,7 @@ function drawLabel(zh, en, color, u) {
   text(zh, x, zhFont, sz, 'rgb(250, 245, 233)');
   text(EN, x + wz + pad, enFont, se, 'rgb(226, 219, 203)');
   const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.colorSpace = THREE.NoColorSpace;   // 疊畫時不做輸出轉換（見 render），貼圖維持 sRGB 編碼的原值
   tex.minFilter = tex.magFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
   return { tex, w: W, h: H };
@@ -88,14 +90,14 @@ export function createLabels({ meta }) {
   const cam = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);
   const quad = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0);   // 原點在左下角
   for (const it of items) {
-    it.mesh = new THREE.Mesh(quad, new THREE.MeshBasicMaterial({ transparent: true, depthTest: false,
-      depthWrite: false, toneMapped: false }));
+    it.mesh = new THREE.Mesh(quad, new THREE.MeshBasicNodeMaterial({ transparent: true, depthTest: false,
+      depthWrite: false, fog: false }));
     it.mesh.renderOrder = 1;   // 畫在引線之後
     scene.add(it.mesh);
   }
   // 貼圖依畫面高度與 pixelRatio 畫，兩者改變（視窗縮放）時重畫
   let ui = 0;
-  function resize(u, pr) {
+  function resize(u) {
     if (u === ui) return;
     ui = u;
     for (const it of items) {
@@ -106,7 +108,7 @@ export function createLabels({ meta }) {
       it.w = w; it.h = h;
       it.mesh.scale.set(w, h, 1);
     }
-    dots.material.size = Math.round(3 * Math.max(1, u)) / pr;   // three 會再乘 pixelRatio
+    dotSize.value = Math.round(3 * Math.max(1, u));
   }
   const lineGeo = new THREE.BufferGeometry();
   const MAX_SEG = items.length * 8;   // 引出線遇到別的標籤就斷開（見 layout），一條最多幾段
@@ -114,29 +116,34 @@ export function createLabels({ meta }) {
   const lineCol = new Float32Array(MAX_SEG * 2 * 4);
   lineGeo.setAttribute('position', new THREE.BufferAttribute(linePos, 3));
   lineGeo.setAttribute('color', new THREE.BufferAttribute(lineCol, 4));
-  const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true,
-    depthTest: false, depthWrite: false, toneMapped: false }));
+  const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicNodeMaterial({ transparent: true,
+    depthTest: false, depthWrite: false, fog: false }));
+  lines.material.colorNode = varying(attribute('color', 'vec4'));
   lines.frustumCulled = false;
   scene.add(lines);
-  // 錨點的小圓點（3 px）：引出線在地面那一端
-  const dotGeo = new THREE.BufferGeometry();
-  const dotPos = new Float32Array(items.length * 3), dotCol = new Float32Array(items.length * 4);
-  dotGeo.setAttribute('position', new THREE.BufferAttribute(dotPos, 3));
-  dotGeo.setAttribute('color', new THREE.BufferAttribute(dotCol, 4));
-  const dots = new THREE.Points(dotGeo, new THREE.PointsMaterial({ size: 3, sizeAttenuation: false, vertexColors: true,
-    transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+  // 錨點的小方點（3 px）：引出線在地面那一端。WebGPU 的 point 固定 1 px，改用 instanced 四邊形
+  const dotGeo = new THREE.InstancedBufferGeometry();
+  dotGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
+  dotGeo.setIndex([0, 1, 2, 0, 2, 3]);
+  dotGeo.instanceCount = items.length;
+  const dotPos = new Float32Array(items.length * 3), dotCol = new Float32Array(items.length * 4), dotSize = uniform(3);
+  dotGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(dotPos, 3));
+  dotGeo.setAttribute('iCol', new THREE.InstancedBufferAttribute(dotCol, 4));
+  const dots = new THREE.Mesh(dotGeo, new THREE.MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, fog: false }));
+  dots.material.positionNode = attribute('iPos', 'vec3').add(positionGeometry.mul(dotSize));
+  dots.material.colorNode = varying(attribute('iCol', 'vec4'));
   dots.frustumCulled = false;
   scene.add(dots);
 
-  resize(1, 1);
+  resize(1);
 
   let visible = false, shown = 0, fade = 1;
-  const v = new THREE.Vector3(), vp = new THREE.Vector4();
+  const v = new THREE.Vector3(), size = new THREE.Vector2();
   const placed = [];
   // 排版：回傳本幀畫出的標籤數
   function layout(camera, Wpx, Hpx) {
     // 座標就是畫布像素：線與點對齊像素中心、框對齊像素邊界。不用 css 尺寸 × pixelRatio 換算：非整數縮放時不是
-    // 整數，靠右、靠上的標籤會偏離格線。Wpx、Hpx 是 viewport 的邊長（見 render）
+    // 整數，靠右、靠上的標籤會偏離格線。Wpx、Hpx 是畫布的邊長（見 render）
     const mid = (a) => Math.floor(a) + 0.5;
     const lift = LIFT * ui, maxPush = MAX_PUSH * ui;
     cam.right = Wpx; cam.top = Hpx; cam.updateProjectionMatrix();
@@ -171,7 +178,7 @@ export function createLabels({ meta }) {
       it.mesh.visible = true;
       leaders.push({ x: o.x, y0: o.y, y1: y0, a: alpha * fade });
       dotPos.set([o.x, o.y, 0], k * 3);
-      dotCol.set([1, 0.95, 0.85, 0.95 * alpha * fade], k * 4);
+      dotCol.set([...LINE, 0.95 * alpha * fade], k * 4);
       count++;
     }
     // 細引出線（錨點端較實）：全部標籤排好後才畫，經過別的標籤的一段略過，不從字的背後穿過（底框是半透明的）
@@ -180,7 +187,7 @@ export function createLabels({ meta }) {
       if (b - a < 0.5 || seg >= MAX_SEG) return;
       const op = (y) => l.a * (0.85 - 0.25 * (y - l.y0) / (l.y1 - l.y0));
       linePos.set([l.x, a, 0, l.x, b, 0], seg * 6);
-      lineCol.set([1, 0.95, 0.85, op(a), 1, 0.95, 0.85, op(b)], seg * 8);
+      lineCol.set([...LINE, op(a), ...LINE, op(b)], seg * 8);
       seg++;
     };
     for (const l of leaders) {
@@ -191,8 +198,8 @@ export function createLabels({ meta }) {
       }
       draw(l, y, l.y1);
     }
-    dotGeo.attributes.position.needsUpdate = true;
-    dotGeo.attributes.color.needsUpdate = true;
+    dotGeo.attributes.iPos.needsUpdate = true;
+    dotGeo.attributes.iCol.needsUpdate = true;
     lineGeo.attributes.position.needsUpdate = true;
     lineGeo.attributes.color.needsUpdate = true;
     return count;
@@ -208,17 +215,16 @@ export function createLabels({ meta }) {
     // 在主畫面（composer）畫完後呼叫：疊在畫面最上層
     render(renderer, camera) {
       if (!visible) return 0;
-      const pr = renderer.getPixelRatio();
-      // 取 viewport 而非畫布的邊長：1.25 倍縮放、1283 寬時 three 的 viewport 四捨五入為 1604、畫布捨去為 1603，
-      // 正交相機的範圍要等於 viewport，一個單位才恰為一個像素
+      // 畫布的實際像素（WebGPURenderer 的畫布與 viewport 都是 css 尺寸 × pixelRatio 捨去），一個單位恰為一個像素
+      renderer.getDrawingBufferSize(size);
+      resize(uiScale(size.y / renderer.getPixelRatio()) * renderer.getPixelRatio());
+      shown = layout(camera, size.x, size.y);
+      // 直接疊畫到畫布：關掉 tone mapping 與輸出色彩轉換，否則 three 先畫到中間緩衝再整張蓋掉後製結果。
+      // 標籤的顏色都已是 sRGB 編碼值，混色在編碼空間進行（與 WebGL 版畫進 sRGB 畫布相同）
+      const { autoClear, toneMapping, outputColorSpace } = renderer;
       renderer.setRenderTarget(null);
-      renderer.getCurrentViewport(vp);
-      resize(uiScale(vp.w / pr) * pr, pr);
-      shown = layout(camera, vp.z, vp.w);
-      const auto = renderer.autoClear;
-      renderer.autoClear = false;
-      renderer.render(scene, cam);
-      renderer.autoClear = auto;
+      Object.assign(renderer, { autoClear: false, toneMapping: THREE.NoToneMapping, outputColorSpace: THREE.ColorManagement.workingColorSpace });
+      try { renderer.render(scene, cam); } finally { Object.assign(renderer, { autoClear, toneMapping, outputColorSpace }); }
       return shown;
     },
   };

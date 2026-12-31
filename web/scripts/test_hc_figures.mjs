@@ -6,7 +6,7 @@
 //   4. LOD0 的腿與鞋都在 H 的腿與鞋之內（第 3 項：LOD0 代 H 投影，外凸處會把陰影投到 H 的鞋面上）。
 //   5. build.py soldier_material() 的色帶：每個部位編號查到自己的顏色與粗糙度（第 7 項；用 Blender 執行）。
 //   6. 人物照片材質（hc-tex-figs）：figtex.js 每層的顏色、法線、粗糙度貼圖都在；城樓人物材質、士兵與騎兵的每個部位都有對應。
-//      另核對（review r4）：FigLacquer 只有青銅甲釘是金屬（文官的笏不是）；figPlatformPatch 找不到 shader 錨點時丟錯；
+//      另核對（review r4）：FigLacquer 只有青銅甲釘是金屬（文官的笏不是）；figPlatform 對每種人物材質都接上反照率、粗糙度、金屬度與法線節點；
 //      人物材質（PLATFORM_FIG）與建築材質（WEATHER）不重疊。
 //   7. 建築材質（hc-tex-arch）：weathering.js WEATHER 表的每個材質在 platform.glb／clock.glb 內都有顏色與法線貼圖、不退化的 UV；meta.json 有台面高度 levels；
 //      版築格網（weathering.js WX_GRID）與 tower.py 的版塊幾何一致。
@@ -304,11 +304,11 @@ console.log('=== 6. 人物的照片材質（figtex.js）：每個部位、每個
     //     例外是不需要織物細節的木杆、頭髮（已有程序化梳紋）、眼睛，以及旗面（放下時被壓窄、不是剛體，凹凸會變成雜訊；見 soldierTex）
     const branchParts = (file, fn) => {
       const src = fs.readFileSync(path.join(SRC, file), 'utf8');
-      const body = src.split(`vec3 ${fn}(`)[1]?.split('\n}\n')[0] ?? '';
+      const body = src.split(`fn ${fn}(`)[1]?.split('\n}\n')[0] ?? '';
       return new Set([...body.matchAll(/part == (\d+)/g)].map((m) => +m[1]).concat(/part != 8/.test(body) ? [...Array(13).keys()].filter((k) => k !== 8) : []));
     };
     const soldierParts = new Set(Object.entries(soldier).filter(([n]) => /^Soldier(Body|Arm[WB])_(H|L0)$/.test(n)).flatMap(([, m]) => m.part ?? []));
-    const sCover = branchParts('army.js', 'soldierTex');
+    const sCover = branchParts('army_wgsl.js', 'soldierTex');
     const sMiss = [...soldierParts].filter((k) => ![3, 4, 5, 6, 9, 11].includes(k) && !sCover.has(k)).sort((x, y) => x - y);
     check(soldierParts.size >= 12 && sMiss.length === 0, `士兵網格的部位 ${[...soldierParts].sort((x, y) => x - y).join(',')}：沒有照片材質者 ${sMiss.join(',') || '無'}（木杆 3、旗面 4、5、頭髮 6、眼 9、11 除外）`);
     const cav = readGlb(path.join(DIR, 'cavalry.glb'));
@@ -317,7 +317,7 @@ console.log('=== 6. 人物的照片材質（figtex.js）：每個部位、每個
     const cMiss = [...cavParts].filter((k) => k !== 8 && !cCover.has(k)).sort((x, y) => x - y);
     check(cavParts.size >= 12 && cMiss.length === 0, `騎兵網格的部位 ${[...cavParts].sort((x, y) => x - y).join(',')}：沒有照片材質者 ${cMiss.join(',') || '無'}（矛桿 8 除外）`);
 
-    // 6d. FigLacquer 的金屬度（figtex.js LACQUER_METAL，GLSL 運算式在 JS 求值）：platform.glb 每種頂點色中，只有青銅甲釘
+    // 6d. FigLacquer 的金屬度（figtex.js LACQUER_METAL，WGSL 運算式在 JS 求值）：platform.glb 每種頂點色中，只有青銅甲釘
     //     (0.30, 0.22, 0.12) ≥ 0.85，其餘（漆甲、戟桿與旗桿、文官的笏 (0.78, 0.74, 0.60)）≤ 0.05（review r4 第 2 項）
     const plat = readGlb(path.join(DIR, 'platform.glb'));
     const lac = plat.PlatformFigLacquer;
@@ -338,7 +338,7 @@ console.log('=== 6. 人物的照片材質（figtex.js）：每個部位、每個
       check(cols.has(stud) && wrong.length === 0, `FigLacquer ${cols.size} 種頂點色：甲釘 (${stud}) 為金屬、其餘不是；不符 ${wrong.join('；') || '無'}`);
     }
     // 6f. 華蓋與旗的布色覆寫（figtex.js CLOTH_LOOK，hc-look-color）：每個原色在 PlatformBanner 的頂點色裡都找得到（容差 0.02，
-    //     同 GLSL）。Blender 端改了布色而網頁端沒跟上時，覆寫會靜默失效（華蓋又變回橘紅）
+    //     同 WGSL）。Blender 端改了布色而網頁端沒跟上時，覆寫會靜默失效（華蓋又變回橘紅）
     {
       const ban = plat.PlatformBanner, miss = [];
       for (const [src] of fig.CLOTH_LOOK ?? []) {
@@ -350,18 +350,18 @@ console.log('=== 6. 人物的照片材質（figtex.js）：每個部位、每個
       }
       check((fig.CLOTH_LOOK?.length ?? 0) >= 2 && miss.length === 0, `布色覆寫 ${fig.CLOTH_LOOK?.length ?? 0} 色的原色都在 PlatformBanner 頂點色內（缺：${miss.join('、') || '無'}）`);
     }
-    // 6e. figPlatformPatch 的每個 shader 錨點都要命中：少了任一個要丟錯，不可靜默失效（review r4 第 5 項）
-    const VS = '#include <common>\n#include <begin_vertex>\n';
-    const FS = ['//__MAT_DECL__', '#include <color_fragment>', '#include <roughnessmap_fragment>', '#include <metalnessmap_fragment>', '#include <normal_fragment_maps>'];
-    const apply = (vs, fs) => {
-      const sh = { uniforms: {}, vertexShader: vs, fragmentShader: fs.join('\n') };
-      try { fig.figPlatformPatch({ name: 'FigLacquer', vertexColors: true }, null)(sh); return sh; } catch (e) { return e; }
+    // 6e. figPlatform 對每種人物材質都要接上全部節點：少了任一個就是靜默失效（review r4 第 5 項）；不是人物材質時不可動
+    const THREE = await import('three/webgpu');
+    const { HcMaterial } = await import('../src/scenes/human_computer/materials_gpu.js');
+    const tex = new THREE.DataArrayTexture(new Uint8Array(4 * fig.FIG_LAYERS.length), 1, 1, fig.FIG_LAYERS.length);
+    const slots = (name) => {
+      const m = HcMaterial.from(new THREE.MeshStandardMaterial({ name, vertexColors: true })), applied = fig.figPlatform(m, tex);
+      return { applied, miss: ['hcColor', 'roughnessNode', 'metalnessNode', 'normalNode'].filter((k) => !m[k]) };
     };
-    const okAll = apply(VS, FS);
-    const silent = [['#include <common>', apply('#include <begin_vertex>\n', FS)], ['#include <begin_vertex>', apply('#include <common>\n', FS)],
-      ...FS.map((t) => [t, apply(VS, FS.filter((x) => x !== t))])].filter(([, r]) => !(r instanceof Error)).map(([t]) => t);
-    check(!(okAll instanceof Error) && okAll.fragmentShader.includes('figBump') && silent.length === 0,
-      `figPlatformPatch 錨點：全部存在時套用成功 ${!(okAll instanceof Error)}；缺少時沒有丟錯的錨點 ${silent.join('、') || '無'}`);
+    const lost = Object.keys(fig.PLATFORM_FIG).map((n) => [n, slots(n)]).filter(([, r]) => !r.applied || r.miss.length);
+    const other = slots('Stone');
+    check(Object.keys(fig.PLATFORM_FIG).length > 0 && lost.length === 0 && !other.applied && other.miss.length === 4,
+      `figPlatform：${Object.keys(fig.PLATFORM_FIG).length} 種人物材質都接上反照率、粗糙度、金屬度、法線節點（缺：${lost.map(([n, r]) => `${n} ${r.miss}`).join('、') || '無'}），建築材質不受影響`);
   }
 }
 
@@ -460,9 +460,9 @@ console.log('=== 7. 建築材質：貼圖、UV 與風化表 ===');
     // 南北牆的 s 偏 3.3 cm）。改以 platform.glb 的夯土版塊頂點核對：牆面上的版界高度落在 lift0 + k·lift，
     // 版塊的豎邊在著色器的豎縫上（s 以 weathering.js 的 WX_TANGENT 運算式在 JS 求值；世界座標 = 網格座標 + 根節點平移）
     const { WX_TANGENT } = await import('../src/scenes/human_computer/weathering.js');
-    const glsl = { vec2: (a, b) => [a, b], dot: (a, b) => a[0] * b[0] + a[1] * b[1],
+    const wgsl = { select: (f, t, c) => (c ? t : f), vec2f: (a, b) => [a, b], dot: (a, b) => a[0] * b[0] + a[1] * b[1],
       normalize: (a) => { const l = Math.hypot(a[0], a[1]); return [a[0] / l, a[1] / l]; } };
-    const tangent = new Function('h', 'vec2', 'dot', 'normalize', `return ${WX_TANGENT};`);
+    const tangent = new Function('h', 'select', 'vec2f', 'dot', 'normalize', `return ${WX_TANGENT};`);
     const b = fs.readFileSync(path.join(DIR, 'platform.glb'));
     const jj = JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString());
     const rootT = (jj.nodes.find((n) => n.name === 'Platform')?.translation) ?? [0, 0, 0];
@@ -474,7 +474,7 @@ console.log('=== 7. 建築材質：貼圖、UV 與風化表 ===');
       const n = cross(sub(P3[1], P3[0]), sub(P3[2], P3[0])), len = Math.hypot(...n);
       // 只看版塊朝外（與背面）的大面（牆面收分 8%，|n.y| ≈ 0.08）：版與版之間 2.5 cm 寬的側面法線沿牆，不是著色器畫豎縫的面
       if (len < 0.2 || Math.abs(n[1] / len) > 0.15) continue;
-      const tw = tangent([-n[2] / len, n[0] / len], glsl.vec2, glsl.dot, glsl.normalize);
+      const tw = tangent([-n[2] / len, n[0] / len], wgsl.select, wgsl.vec2f, wgsl.dot, wgsl.normalize);
       const li = Math.floor(((P3[0][1] + P3[1][1] + P3[2][1]) / 3 - WX_GRID.lift0) / WX_GRID.lift);
       for (const p of P3) {
         nv++;

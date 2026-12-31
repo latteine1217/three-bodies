@@ -12,6 +12,7 @@
 //   cloth    華蓋與旗的背光透光強度 ≈ 正面漫射的 0.2 倍（review：曾漏乘 RECIPROCAL_PI，實為 0.63 倍）
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_look.mjs [section ...]
 import { chromium } from 'playwright';
+import { HC_GPU } from './test_hc_util.mjs';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
 const only = process.argv.slice(2);
@@ -21,7 +22,8 @@ const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if 
 const errors = [];
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const W = 960, H = 540;
-const page = await browser.newPage({ viewport: { width: W, height: H } });
+const newPage = async (opt) => { const p = await browser.newPage(opt); await p.addInitScript(HC_GPU); return p; };
+const page = await newPage({ viewport: { width: W, height: H } });
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
 await page.goto(`${URL0}?scene=human_computer&record&w=${W}&h=${H}`);
@@ -36,9 +38,9 @@ async function frame(f, cam, pg = page) {
     d.shots.place = cam ? (c) => { c.position.set(...cam.pos); c.fov = cam.fov ?? 50; c.updateProjectionMatrix(); c.lookAt(...cam.look); }
       : d.shots.__place;
     window.trisolaris.renderFrame(f);
-    const gl = d.renderer.getContext(), sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    const gpu = window.__hc, sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
     const a = new Uint8Array(sz.x * sz.y * 4);
-    gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, a);
+    gpu.read(0, 0, sz.x, sz.y, a);
     d.shots.place = d.shots.__place;
     return Array.from(a);
   }, [f, cam ?? null]);
@@ -92,15 +94,15 @@ if (run('sat')) {
   // 反例：換掉送到瀏覽器的原始碼裡的顏色，確認這條檢查仍擋得住（豁免塵土色相之後不可變成擺設）
   console.log('=== 反例：亮綠或亮橘的顯示陣列、v6 的紅旗與黃旗（逐色）、過橘的天空都要被抓到 ===');
   const negatives = [
-    { name: '顯示陣列的進度條換回 v6 的亮綠', file: 'army.js', subs: [[/C_PAPER = vec3\([^)]*\)/, 'C_PAPER = vec3(0.07, 0.40, 0.05)']], v: views[1], hit: (r) => r.pct >= 0.3 },
-    { name: '顯示陣列的進度條換成亮橘', file: 'army.js', subs: [[/C_PAPER = vec3\([^)]*\)/, 'C_PAPER = vec3(0.60, 0.30, 0.05)']], v: views[1], hit: (r) => r.all >= ALL },
-    { name: '只把內存的紅旗換回 v6', file: 'army.js', subs: [[/C_RED = vec3\([^)]*\)/, 'C_RED = vec3(0.50, 0.035, 0.025)']], v: views[3], hit: (r) => r.pct >= 0.3 },
-    { name: '只把內存的黃旗換回 v6', file: 'army.js', subs: [[/C_YELLOW = vec3\([^)]*\)/, 'C_YELLOW = vec3(0.62, 0.42, 0.03)']], v: views[3], hit: (r) => r.all >= ALL },
+    { name: '顯示陣列的進度條換回 v6 的亮綠', file: 'army_wgsl.js', subs: [[/C_PAPER = vec3f\([^)]*\)/, 'C_PAPER = vec3f(0.07, 0.40, 0.05)']], v: views[1], hit: (r) => r.pct >= 0.3 },
+    { name: '顯示陣列的進度條換成亮橘', file: 'army_wgsl.js', subs: [[/C_PAPER = vec3f\([^)]*\)/, 'C_PAPER = vec3f(0.60, 0.30, 0.05)']], v: views[1], hit: (r) => r.all >= ALL },
+    { name: '只把內存的紅旗換回 v6', file: 'army_wgsl.js', subs: [[/C_RED = vec3f\([^)]*\)/, 'C_RED = vec3f(0.50, 0.035, 0.025)']], v: views[3], hit: (r) => r.pct >= 0.3 },
+    { name: '只把內存的黃旗換回 v6', file: 'army_wgsl.js', subs: [[/C_YELLOW = vec3f\([^)]*\)/, 'C_YELLOW = vec3f(0.62, 0.42, 0.03)']], v: views[3], hit: (r) => r.all >= ALL },
     { name: '天空與霾的藍色分量減半（過橘）', file: 'sky_hc.js', v: views[4], hit: (r) => r.med > MED || r.hot > HOT,
-      subs: [[/uSkyGain \* mix\(vec3\(([^)]*)\), vec3\(([^)]*)\), w\)/, 'uSkyGain * vec3(1.0, 1.0, 0.5) * mix(vec3($1), vec3($2), w)']] },
+      subs: [[/uSkyGain \* mix\(vec3f\(([^)]*)\), vec3f\(([^)]*)\), w\)/, 'uSkyGain * vec3f(1.0, 1.0, 0.5) * mix(vec3f($1), vec3f($2), w)']] },
   ];
   for (const g of negatives) {
-    const pg = await browser.newPage({ viewport: { width: W, height: H } });
+    const pg = await newPage({ viewport: { width: W, height: H } });
     let applied = 0;
     await pg.route((u) => u.pathname.endsWith(`/human_computer/${g.file}`), async (route) => {
       const res = await route.fetch();
@@ -151,12 +153,12 @@ if (run('persons')) {
       }
       return out;
     };
-    const probe = (cells) => { const o = []; for (let k = 0; k < cells.length; k += 256) o.push(...d.army.probe(d.renderer, cells.slice(k, k + 256), { time: 100, start: 40 })); return o; };
+    const probe = async (cells) => { const o = []; for (let k = 0; k < cells.length; k += 256) o.push(...await d.army.probe(d.renderer, cells.slice(k, k + 256), { time: 100, start: 40 })); return o; };
     const st = (v) => { const m = v.reduce((a, b) => a + b, 0) / v.length;
       return { min: Math.min(...v), max: Math.max(...v), mean: m, sd: Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length) }; };
     const out = {};
     for (const key of ['disk', 'alu', 'display']) {
-      const cells = pick(key), a = probe(cells), b = probe(cells), deg = 180 / Math.PI;
+      const cells = pick(key), a = await probe(cells), b = await probe(cells), deg = 180 / Math.PI;
       out[key] = { scale: st(a.map((x) => x.scale)), yaw: st(a.map((x) => x.yaw * deg)), head: st(a.map((x) => x.headYaw * deg)),
         same: a.every((x, k) => x.scale === b[k].scale && x.yaw === b[k].yaw && x.headYaw === b[k].headYaw) };
     }
@@ -174,28 +176,24 @@ if (run('persons')) {
   check(r.display.scale.min === 1 && r.display.scale.max === 1, '顯示陣列（大旗）不縮放');
   // 近遠景一致：同一群文士（鏡頭前方窗口內）分別以近景網格與遠景代理畫，比每個人的肩高。做法：正對一排人、
   // 由深度取出這一排，量離每人中線 0.19 m 處最高的像素（避開頭；太靠畫面兩側時斜看會看到頭，只取中間 10 人）。網格的肩是斜的、代理是平頂圓柱，兩者差一個常數，看的是逐人的差
-  const h = await page.evaluate(() => {
-    const d = window.trisolaris.debug, T = d.THREE, U = d.army.U, S = 1.2, H = 3240;
+  const h = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, T = d.THREE, U = d.army.U, gpu = window.__hc, S = 1.2, H = 3240;
     const place = d.shots.place, i0 = 2963, n = 10, D = 10;   // 硬碟部件（9, 16）最南一排；鏡頭在它南邊 10 m 的通道裡（通道寬 12 m，中間沒有人）
     const row = 4810, zr = H - (row + 0.5) * S, xm = -H + (i0 + n / 2) * S;
     d.shots.place = (c) => { c.position.set(xm, 1.7, zr + D); c.fov = 40; c.updateProjectionMatrix(); c.lookAt(xm, 1.7, zr); };
     window.trisolaris.renderFrame(3181);
-    const cam = d.camera, W = 1920, Hh = 1080, rt = new T.WebGLRenderTarget(W, Hh, { depthTexture: new T.DepthTexture(W, Hh, T.FloatType) });
-    const q = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ uniforms: { t: { value: rt.depthTexture } }, depthTest: false,
-      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: 'uniform sampler2D t; void main() { gl_FragColor = vec4(texelFetch(t, ivec2(gl_FragCoord.xy), 0).r); }' }));
-    q.frustumCulled = false;
-    const rf = new T.WebGLRenderTarget(W, Hh, { type: T.FloatType }), win = U.uWin.value.clone(), hi = U.uWinHi.value.clone();
+    const cam = d.camera, W = 1920, Hh = 1080, rt = gpu.target(W, Hh, { depthTexture: new T.DepthTexture(W, Hh, T.FloatType) });
+    const { textureLoad, ivec2, screenCoordinate, vec4 } = T.TSL, depth = vec4(textureLoad(rt.depthTexture, ivec2(screenCoordinate.xy)).r);
+    const win = U.uWin.value.clone(), hi = U.uWinHi.value.clone();
     // 最前排的人：深度換成距離，離鏡頭平面 D − 0.7 ~ D + 0.6 m 的像素（後一排在 D + 1.2 m）
-    const tops = (near) => {
+    const tops = async (near) => {
       if (near) { U.uWin.value.copy(win); U.uWinHi.value.copy(hi); } else { U.uWin.value.w = 0; U.uWinHi.value.w = 0; }
       U.uLod.value = near ? -1 : 0;
       const vis = d.scene.children.map((o) => o.visible);
       d.scene.children.forEach((o) => { o.visible = near ? o === d.army.near : o === d.army.far; });
-      d.renderer.setRenderTarget(rt); d.renderer.clear(); d.renderer.render(d.scene, cam);
-      d.renderer.setRenderTarget(rf); d.renderer.render(q, cam); d.renderer.setRenderTarget(null);
+      d.renderer.setRenderTarget(rt); d.renderer.render(d.scene, cam); d.renderer.setRenderTarget(null);
       d.scene.children.forEach((o, k) => { o.visible = vis[k]; });
-      const px = new Float32Array(W * Hh * 4); d.renderer.readRenderTargetPixels(rf, 0, 0, W, Hh, px);
+      const px = await gpu.quad(depth, W, Hh);
       const out = [], v = new T.Vector3();
       for (let a = 0; a < n; a++) {
         const x = -H + (i0 + a + 0.5) * S;
@@ -203,16 +201,16 @@ if (run('persons')) {
         const cx = Math.round((v.x + 1) / 2 * W), ppm = Hh / 2 / Math.tan(cam.fov * Math.PI / 360) / D;
         let top = -1;   // 肩高：離中線 0.19 m 處（頭、髮髻之外）最高的像素
         for (const sx of [-1, 1]) for (let y = Hh - 1; y > 0; y--) {
-          const z = px[(y * W + cx + sx * Math.round(0.19 * ppm)) * 4] * 2 - 1, dist = 2 * cam.near * cam.far / (cam.far + cam.near - z * (cam.far - cam.near));
+          const z = px[(y * W + cx + sx * Math.round(0.19 * ppm)) * 4], dist = cam.near * cam.far / (cam.far - z * (cam.far - cam.near));   // WebGPU 的深度為 0~1
           if (dist > D - 0.7 && dist < D + 0.6) { top = Math.max(top, y / ppm); break; }
         }
         out.push(top);
       }
       return out;
     };
-    const a = tops(true), b = tops(false), cells = Array.from({ length: n }, (_, k) => [i0 + k, row]);
+    const a = await tops(true), b = await tops(false), cells = Array.from({ length: n }, (_, k) => [i0 + k, row]);
     U.uWin.value.copy(win); U.uWinHi.value.copy(hi); U.uLod.value = -1; d.shots.place = place;
-    return { a, b, s: d.army.probe(d.renderer, cells).map((x) => x.scale), occ: cells.every(([i, k]) => d.grid.occupied(i, k)) };
+    return { a, b, s: (await d.army.probe(d.renderer, cells)).map((x) => x.scale), occ: cells.every(([i, k]) => d.grid.occupied(i, k)) };
   });
   const corr = (x, y) => { const m = (v) => v.reduce((p, q) => p + q, 0) / v.length, mx = m(x), my = m(y);
     let a = 0, b = 0, c = 0; x.forEach((v, k) => { a += (v - mx) * (y[k] - my); b += (v - mx) ** 2; c += (y[k] - my) ** 2; }); return a / Math.sqrt(b * c); };
@@ -228,21 +226,21 @@ if (run('persons')) {
   console.log('=== 顯示陣列的遠景代理：頭頂、肩不落在自己的影子裡 ===');
   // 最南一排（j = 10，南邊是空的通道，太陽在西南，沒有人能投影到它），待命、全 DDA 幾何模式，從南邊俯看。
   // 陰影代理若用 personScale 而畫出來的人不縮放，倍率 > 1.02 的人頭頂與肩整個變黑
-  const r = await page.evaluate(() => {
+  const r = await page.evaluate(async () => {
     const d = window.trisolaris.debug, U = d.army.U, S = 1.2, H = 3240, n = 24, row = 10, i0 = 1520;
     const place = d.shots.place, zr = H - (row + 0.5) * S, xm = -H + (i0 + n / 2) * S;
     d.shots.place = (c) => { c.position.set(xm, 8, zr + 18); c.fov = 45; c.updateProjectionMatrix(); c.lookAt(xm, 1.5, zr); };
     window.trisolaris.renderFrame(100);
     U.uWin.value.w = 0; U.uWinHi.value.w = 0; U.uLod.value = 0;
-    d.composer.render();
-    const gl = d.renderer.getContext(), sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), v = new d.THREE.Vector3(), px = new Uint8Array(4);
+    window.__hc.draw();
+    const gpu = window.__hc, sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), v = new d.THREE.Vector3(), px = new Uint8Array(4);
     const lum = (x, y, z) => { v.set(x, y, z).project(d.camera);
-      gl.readPixels(Math.floor((v.x + 1) / 2 * sz.x), Math.floor((v.y + 1) / 2 * sz.y), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gpu.read(Math.floor((v.x + 1) / 2 * sz.x), Math.floor((v.y + 1) / 2 * sz.y), 1, 1, px);
       return 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]; };
     const cells = Array.from({ length: n }, (_, k) => [i0 + k, row]);
     const out = cells.map(([i]) => { const x = -H + (i + 0.5) * S; return { head: lum(x, 1.70, zr + 0.06), sh: (lum(x - 0.17, 1.45, zr) + lum(x + 0.17, 1.45, zr)) / 2 }; });
     U.uLod.value = -1; d.shots.place = place;
-    const pr = d.army.probe(d.renderer, cells);
+    const pr = await d.army.probe(d.renderer, cells);
     return out.map((o, k) => ({ ...o, s: pr[k].rawScale, ok: pr[k].kind === 1 && pr[k].occ }));
   });
   const avg = (k, f) => { const v = r.filter((x) => f(x.s)).map((x) => x[k]); return { n: v.length, m: v.reduce((a, b) => a + b, 0) / v.length }; };
@@ -287,7 +285,7 @@ if (run('jitter')) {
       if (d.grid.occupied(i, j) && C.componentAt(i, j) !== C.ID.display) cells.push([i, j]);
     }
     const at = { time: 60, start: 40 };
-    const once = async () => { const out = []; for (let k = 0; k < cells.length; k += 256) out.push(...d.army.probe(d.renderer, cells.slice(k, k + 256), at)); return out; };
+    const once = async () => { const out = []; for (let k = 0; k < cells.length; k += 256) out.push(...await d.army.probe(d.renderer, cells.slice(k, k + 256), at)); return out; };
     const a = await once(), b = await once();
     let same = true, raised = 0, part = 0, over = 0;
     a.forEach((x, k) => {
@@ -318,7 +316,7 @@ if (run('display')) {
     const grab = async (at) => {
       const lit = new Uint8Array(cells.length);
       for (let k = 0; k < cells.length; k += 256) {
-        const out = d.army.probe(d.renderer, cells.slice(k, k + 256), at);
+        const out = await d.army.probe(d.renderer, cells.slice(k, k + 256), at);
         out.forEach((x, m) => { lit[k + m] = x.kind === 1 && x.fl[0] > 0.5 ? 1 : 0; });
       }
       return lit;
@@ -377,20 +375,20 @@ if (run('labels')) {
 // ---------------------------------------------------------------- 標註的銳利度
 if (run('crisp')) {
   console.log('=== 標註銳利：1:1 貼圖、後製與運動模糊都不影響 ===');
-  const p2 = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+  const p2 = await newPage({ viewport: { width: 1920, height: 1080 } });
   p2.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
   await p2.goto(`${URL0}?scene=human_computer&record&w=1920&h=1080&mb=8`);
   await p2.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 240000 });
   const r = await p2.evaluate(() => {
-    const d = window.trisolaris.debug, T = d.THREE, gl = d.renderer.getContext(), W = 1920, H = 1080, out = [];
-    const read = () => { const a = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
+    const d = window.trisolaris.debug, T = d.THREE, gpu = window.__hc, W = 1920, H = 1080, out = [];
+    const read = () => { const a = new Uint8Array(W * H * 4); gpu.read(0, 0, W, H, a); return a; };
     for (const f of [2101, 3511]) {   // 70 s、117 s：標籤不透明度 1
       window.trisolaris.renderFrame(f);
       const full = read(), its = d.labels.items.filter((it) => it.mesh.visible);
       // 關閉運動模糊、景深、bloom、色散，同一個鏡頭重畫（背景亮度相同，梯度才可比）
       const dof = d.dof.enabled, disp = d.lens.uniforms.uDispersion.value;
       d.dof.enabled = d.bloom.enabled = false; d.lens.uniforms.uDispersion.value = 0;
-      d.composer.render(); d.labels.render(d.renderer, d.camera);
+      gpu.draw(); d.labels.render(d.renderer, d.camera);
       const bare = read();
       d.dof.enabled = dof; d.bloom.enabled = true; d.lens.uniforms.uDispersion.value = disp;
       const L = (a, x, y) => { const k = (y * W + x) * 4; return 0.2126 * a[k] + 0.7152 * a[k + 1] + 0.0722 * a[k + 2]; };
@@ -422,18 +420,18 @@ if (run('crisp')) {
   await p2.close();
   // 非整數 devicePixelRatio、除不盡的視窗邊長（畫布 1603 × 903）：只畫標籤，字芯逐像素等於貼圖、
   // 每個框的上緣細線的長度等於貼圖寬（偏離格線時最近點取樣會重複或漏掉一行）（review-hc-v8-assets Finding 4）
-  const p3 = await browser.newPage({ viewport: { width: 1283, height: 723 }, deviceScaleFactor: 1.25 });
+  const p3 = await newPage({ viewport: { width: 1283, height: 723 }, deviceScaleFactor: 1.25 });
   p3.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
   await p3.goto(`${URL0}?scene=human_computer&frame=3511`);
   await p3.waitForFunction(() => document.body.classList.contains('ready') || window.__fail, null, { timeout: 240000 });
   const q = await p3.evaluate(() => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    const d = window.trisolaris.debug, gpu = window.__hc, sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
     window.trisolaris.renderFrame(3511);
     d.renderer.setRenderTarget(null); d.renderer.clear();
     // 引出線與錨點不畫：別的標籤的引線可能緊貼框的右緣，會被算進框寬
     for (const o of d.labels.items[0].mesh.parent.children) if (!o.isMesh) o.visible = false;
     d.labels.setVisible(true, 1); d.labels.render(d.renderer, d.camera);
-    const a = new Uint8Array(sz.x * sz.y * 4); gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, a);
+    const a = new Uint8Array(sz.x * sz.y * 4); gpu.read(0, 0, sz.x, sz.y, a);
     let core = 0, diff = 0, n = 0, wide = 0;
     for (const it of d.labels.items) {
       if (!it.mesh.visible) continue;
@@ -542,25 +540,26 @@ if (run('cloth')) {
   const r = await page.evaluate(async () => {
     const d = window.trisolaris.debug, T = d.THREE;
     const fig = await import('/src/scenes/human_computer/figtex.js');
+    const { HcMaterial } = await import('/src/scenes/human_computer/materials_gpu.js');
     const src = fig.CLOTH_LOOK[0][0];
     const geo = new T.PlaneGeometry(2, 2);
     geo.setAttribute('color', new T.Float32BufferAttribute(Array(4).fill(src).flat(), 3));
-    const mat = new T.MeshStandardMaterial({ name: 'Banner', vertexColors: true, roughness: 0.9 });
-    const { hook } = await import('/src/engine/shaderlib.js');   // 同 index.js：先注入共用 GLSL 與 //__MAT_DECL__ 錨點
-    hook(mat, null, fig.figPlatformPatch(mat, d.figTex), 'test-cloth-' + Math.random());
+    const mat = HcMaterial.from(new T.MeshStandardMaterial({ name: 'Banner', vertexColors: true, roughness: 0.9 }));
+    fig.figPlatform(mat, d.figTex);   // 同 index.js
+    mat.lightsNode = null;            // 場景共用的光源清單換成下面這盞燈
     const scene = new T.Scene(), light = new T.DirectionalLight(0xffffff, 3);
     scene.add(new T.Mesh(geo, mat), light, light.target);
     const cam = new T.PerspectiveCamera(30, 1, 0.1, 10); cam.position.set(0, 0, 3); cam.lookAt(0, 0, 0);
-    const rt = new T.WebGLRenderTarget(16, 16, { type: T.FloatType });
-    const lum = (z) => {
+    const rt = window.__hc.target(16, 16);
+    const lum = async (z) => {
       light.position.set(0.3, 0.2, z);
       const tm = d.renderer.toneMapping; d.renderer.toneMapping = T.NoToneMapping;
       d.renderer.setRenderTarget(rt); d.renderer.render(scene, cam); d.renderer.setRenderTarget(null);
       d.renderer.toneMapping = tm;
-      const px = new Float32Array(16 * 16 * 4); d.renderer.readRenderTargetPixels(rt, 0, 0, 16, 16, px);
+      const px = await window.__hc.readTarget(rt, 0, 0, 16, 16);
       let s = 0; for (let i = 0; i < px.length; i += 4) s += px[i]; return s / 256;
     };
-    return { front: lum(5), back: lum(-5) };
+    return { front: await lum(5), back: await lum(-5) };
   });
   const ratio = r.back / r.front;
   check(ratio > 0.12 && ratio < 0.26, `紅布背光 / 正面亮度 ${ratio.toFixed(3)}（正面 ${r.front.toFixed(4)}、背面 ${r.back.toFixed(4)}；應 ≈ 0.2，介於 0.12 與 0.26）`);

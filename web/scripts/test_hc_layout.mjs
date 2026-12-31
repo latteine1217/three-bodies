@@ -1,12 +1,14 @@
 // 主板版圖（components.js 的 moduleLayout、buildOccupancy）：空格在遠景 DDA、近景網格、陰影射線、玩家碰撞一致，人數減少 ≤ 12%。
 // 需 dev server：HC_URL=http://localhost:<port> node scripts/test_hc_layout.mjs
 import { chromium } from 'playwright';
+import { HC_GPU } from './test_hc_util.mjs';
 
 const URL0 = process.env.HC_URL ?? 'http://localhost:5173';
 let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fails++; };
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const page = await b.newPage({ viewport: { width: 960, height: 960 } });
+await page.addInitScript(HC_GPU);
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(e.message));
@@ -71,9 +73,9 @@ for (const [k, v] of Object.entries(lines)) check(v <= 2, `${k}：同一方向�
 
 console.log('=== 文士：近景網格與遠景代理的平均亮度（深衣、竹簡、白領；14 m 高、三個方位）===');
 const sc = await page.evaluate(() => {
-  const d = window.trisolaris.debug, s = d.shots, w = d.army.U.uWin.value, gl = d.renderer.getContext(), px = new Uint8Array(960 * 960 * 4);
+  const d = window.trisolaris.debug, s = d.shots, w = d.army.U.uWin.value, gpu = window.__hc, px = new Uint8Array(960 * 960 * 4);
   const place = s.place, set = w.set, x = 700, z = -2700;
-  const mean = () => { window.trisolaris.renderFrame(60); gl.readPixels(0, 0, 960, 960, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const mean = () => { window.trisolaris.renderFrame(60); gpu.read(0, 0, 960, 960, px);
     let m = 0; for (let k = 0; k < px.length; k += 4) m += 0.2126 * px[k] + 0.7152 * px[k + 1] + 0.0722 * px[k + 2]; return m / (px.length / 4); };
   const out = [0, 90, 180].map((phi) => {
     const dx = Math.sin(phi * Math.PI / 180), dz = Math.cos(phi * Math.PI / 180);
@@ -89,7 +91,7 @@ const sc = await page.evaluate(() => {
 });
 for (const [phi, a, c] of sc) check(Math.abs(c / a - 1) < 0.12, `phi ${phi}°：近景 ${a.toFixed(1)}、遠景 ${c.toFixed(1)}，差 ${(100 * (c / a - 1)).toFixed(1)}%（< 12%）`);
 
-console.log('=== 同一批格子：碰撞（JS）、GLSL occupied、近景網格與遠景 DDA 實際畫出來的人 ===');
+console.log('=== 同一批格子：碰撞（JS）、WGSL occupied、近景網格與遠景 DDA 實際畫出來的人 ===');
 // 每種部件取一個 40 × 40 格的窗口，正上方俯視：把士兵的顏色全換成純綠，格心那個像素是綠的就是畫了人（文士的冠是固定色，近景改看有沒有畫到東西）
 const r = await page.evaluate(async () => {
   const d = window.trisolaris.debug, { THREE, army, renderer, grid } = d, U = army.U;
@@ -99,8 +101,8 @@ const r = await page.evaluate(async () => {
   for (const u of [U.uPalette, U.uTunics, U.uPal]) u.value.forEach(green);
   green(U.uArmour.value);
   d.dust.uDustSigma.value = 0;
-  const S = 480, rt = new THREE.WebGLRenderTarget(S, S, { type: THREE.FloatType });
-  const cam = new THREE.PerspectiveCamera(24, 1, 1, 1000), px = new Float32Array(S * S * 4), v = new THREE.Vector3();
+  const S = 480, rt = window.__hc.target(S, S);
+  const cam = new THREE.PerspectiveCamera(24, 1, 1, 1000), v = new THREE.Vector3();
   const hidden = d.scene.children.filter((o) => o.isMesh || o.isGroup || o.isPoints || o.isSprite).map((o) => [o, o.visible]);
   const out = {};
   const seen = new Set();
@@ -111,23 +113,23 @@ const r = await page.evaluate(async () => {
     const i0 = (m % 18) * 300 + 130, j0 = Math.floor(m / 18) * 300 + 130, cells = [];
     for (let j = j0; j < j0 + 40; j++) for (let i = i0; i < i0 + 40; i++) cells.push([i, j]);
     const js = cells.map(([i, j]) => grid.occupied(i, j)), gl = [];
-    for (let k = 0; k < cells.length; k += 256) gl.push(...army.probe(renderer, cells.slice(k, k + 256)).map((x) => x.occ));
+    for (let k = 0; k < cells.length; k += 256) gl.push(...(await army.probe(renderer, cells.slice(k, k + 256))).map((x) => x.occ));
     const mid = grid.center(i0 + 20, j0 + 20);
     cam.position.set(mid.x, 130, mid.z); cam.up.set(0, 0, -1); cam.lookAt(mid.x, 0, mid.z); cam.updateMatrixWorld();
-    const draw = (mode) => {
+    const draw = async (mode) => {
       army.update(cam, 2, 2 * Math.tan(Math.PI * 12 / 180) / S);
       for (const [o] of hidden) o.visible = false;
       U.uLod.value = 0;   // 遠景取逐人幾何
       if (mode === 'near') { army.near.visible = true; U.uWin.value.set(i0 - 4, j0 - 4, 48, 1); } else { army.far.visible = true; U.uWin.value.w = 0; }
-      renderer.setRenderTarget(rt); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(d.scene, cam);
-      renderer.readRenderTargetPixels(rt, 0, 0, S, S, px);
+      renderer.setRenderTarget(rt); renderer.setClearColor(0, 0); renderer.render(d.scene, cam);
+      const px = await window.__hc.readTarget(rt, 0, 0, S, S);
       return cells.map(([i, j]) => {
         v.copy(grid.center(i, j)); v.y = 1.6; v.project(cam);
         const q = 4 * (Math.floor((v.y * 0.5 + 0.5) * S) * S + Math.floor((v.x * 0.5 + 0.5) * S));
         return mode === 'near' ? px[q + 3] > 0 : px[q + 1] > 3 * px[q] + 1e-4;   // 近景那張只有士兵，有畫到就是人；遠景那張含地面
       });
     };
-    const near = draw('near'), far = draw('far');
+    const near = await draw('near'), far = await draw('far');
     const bad = (a) => a.filter((x, k) => x !== js[k]).length;
     out[key] = { empty: js.filter((x) => !x).length, gl: bad(gl), near: bad(near), far: bad(far) };
   }
@@ -137,7 +139,7 @@ const r = await page.evaluate(async () => {
 });
 for (const [k, x] of Object.entries(r)) {
   check(x.gl === 0 && x.near === 0 && x.far === 0 && (k === 'display' || x.empty > 0),
-    `${k}：1600 格中空格 ${x.empty}；與碰撞不符 GLSL ${x.gl}、近景網格 ${x.near}、遠景 DDA ${x.far}（都 = 0，且除顯示陣列外有空格）`);
+    `${k}：1600 格中空格 ${x.empty}；與碰撞不符 WGSL ${x.gl}、近景網格 ${x.near}、遠景 DDA ${x.far}（都 = 0，且除顯示陣列外有空格）`);
 }
 check(errors.length === 0, `主控台沒有錯誤${errors.length ? '：' + errors.slice(0, 3).join(' | ') : ''}`);
 await b.close();
