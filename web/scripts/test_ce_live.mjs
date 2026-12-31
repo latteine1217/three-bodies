@@ -1,10 +1,12 @@
 // 地面即時天象測試。第一部分在 node：LiveSky 與影片資料（fixtures/film_frames.json）等價、調速、取景、極端情況。
 // 第二部分在瀏覽器：模擬器的地表畫面與固定資料比對、切換視角時推演連續、暫停與變速、顏色依溫度、極端情況不黑屏、主控台乾淨。
 // 用法：node scripts/test_ce_live.mjs [--node]（--node 只跑第一部分；第二部分需 dev server，HC_URL 可指定位址）
+import fs from 'node:fs';
 import { newState } from '../src/scenes/chaotic_era/timeline.js';
 import { NBody, STEP, figure8, randomBound, sunRadius, luminosity, blackbody } from '../src/scenes/chaotic_era/nbody.js';
-import { LiveSky, aimSun, RATE, horizon } from '../src/scenes/chaotic_era/live.js';
-import { CANONICAL_REF } from '../src/scenes/simulator/presets.js';
+import { LiveSky, aimSun, RATE, horizon, NIGHT_EV } from '../src/scenes/chaotic_era/live.js';
+import { CANONICAL_REF, buildPreset, makeObserver } from '../src/scenes/simulator/presets.js';
+import { parseHeights } from '../src/scenes/chaotic_era/terrain_mesh.js';
 import { FILM, groundUrl, installFrames } from './ce_page.mjs';
 
 let failed = 0;
@@ -112,6 +114,57 @@ const T885 = FILM.frames[885].t;
   check('0.25× 時地面時間不倒退', back <= 0 && held > 20 && prev > T885, `400 幀中 ${held} 幀沒有推進整步，最大倒退 ${back.toExponential(1)}`);
 }
 
+// 2d. 暗夜程度 dark 只由推演過的天空轉角決定：各種更新率與倍速在同一推演步的值相同；日落、日出都確實走完（不是停住才平滑）；
+// 暫停時不變；換軌道（reset）立即就位
+{
+  const c = FILM.cases.t9, begin = () => { const sim = new NBody(caseAt(c)), live = new LiveSky(ref); live.reset(lit(caseAt(c)), sim.x, sim.v, c.t); return { sim, live, s: newState() }; };
+  const play = (fps, speed) => { const o = begin(), at = new Map(); let acc = 0;
+    for (let f = 0; f < 10 * fps / speed; f++) { for (acc += RATE / fps * speed; acc > 0;) acc -= tick(o.sim, o.live, c.t); o.live.settle(o.sim.x, o.sim.v, c.t + o.sim.t, acc); at.set(o.sim.steps, o.live.fill(o.s).dark); }
+    return { ...o, at }; };
+  const base = play(60, 0.25), all = [...base.at.values()]; let gap = 0, same = Infinity;
+  for (const [fps, speed] of [[30, 0.25], [30, 1], [60, 1], [30, 4], [60, 4]]) { let n = 0;
+    for (const [k, v] of play(fps, speed).at) if (base.at.has(k)) { gap = Math.max(gap, Math.abs(v - base.at.get(k))); n++; }
+    same = Math.min(same, n); }
+  check('暗夜程度與幀率、倍速無關', gap === 0 && same > 20 && Math.min(...all) < 0.02 && Math.max(...all) > 0.98, `0.25×～4×、30／60 fps：至少 ${same} 個相同時刻，最大差 ${gap.toExponential(1)}；範圍 ${Math.min(...all).toFixed(2)}~${Math.max(...all).toFixed(2)}`);
+  const o = begin(); while (!(Math.abs(o.live.rawDark - o.live.dark) > 0.4)) tick(o.sim, o.live, c.t);   // 停在轉換途中
+  const mid = o.live.dark; let held = 0;
+  for (let i = 0; i < 30; i++) { o.live.settle(o.sim.x, o.sim.v, c.t + o.sim.t, 0); held = Math.max(held, Math.abs(o.live.fill(o.s).dark - mid)); }
+  o.live.reset(o.live.stars, o.sim.x, o.sim.v, c.t + o.sim.t);
+  check('暗夜程度：暫停時不變、換軌道立即就位', held === 0 && Math.abs(o.live.rawDark - mid) > 0.4 && o.live.dark === o.live.rawDark, `轉換途中 ${mid.toFixed(2)}，暫停 30 幀變化 ${held}；重設後 ${o.live.dark.toFixed(2)}（目標 ${o.live.rawDark.toFixed(2)}）`);
+}
+
+// 2e. 日落、日出：以 1×、30 fps 逐幀推演三個情境預設，找出所有轉換（暗夜目標越過 0.5）。瀏覽器部分（4b）用同一份資料實際算圖
+const DAWN = ['chaotic_era', 'binary_distant', 'three_suns'].map((id) => {
+  const { init, params, observer } = buildPreset(id), at = { ...ref, observer: makeObserver(observer) }, sim = new NBody(init, params), live = new LiveSky(at), seq = [], turns = [];
+  live.reset(lit({ ...init }), sim.x, sim.v, 0);
+  for (let f = 0, acc = 0; f < 2700 && sim.crashed < 0 && !sim.collision; f++) {
+    if (f) for (acc += RATE / 30; acc > 0 && sim.crashed < 0 && !sim.collision;) acc -= tick(sim, live, 0);
+    seq.push({ t: live.t, temp: live.temp, ev: live.ev, night: live.night, dark: live.dark, raw: live.rawEv + NIGHT_EV * live.rawDark, rawDark: live.rawDark, el: [...live.el],
+      sunDir: live.sun.map((v) => [...v]), ang: [...live.ang], dist: [...live.dist], flux: [...live.flux], energy: [...live.energy] });
+    if (f && (seq[f].rawDark > 0.5) !== (seq[f - 1].rawDark > 0.5)) turns.push({ f, set: seq[f].rawDark > 0.5 });
+  }
+  return { id, seq, turns, temp: init.temp };
+});
+{
+  // 實際算圖量到的「畫面平均亮度 30／255 所需總曝光」（單一太陽，列 = 照度、欄 = 仰角；見 live.js 的 nightExposure）。多顆太陽時亮度相加
+  const EL = [-14, -10, -8, -6, -4, -2, 0, 2, 5, 8, 14, 25, 50], FLUX = [0.01, 0.03, 0.1, 0.3, 1, 5], NIGHT = 0.032;   // NIGHT：沒有太陽時的亮度
+  const NEED = [[4.94, 4.94, 4.97, 4.97, 4.97, 4.91, 4.77, 4.56, 4.24, 4.06, 3.83, 3.62, 3.48], [4.94, 4.97, 5, 5.03, 5, 4.85, 4.5, 4.03, 3.42, 3.1, 2.75, 2.45, 2.22],
+    [4.97, 5.09, 5.15, 5.21, 5.12, 4.71, 3.89, 3.04, 2.07, 1.63, 1.16, 0.78, 0.52], [5.06, 5.44, 5.67, 5.85, 5.56, 4.36, 2.83, 1.57, 0.46, -0.1, -0.59, -0.98, -1.21],
+    [4.97, 5.29, 5.38, 5.32, 4.42, 2.66, 0.93, -0.36, -1.5, -2.29, -2.88, -3.38, -3.2], [4.65, 4.74, 4.44, 3.86, 2.22, 0.11, -1.71, -3.08, -4.37, -5.14, -5.99, -5.99, -5.99]];
+  const find = (a, x) => { const c = Math.min(Math.max(x, a[0]), a.at(-1)); let k = 1; while (c > a[k]) k++; return [k - 1, (c - a[k - 1]) / (a[k] - a[k - 1])]; }, mix = (a, b, u) => a + (b - a) * u, LOG = FLUX.map(Math.log);
+  const need = (s) => -Math.log2(NIGHT + s.flux.reduce((y, f, i) => { const [r, u] = find(LOG, Math.log(f)), [c, w] = find(EL, s.el[i]);
+    return y + Math.max(2 ** -mix(mix(NEED[r][c], NEED[r][c + 1], w), mix(NEED[r + 1][c], NEED[r + 1][c + 1], w), u) - NIGHT, 0) * (f / Math.min(Math.max(f, FLUX[0]), FLUX.at(-1))); }, 0));   // 超出量測範圍的照度按比例
+  let low = 0, where = '', jump = 0, n = 0;
+  for (const { id, seq, turns } of DAWN) {
+    n += turns.length;
+    for (const { f } of turns) for (let k = Math.max(f - 6, 0); k < Math.min(f + 20, seq.length); k++) { const d = need(seq[k]) - (seq[k].ev + NIGHT_EV * seq[k].dark); if (d > low) { low = d; where = `${id} 第 ${k} 幀`; } }
+    for (let k = 1; k < seq.length; k++) jump = Math.max(jump, Math.abs(seq[k].dark - seq[k - 1].dark));
+  }
+  // 0.5 EV 約為平均亮度 30 → 23／255
+  check('日落、日出：曝光足以維持夜晚的亮度', n > 100 && low < 0.5, `${n} 次轉換，曝光最多不足 ${low.toFixed(2)} EV（${where || '無'}）`);
+  check('日落、日出：三個情境的 dark 都平滑', jump < 0.15, `單幀最大變化 ${jump.toFixed(3)}`);
+}
+
 // 3. 極端情況：全程數值有限，時鐘不停住
 const EXTREME = {
   墜入太陽: () => { const q = figure8(); q.vel[3] = [...q.vel[0]]; return q; },
@@ -138,8 +191,8 @@ if (process.argv[2] === '--node') process.exit(failed ? 1 : 0);
 const { chromium } = await import('playwright');
 const BASE = process.env.HC_URL ?? 'http://localhost:5173', PNG = { style: 'body > :not(#view) { visibility: hidden !important; }' };
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] }), errs = [];
-const open = async (url) => {
-  const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
+const open = async (url, width = 1280, height = 720) => {
+  const p = await b.newPage({ viewport: { width, height } });
   p.on('pageerror', (e) => errs.push(e.message));
   p.on('console', (m) => { if (m.type() === 'error' || /WebGPU.*(error|invalid)|validation/i.test(m.text())) errs.push(m.text()); });
   await p.goto(url);
@@ -168,6 +221,42 @@ const show = (d) => `PSNR ${d.psnr === Infinity ? 'inf' : d.psnr.toFixed(1)} dB�
     await installFrames(p, { [f]: run }); const same = await diff(p, data, await shot(f));
     check(`地面畫面 f${f} 與影片資料相符`, same.psnr > 35, show(same));
   }
+  await p.close();
+}
+
+// 4b. 日落、日出實際算圖：每次轉換前 3 幀到後 14 幀，朝轉換中的太陽與背向各畫一張，取平均亮度（0~255）
+{
+  const p = await open(groundUrl(BASE, 320, 180), 320, 180), file = fs.readFileSync(new URL('../public/scenes/chaotic_era/ground_height.bin', import.meta.url));
+  const eye = parseHeights(new Uint8Array(file).buffer).height.at(-1) + 1.7;   // 站在地形中心；視窗須與畫布同大，雪片大小依視窗高度計算
+  const bright = (id, jobs) => p.evaluate(([colors, jobs, eye]) => {
+    const { ground: G, groundState: s, camera: c, renderer } = window.trisolaris.debug, g = new OffscreenCanvas(320, 180).getContext('2d', { willReadFrequently: true });
+    G.setSunColors(colors); c.fov = 60; c.updateProjectionMatrix(); G.csm.updateFrustums();
+    return jobs.map(({ s: r, az, k: frame }) => {
+      r.sunDir.forEach((v, i) => s.sunDir[i].set(...v));
+      for (const k of ['ang', 'dist', 'flux', 'energy']) s[k] = [...r[k]];
+      for (const k of ['t', 'temp', 'ev', 'night', 'dark']) s[k] = r[k];
+      c.position.set(0, eye, 0); c.rotation.set(8 * Math.PI / 180, -az, 0, 'YXZ');
+      renderer.updateFrame(1 / 30); G.applyState(s, frame, true); G.composer.render(); g.drawImage(renderer.domElement, 0, 0, 320, 180);
+      const a = g.getImageData(0, 0, 320, 180).data; let y = 0; for (let i = 0; i < a.length; i += 4) y += a[i] + a[i + 1] + a[i + 2];
+      return y / (a.length * 0.75); });
+  }, [DAWN.find((d) => d.id === id).temp.map(blackbody), jobs, eye]);
+  let dip = { r: Infinity }, glare = { y: 0 }, n = 0;
+  for (const { id, seq, turns } of DAWN) {
+    const calm = seq.map((s, k) => k).filter((k) => seq[k].rawDark > 0.99 && Math.max(...seq[k].el) < -20 && Math.max(...seq[k].flux) < 3 && 3 + NIGHT_EV - seq[k].ev - NIGHT_EV * seq[k].dark < 0.1);   // 穩定的夜晚：太陽都在 -20° 以下（相撞前照度數十倍的巨日除外，天空仍亮）、曝光已適應
+    for (const { f, set } of turns) {
+      const near = seq[f], q = seq[Math.max(f - 3, 0)], score = (i) => (Math.abs(near.el[i]) < 12 && (near.el[i] < q.el[i]) === set ? near.flux[i] : -1), hero = [0, 1, 2].reduce((a, i) => (score(i) > score(a) ? i : a), 0);
+      const v = near.sunDir[hero], az = Math.atan2(v[0], -v[2]), ks = Array.from({ length: 18 }, (_, i) => f - 3 + i).filter((k) => k >= 0 && k < seq.length);
+      ks.push(calm.reduce((a, k) => (Math.abs(k - f) < Math.abs(a - f) ? k : a), calm[0]));   // 最後一張：時間最近的穩定夜晚
+      const y = await bright(id, ks.flatMap((k) => [0, Math.PI].map((d) => ({ s: seq[k], az: az + d, k })))), m = ks.map((_, i) => (y[2 * i] + y[2 * i + 1]) / 2), night = m.pop(); ks.pop(); n++;
+      ks.forEach((k, i) => { const over = seq[k].ev + NIGHT_EV * seq[k].dark - seq[k].raw;
+        if (m[i] / night < dip.r) dip = { r: m[i] / night, y: m[i], night, at: `${id} 第 ${k} 幀` };
+        if (!set && over > 0.6 && m[i] > glare.y) glare = { y: m[i], over, at: `${id} 第 ${k} 幀` }; });
+    }
+  }
+  // 門檻 0.75：穩定夜晚本身隨積雪與殘餘星光就在約 33~49 之間變動，低 25% 仍在這個範圍附近；只靠低通時最低只有 0.01~0.1
+  check('日落、日出畫面：不比穩定的夜晚暗', n > 100 && dip.r > 0.75, `${n} 次轉換，最低 ${dip.y.toFixed(1)}，鄰近夜晚 ${dip.night.toFixed(1)}（比例 ${dip.r.toFixed(2)}，${dip.at}）`);
+  // 曝光還高於已適應值 0.6 EV 以上時，畫面不該已是白晝的亮度（一般白晝 100~120）
+  check('日出畫面：曝光適應前不過曝', glare.y < 100, `曝光未適應時最亮 ${glare.y.toFixed(1)}（${glare.at ?? '無'}，高 ${glare.over?.toFixed(2) ?? 0} EV）`);
   await p.close();
 }
 
