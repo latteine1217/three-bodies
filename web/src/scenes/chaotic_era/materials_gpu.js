@@ -255,15 +255,19 @@ function rot2JS(ang, v) {
   return vec2(v.x.mul(c).sub(v.y.mul(s)), v.x.mul(s).add(v.y.mul(c)));
 }
 
+// 地面材質要等地形資料下載完才能建立；貼圖先由這裡開始下載，與地形同時進行（tex 有快取，重複呼叫取得同一張）
+export function groundTexturesGPU(aniso) {
+  const a = Math.min(8, aniso);
+  return {
+    sandD: tex('sandy_gravel_02', 'diff', a), sandN: tex('sandy_gravel_02', 'nor_gl', a),
+    crustD: tex('rock_boulder_cracked', 'diff', a), crustN: tex('rock_boulder_cracked', 'nor_gl', a),
+    cliffD: tex('cliff_side', 'diff', a), cliffN: tex('cliff_side', 'nor_gl', a),
+  };
+}
+
 export function groundMaterialGPU(aniso, maps, meta, contactTex) {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
-  const a = Math.min(8, aniso);
-  const sandD = tex('sandy_gravel_02', 'diff', a);
-  const sandN = tex('sandy_gravel_02', 'nor_gl', a);
-  const crustD = tex('rock_boulder_cracked', 'diff', a);
-  const crustN = tex('rock_boulder_cracked', 'nor_gl', a);
-  const cliffD = tex('cliff_side', 'diff', a);
-  const cliffN = tex('cliff_side', 'nor_gl', a);
+  const { sandD, sandN, crustD, crustN, cliffD, cliffN } = groundTexturesGPU(aniso);
   const mapSizeX = float(2 * meta.half[0]);
   const mapSizeY = float(2 * meta.half[1]);
   const mapSizeZ = float(meta.crack_tile);

@@ -87,6 +87,7 @@
 | `node scripts/test_hc_render.mjs [段名…]` | 需要 | 陰影、跨載入確定性、遠近景 LOD 亮度、地平線、旗色、貼圖、摩爾紋、電影感效果 |
 | `node scripts/walk_test.mjs [DIR] [場景]` | 需要 | 自由視角煙霧測試：走、跑、跳（印出位置，不判定 PASS） |
 | `node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址> [--views …] [--rounds 5] [--out DIR]` | 兩個（各自的版本） | 兩個後端逐輪交錯量測並比對同一幀：各輪 ms／幀、中位數、比值、平均差、PSNR、並排圖與放大差異圖；超過 `--max`（1.05）或有主控台錯誤時結束碼為 1。GPU 必須空閒 |
+| `node scripts/bench_realtime.mjs <WebGL 位址> <WebGPU 位址> [舊版 WebGPU 位址] [--rounds 3] [--modes fresh,cached,fps] [--trace]` | 兩或三個（各自的版本） | 模擬器實際播放：首頁載入、第一次切到地表的等待、進地表後 3 秒的最慢幀與 p95（限幀；無快取與有快取），以及不限幀的穩定後 fps。GPU 必須空閒 |
 | `node scripts/bench.mjs [W H 起始幀]`、`node scripts/bench_hc.mjs [W H]` | 需要 | 亂紀元、人列計算機的交錯效能剖析；GPU 必須空閒 |
 | `node scripts/measure_hc_lod.mjs [DIR] [標籤]`、`node scripts/views_hc.mjs 前綴 'JSON'` | 需要 | 近景士兵 LOD 跳變量測；自由視角固定機位截圖 |
 
@@ -295,6 +296,11 @@
 - 剩餘差異：陰影濾波的逐像素雜訊方向（兩個後端的螢幕 y 軸相反）、MSAA 與 1 px 線的光柵化。地面低頻明暗差來自 WebGL 版 `bakeContact` 把雪花 `Points` 烘進接觸陰影，WebGPU 版沒有這個錯誤，不複製。
 - 第 2 階段待辦（亂紀元遷移時處理）：上述 `web/src/scenes/chaotic_era/ground.js` 的 `bakeContact` 只隱藏 Mesh 與 Light，烘焙時也要隱藏 `Points`。
 - WebGPU 的坑：貼圖有 mip 時 `LinearFilter` 仍會取用，要關 `generateMipmaps`；跨物件共用的 uniform 要放 `renderGroup`，否則只有第一個物件更新；`CSMShadowNode` 會把 bias 乘上層數。
+- 進地表的卡頓（分支 `agent/gpu-warmup`）：原本換場後第一幀才建立約 20 條 pipeline，無快取時停頓約 4.9 s。改在載入期間暖機（`ground_gpu.js` 的 `warmup`）：
+  `scenePass.compileAsync` 並行編譯主場景（含平常隱藏的雪、火、蒸氣與視錐外物件），再實際畫一幀補齊陰影與後製（`compileAsync` 不含這兩者），等 GPU 做完才換場；貼圖與地形同時下載。
+  Retina 1440×900、限幀、無快取三輪中位數（WebGL／改動前 WebGPU／現在）：等待 14.8／2.4／6.0 s，之後 3 秒最慢幀 0.10／4.88／0.08 s；有快取時等待 2.8／2.0／2.6 s。穩定後 fps 不變。
+- 量等待時間不可解除限幀：太空畫面以兩百多 fps 空轉時，本機 50 MB 素材的下載由約 0.5 s 變成 20~135 s，WebGPU 因算得快而更吃虧；先前量到的 21~37 s 等待主要是這個現象。
+  下載改放 Worker 沒有改善（57~71 s），已否決。macOS 的 Metal 快取以 App 為單位、不隨瀏覽器 profile 清除，`bench_realtime.mjs` 因此每輪微調著色器常數。
 
 ### 2026-12-30 模擬器地表陰影按需更新
 - `bf9adb4` 已併入 `main`。模擬器互動地表在暫停且視角與光源不變時重用 4 層 CSM 陰影貼圖，無直射光時略過重繪。首次進入、WebGL 恢復、日出與有光時的移動、轉頭、重設、恢復推演會重繪。錄影仍逐幀更新。

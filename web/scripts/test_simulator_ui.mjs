@@ -29,6 +29,18 @@ const errs = [];
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+// 記錄在地表視角中才建立的 render pipeline：載入時的暖機應已全部建好，之後才建立會在遊玩中停頓
+await page.addInitScript(() => {
+  window.__latePipelines = [];
+  if (!window.GPUDevice) return;   // about:blank 不是安全來源，沒有 WebGPU
+  for (const n of ['createRenderPipeline', 'createRenderPipelineAsync']) {
+    const make = GPUDevice.prototype[n];
+    GPUDevice.prototype[n] = function (d) {
+      if (window.trisolaris?.debug.view === 'ground') window.__latePipelines.push(d.label);
+      return make.call(this, d);
+    };
+  }
+});
 
 // 1. 首頁。部署版：直接進入模擬器，舊的電影版連結也是；dev：選單第一項為三體模擬器
 if (DEPLOY) {
@@ -320,6 +332,16 @@ check('按需載入三體星地表並切入地面視角',
   groundState.view === 'ground' && groundState.hasGround && groundState.hasPlayer && groundState.loaderHidden,
   `groundRequests=${groundRequests.length}`);
 if (OUT) await page.screenshot({ path: `${OUT}/ground_desktop.png` });
+const latePipelines = await page.evaluate(async () => {
+  const { camera } = window.trisolaris.debug.ground.player, start = camera.quaternion.clone();
+  for (let i = 0; i < 8; i++) {   // 轉一圈，身後的物件也不應觸發編譯
+    camera.rotateOnWorldAxis(camera.up, Math.PI / 4);
+    await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+  }
+  camera.quaternion.copy(start);
+  return window.__latePipelines;
+});
+check('進地表後轉一圈不再編譯新的 pipeline', latePipelines.length === 0, latePipelines.join(', '));
 
 // 7b. 地表即自由視角：沒有自動鏡頭；加減速、跳躍、滑鼠轉頭、打字、來回太空
 const pose = (pg) => pg.evaluate(() => { const { camera: c } = window.trisolaris.debug.ground.player, e = c.rotation.clone().reorder('YXZ'); return { x: c.position.x, y: c.position.y, z: c.position.z, yaw: e.y, pitch: e.x }; });
