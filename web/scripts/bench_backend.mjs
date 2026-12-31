@@ -112,10 +112,27 @@ async function setupChaoticEra(v) {
   }
   window.__bench = { frame: () => T.renderFrame(v.f) };
 }
+
+// 人列計算機：六個錄影幀，加一組自由視角（非錄影頁：沒有景深，從面板的「陣中」位置以 1.7 m 眼高前進，fov 70°）。renderFrame 一律走電影鏡頭，因此改寫兩個後端共有的 shots.place 來擺自由視角的鏡頭；時間固定在全陣運算中
+const HUMAN_COMPUTER = recordScene('human_computer', [120, 720, 1650, 2760, 3000, 3500]);
+HUMAN_COMPUTER.views.free = { query: 'scene=human_computer', f: 3000, walk: 0.05 };
+HUMAN_COMPUTER.setup = (v) => {
+  const T = window.trisolaris;
+  if (!v.walk) { window.__bench = { frame: () => T.renderFrame(v.f) }; return; }
+  const { camera, shots } = T.debug, HALF = 3240, S = 1.2, x = -HALF + 2792 * S;   // index.js 的 ranks：四名士兵之間的格線交點
+  let n = 0;
+  shots.place = () => {
+    const k = v.walk * (n++ % 600) / Math.hypot(90 - x, 80 - 25 * S), z0 = HALF - 25 * S;
+    camera.position.set(x + (90 - x) * k, 1.7, z0 + (HALF - 80 - z0) * k);
+    camera.fov = 70; camera.updateProjectionMatrix();
+    camera.lookAt(90, 1.5, HALF - 80);
+  };
+  window.__bench = { frame: () => T.renderFrame(v.f) };
+};
 const SCENES = {
   simulator: { views: SIMULATOR, setup: setupSimulator },
   chaotic_era: { views: CHAOTIC_ERA, setup: setupChaoticEra },
-  human_computer: recordScene('human_computer', [300, 1200]),
+  human_computer: HUMAN_COMPUTER,
 };
 const scene = SCENES[opt.scene];
 if (!scene) throw new Error(`未知場景 ${opt.scene}（可用：${Object.keys(SCENES)}）`);

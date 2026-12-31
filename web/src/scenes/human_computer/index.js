@@ -4,12 +4,14 @@
 //
 // 時間：電影鏡頭時，場景時鐘 = (frame − 1) / 30，加法器、全陣啟動／鎖死／熱啟動與鏡頭依 shots.js 播放（可重現、可錄影）；
 //       自由視角時，時鐘照實際時間走，加法器與全陣狀態由面板與點選士兵操作。
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { shared, tex, texturesLoaded, hook } from '../../engine/shaderlib.js';
-import { makeComposer } from '../../engine/post.js';
+import { tex, texturesLoaded } from '../../engine/shaderlib.js';
+import { makePostGPU } from '../../engine/post_gpu.js';
 import { Player } from '../../engine/player.js';
-import { createArmy, gridHelpers, fixHaze, enableConservativeDepth, SHADOW_U, LOCAL_LIGHTS_U } from './army.js';
+import { createArmy, gridHelpers } from './army.js';
+import { HC_LIGHTS, HcMaterial, LOCAL_LIGHTS_U, SHADOW_U, setSun } from './materials_gpu.js';
+import { makeRenderAccum } from './accum_gpu.js';
 import { buildLayout, Sim } from './circuit.js';
 import { createCavalry, createClock } from './cavalry.js';
 import { createLabels } from './labels.js';
@@ -18,7 +20,7 @@ import { createSky, SUN, sunDirection, setDustTime, dustT, dustUniforms } from '
 import { createSmoke } from './smoke_hc.js';
 import { createHorizon } from './horizon.js';
 import { createGroundDetail } from './ground_detail.js';
-import { loadFigTex, figPlatformPatch } from './figtex.js';
+import { loadFigTex, figPlatform } from './figtex.js';
 import { weathering, setAnisotropy } from './weathering.js';
 import { FPS, DURATION, SCRIPT, SENSOR_H, arrayAt, createShots } from './shots.js';
 
@@ -47,9 +49,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // 照片天空（sky_hc.js）：空氣透視與環境光都由同一張照片產生，太陽不動，載入時算一次
   const sky = await createSky({ renderer, sunDir, sunColor });
   scene.add(...sky.objects);
-  shared.skyCube.value = sky.hazeCube;
   scene.environment = sky.environment;
-  shared.hazeLength.value = 10000;   // 晴朗的平原：亂紀元的 4 km 讓 6.5 km 見方的方陣從高空看整片發白
   // 遠景（horizon.js）：地面平面之外的丘陵、黃土塬與山脈，接到地平線
   scene.add(createHorizon({ sunDir, sunColor, sunLight, eSky: sky.eSky }));
   const sun = new THREE.DirectionalLight(new THREE.Color(...sunColor), sunLight);
@@ -58,13 +58,14 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // 欄杆要這個精度）。光空間 x 軸（水平、垂直於太陽方位）±80 m：鏡頭多半朝北看方陣，這一軸幾乎就是視線方向，
   // ±40 m 時長影在前方 ~70 m 處被貼圖邊界切斷（review hc-r3-fix Finding 2）。y 軸（沿太陽方位往上斜）±40 m 投到地面
   // 已是 ±107 m，維持不變，貼圖因此是 8192 × 4096（深度 + 顏色共 256 MiB，原 128 MiB；bench_hc 1080p 八個代表幀
-  // −0.2~+0.8 ms）。方陣內的邊緣淡出見 army.js 的 SHADOW_EDGE
+  // −0.2~+0.8 ms）。方陣內的邊緣淡出見 materials_gpu.js 的 SHADOW_FADE
   const SHADOW_RX = 80, SHADOW_RY = 40;
   sun.shadow.mapSize.set(8192, 4096);
   Object.assign(sun.shadow.camera, { left: -SHADOW_RX, right: SHADOW_RX, top: SHADOW_RY, bottom: -SHADOW_RY, near: 1, far: 800 });
   sun.shadow.bias = -0.0002;
-  sun.shadow.normalBias = 0.02;
+  sun.shadow.normalBias = 0;   // 沿頂點法線外推 2 cm 由 HcMaterial 做（three 的 WebGPU 版會用含細節擾動的法線）
   sun.shadow.radius = 2;
+  setSun(sun);
   scene.add(sun, sun.target);
 
   // ---------------------------------------------------------------- 電路區
@@ -90,31 +91,30 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // ---------------------------------------------------------------- 模型
   say('載入模型…');
-  const aniso = renderer.capabilities.getMaxAnisotropy();
+  const aniso = renderer.getMaxAnisotropy();
   // 地面貼圖只取顏色與法線（粗糙度由 groundSurf 依地面種類決定）
   const ph = (id) => ({ diff: tex(id, 'diff', aniso), nor: tex(id, 'nor_gl', aniso) });
   const [dirt, grass, mud, crack] = ['dirt', 'aerial_grass_rock', 'brown_mud_dry', 'dry_ground_01'].map(ph);
   const gltf = new GLTFLoader();
   const [soldierGlb, platformGlb, cavalryGlb, clockGlb, figTex] = await Promise.all(
     [...['soldier', 'platform', 'cavalry', 'clock'].map((k) => gltf.loadAsync(DIR + k + '.glb')), loadFigTex(aniso)]);
-  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, figTex, sunDir,
-    conservativeDepth: enableConservativeDepth(renderer) });
+  const army = createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, figTex, sunDir });
   const groundDetail = createGroundDetail({ army });
   scene.add(army.ground, army.near, army.far, groundDetail.group);
   const platformMeshes = [];
-  const hooked = new Set();
+  const mats = new Map();
   platformGlb.scene.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
-    if (!hooked.has(o.material)) {   // 空氣透視；人物材質另加照片材質（figtex.js），建築材質另加風化與各向異性濾波
-      hooked.add(o.material);
-      const fig = figPlatformPatch(o.material, figTex);
-      const wx = weathering(o.material.name, meta.levels.platform);
-      // 兩者都改 color／roughness 的 chunk：人物與建築材質名不可重疊（figtex.js PLATFORM_FIG、weathering.js WEATHER）
-      if (fig && wx) throw new Error(`platform.glb 的材質 ${o.material.name} 同時是人物與建築材質`);
-      if (wx) setAnisotropy(o.material, aniso);
-      hook(o.material, null, (s) => { if (fig) fig(s); fixHaze(s); if (wx) wx(s); }, 'hc-platform-' + o.material.name);
+    if (!mats.has(o.material)) {   // 空氣透視；人物材質另加照片材質（figtex.js），建築材質另加風化與各向異性濾波
+      const m = HcMaterial.from(o.material);
+      const fig = figPlatform(m, figTex), wx = weathering(m, meta.levels.platform);
+      // 兩者都改反照率與粗糙度：人物與建築材質名不可重疊（figtex.js PLATFORM_FIG、weathering.js WEATHER）
+      if (fig && wx) throw new Error(`platform.glb 的材質 ${m.name} 同時是人物與建築材質`);
+      if (wx) setAnisotropy(m, aniso);
+      mats.set(o.material, m);
     }
+    o.material = mats.get(o.material);
     o.geometry.computeBoundsTree();
     platformMeshes.push(o);
   });
@@ -141,7 +141,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   // ---------------------------------------------------------------- 後製、環境光
   const pr = renderer.getPixelRatio();
-  const { composer, lens, bloom, dof, renderAccum } = makeComposer(renderer, scene, camera, W * pr, H * pr, { dof: RECORD });
+  const post = makePostGPU(renderer, scene, camera, W * pr, H * pr, { dof: RECORD });
+  const { composer, lens, bloom, dof } = post;
   lens.uniforms.uAspect.value = W / H;
   renderer.toneMappingExposure = EXPOSURE;
   // bloom 只讓高光泛光：曝光後 ≥ 1.5（Blender Glare Fog Glow threshold 1.5）——太陽、逆光的沙塵、鼓樓燈火
@@ -149,9 +150,10 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   bloom.strength = 0.35;
   // 色散：Blender Lens Distortion dispersion 0.004（LensShader 的 0.006 對應 Blender 0.012）
   lens.uniforms.uDispersion.value = 0.002;
-  // 對比：近似 AgX Medium High Contrast（見 post.js）
+  // 對比：近似 AgX Medium High Contrast（見 post_gpu.js）
   lens.uniforms.uContrast.value = 1.26;
   const MB = RECORD ? Math.max(1, Math.round(+(params.get('mb') || 1))) : 1;
+  const renderAccum = post.renderAccum ?? makeRenderAccum(renderer, composer);
 
   // ---------------------------------------------------------------- 開場的暖色側逆光、鼓樓燈火
   // 秦始皇後方（南偏東；Blender 預覽 emperor_rim 的方位）的聚光燈，約 4000 K：勾出冕旒、華蓋流蘇、衛士長戈的
@@ -190,7 +192,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     scene.add(l);
     drumLights.push(l);
   }
-  // 局部光源的影響範圍（army.js LOCAL_LIGHTS_U）：範圍外的片段略過點光、聚光的迴圈。點光：以四盞的中心為球心，
+  HC_LIGHTS.setLights([sun, rim, fill, ...drumLights]);
+  // 局部光源的影響範圍（materials_gpu.js LOCAL_LIGHTS_U）：範圍外的片段略過點光、聚光的迴圈。點光：以四盞的中心為球心，
   // 半徑 = 中心到燈的距離 + cutoff 距離；聚光：燈的位置、cutoff 距離
   {
     const c = drumLights.reduce((a, l) => a.add(l.position), new THREE.Vector3()).multiplyScalar(1 / drumLights.length);
@@ -433,7 +436,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // 每幀取它們在視錐內的取樣點，由近到遠併入，直到併不進貼圖為止，再把中心移到「剛好全部蓋住」的最近處：預設中心
   // 已蓋住時不動，城樓上的近景（秦始皇、越肩）因此不變。取樣點：城樓、鼓樓用網格頂點（見 meshPoints；包圍盒太保守，
   // 金字塔形城樓的盒角是空的，近景會誤以為沒蓋住），近景窗口是實心的一層，用包圍盒的格點。
-  // 方陣內的物件（鼓樓、近景窗口）四周多留淡出的寬度（army.js 的 SHADOW_EDGE：x 10 m、y 5 m），城樓在方陣外、不淡出
+  // 方陣內的物件（鼓樓、近景窗口）四周多留淡出的寬度（materials_gpu.js 的 SHADOW_FADE：x 10 m、y 5 m），城樓在方陣外、不淡出
   const FADE_M = { x: 10, y: 5 };
   // 最近點比這更遠的物件不算：500 m 外的鼓樓（22 m 寬）在 1080p、50° 視角下只剩 ~40 px，陰影看不出來；
   // 不設上限時 3 km 外仍在視錐內的鼓樓會把觀台、主幹鏡頭的貼圖拉走

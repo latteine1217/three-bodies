@@ -1,9 +1,11 @@
 // 人列計算機的互動測試（需先開 vite dev server）：切自由視角、面板下令、準星點選輸入兵、在方陣中行走的碰撞。
 // 用法：node scripts/test_hc_interact.mjs
 import { chromium } from 'playwright';
+import { HC_GPU } from './test_hc_util.mjs';
 
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const page = await b.newPage({ viewport: { width: 1280, height: 720 } });
+await page.addInitScript(HC_GPU);
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
@@ -191,10 +193,10 @@ const centerPixel = async (farVisible) => {
     d.camera.lookAt(-100, 1.7, 3233.4);
   }, farVisible);
   return page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
-    d.composer.render();   // 同一個 task 內讀回，不需 preserveDrawingBuffer
+    const d = window.trisolaris.debug, gpu = window.__hc, sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
+    gpu.draw();   // 同一個 task 內讀回，不需 preserveDrawingBuffer
     const px = new Uint8Array(4);
-    gl.readPixels(Math.floor(sz.x / 2), Math.floor(sz.y / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gpu.read(Math.floor(sz.x / 2), Math.floor(sz.y / 2), 1, 1, px);
     r({ px: [...px.slice(0, 3)], size: [sz.x, sz.y] });
   }))));
 };
@@ -263,25 +265,16 @@ const zones = await page.evaluate(async () => {
   out.jsTrunk = trunk.filter(([i, j]) => d.grid.occupied(i, j)).length;
   out.jsBeside = beside.filter(([i, j]) => d.grid.occupied(i, j)).length;
   if (!d.army.probe) { out.err = 'army.probe 不存在'; return out; }
-  const pr = d.army.probe(d.renderer, [...trunk, ...beside]);
+  const pr = await d.army.probe(d.renderer, [...trunk, ...beside]);
   out.glTrunk = pr.slice(0, trunk.length).filter((x) => x.occ).length;
   out.glBeside = pr.slice(trunk.length).filter((x) => x.occ).length;
 
   // 部件貼圖：以 texelFetch 讀回 GPU 上的內容，與 components.js 的 MODULE_MAP 逐格比對
   const tex = d.army.U.uModMap?.value;
   if (tex) {
-    const mat = new T.ShaderMaterial({ uniforms: { m: { value: tex } },
-      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: 'uniform sampler2D m; void main() { gl_FragColor = vec4(texelFetch(m, ivec2(gl_FragCoord.xy), 0).r, 0.0, 0.0, 1.0); }' });
-    const quad = new T.Mesh(new T.PlaneGeometry(2, 2), mat);
-    quad.frustumCulled = false;
-    const rt = new T.WebGLRenderTarget(C.GRID, C.GRID);
-    d.renderer.setRenderTarget(rt);
-    d.renderer.render(quad, new T.OrthographicCamera());
-    const px = new Uint8Array(C.GRID * C.GRID * 4);
-    d.renderer.readRenderTargetPixels(rt, 0, 0, C.GRID, C.GRID, px);
-    d.renderer.setRenderTarget(null);
-    out.modMismatch = [...C.MODULE_MAP].filter((v, k) => px[k * 4] !== v).length;
+    const { textureLoad, vec4, float, ivec2, screenCoordinate, uint } = T.TSL;
+    const px = await window.__hc.quad(vec4(float(textureLoad(tex, ivec2(screenCoordinate.xy)).r), 0, 0, 1), C.GRID, C.GRID);
+    out.modMismatch = [...C.MODULE_MAP].filter((v, k) => Math.round(px[((C.GRID - 1 - Math.floor(k / C.GRID)) * C.GRID + k % C.GRID) * 4] * 255) !== v).length;
   }
 
   // 各部件的士兵：在該部件第一塊分區內以固定步距取有人的格子
@@ -294,20 +287,20 @@ const zones = await page.evaluate(async () => {
     }
     return cells;
   };
-  const look = (key, n, at) => d.army.probe(d.renderer, cellsOf(key, n), at);
+  const look = async (key, n, at) => d.army.probe(d.renderer, cellsOf(key, n), at);
   const RUN = { time: 100, start: 40 };   // 啟動後 60 s（啟動波 ~12 s 內走遍全陣）
   // 舉旗：> 0.8（軍陣微擾讓 35% 的人只舉到 0.85，見 army.js cellPattern；放下與換旗中 < 0.5）
   const raised = (x) => Math.max(...x.fl) > 0.8;
   const flagColor = (x) => (x.fl[0] > x.fl[1] ? x.c0 : x.c1).map((v) => v.toFixed(2)).join(',');
   const W = d.army.U.uWhite.value.toArray().map((v) => v.toFixed(2)).join(','), B = d.army.U.uBlack.value.toArray().map((v) => v.toFixed(2)).join(',');
-  const ram = look('ram', 200, RUN);
+  const ram = await look('ram', 200, RUN);
   out.ramColors = new Set(ram.filter(raised).map(flagColor)).size;
   out.ramRaised = ram.filter(raised).length;
-  out.ramStandby = Math.max(...look('ram', 50, { time: 100, start: 1e9 }).map((x) => Math.max(...x.fl)));
-  const disk = look('disk', 50, RUN);
+  out.ramStandby = Math.max(...(await look('ram', 50, { time: 100, start: 1e9 })).map((x) => Math.max(...x.fl)));
+  const disk = await look('disk', 50, RUN);
   out.diskScribes = disk.filter((x) => x.kind === 2 && Math.max(...x.fl) === 0 && x.act > 0).length;
   out.diskN = disk.length;
-  out.spareMax = Math.max(...look('spare', 50, RUN).map((x) => Math.max(...x.fl)));
+  out.spareMax = Math.max(...(await look('spare', 50, RUN)).map((x) => Math.max(...x.fl)));
   // 顯示陣列＝點陣螢幕（army.js displayLook／screenPix；hc-look-color）。螢幕座標 = 格 (i, j)。
   // 自檢（啟動後 12~24 s）：上半屏外框（x 150..5250、y 370..530，框寬 16 格、內縮 30 格開始填）裡的進度條，未完成的一段舉玄黑旗，
   // 翻成舊帛色到 x = 180 + 5040·(T − 12) / 10；下半屏「LOAD」字樣（左下角 (930, 60)、一點 36 格）。原著是綠色大旗，依使用者要求改色（hc-v8-assets）。
@@ -317,18 +310,19 @@ const zones = await page.evaluate(async () => {
   const black = (c) => col(c) === B;
   const lit = (x) => x.kind === 1 && x.fl[0] > 0.95;
   const grid = (x0, x1, y0, y1, n) => { const c = []; for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) c.push([Math.round(x0 + (x1 - x0) * (a + 0.5) / n), Math.round(y0 + (y1 - y0) * (b + 0.5) / n)]); return c.filter(([i, j]) => d.grid.occupied(i, j)); };
-  const P = (cells, at) => d.army.probe(d.renderer, cells, at);
+  const P = async (cells, at) => d.army.probe(d.renderer, cells, at);
   const barRow = grid(200, 5200, 420, 480, 15).slice(0, 256);   // 條內，沿 x 均勻
-  const fill = [14, 17, 20].map((T) => P(barRow, { time: 40 + T, start: 40 }).filter((x) => lit(x) && linen(x.c0)).length);
+  const fill = [];
+  for (const T of [14, 17, 20]) fill.push((await P(barRow, { time: 40 + T, start: 40 })).filter((x) => lit(x) && linen(x.c0)).length);
   out.barFill = fill; out.barN = barRow.length;
   const at17 = { time: 57, start: 40 }, front = 180 + 5040 * 0.5;
-  const ahead = P(grid(front + 100, 5200, 420, 480, 12), at17), behind = P(grid(200, front - 100, 420, 480, 12), at17);
+  const ahead = await P(grid(front + 100, 5200, 420, 480, 12), at17), behind = await P(grid(200, front - 100, 420, 480, 12), at17);
   out.barBehindOk = behind.filter((x) => lit(x) && linen(x.c0)).length; out.barBehind = behind.length;
   out.barAheadOk = ahead.filter((x) => lit(x) && black(x.c0)).length; out.barAhead = ahead.length;
-  const gap = P(grid(200, 5200, 388, 398, 12), at17);   // 框與條之間 y 386..400
+  const gap = await P(grid(200, 5200, 388, 398, 12), at17);   // 框與條之間 y 386..400
   out.gapOk = gap.filter((x) => x.fl[0] < 0.05).length; out.gapN = gap.length;
   // 字樣 L 的豎筆（x 930..966、y 60..240）舉旗；L 右側的空白（x 970..1000、y 100..235）與字外的下半屏（x 1700..2300）放下
-  const Lstem = P(grid(934, 962, 66, 234, 8), at17), Lgap = P(grid(970, 998, 100, 234, 6), at17), blank = P(grid(1700, 2300, 30, 280, 10), at17);
+  const Lstem = await P(grid(934, 962, 66, 234, 8), at17), Lgap = await P(grid(970, 998, 100, 234, 6), at17), blank = await P(grid(1700, 2300, 30, 280, 10), at17);
   out.lStem = Lstem.filter(lit).length; out.lStemN = Lstem.length;
   out.lGap = Lgap.filter((x) => x.fl[0] < 0.05).length + blank.filter((x) => x.fl[0] < 0.05).length; out.lGapN = Lgap.length + blank.length;
   // 警報（原著「显示阵列中出现了闪动的红色」）：亮相（0.3 s 後）「ERROR」的 E 豎筆（x mod 1100 ∈ [120, 164)、
@@ -336,21 +330,21 @@ const zones = await page.evaluate(async () => {
   const ePix = grid(1230, 1260, 350, 550, 8), field = grid(1030, 1090, 320, 590, 6).concat(grid(460, 660, 20, 280, 8));   // 兩處都在字串之間的空隙
   const on = { ...RUN, alarm: RUN.time - 0.3 }, off = { ...RUN, alarm: RUN.time - 0.75 };
   const isRed = (x) => x.fl[0] > 0.9 && x.c0[0] > 4 * x.c0[1] && x.c0[0] > 4 * x.c0[2];
-  out.alarmField = P(field, on).filter((x) => x.fl[0] > 0.9 && black(x.c0)).length; out.alarmN = field.length;
-  out.alarmRed = P(ePix, on).filter(isRed).length; out.alarmRedN = ePix.length;
-  out.alarmOff = P(field.concat(ePix), off).filter((x) => x.fl[0] < 0.05).length;
+  out.alarmField = (await P(field, on)).filter((x) => x.fl[0] > 0.9 && black(x.c0)).length; out.alarmN = field.length;
+  out.alarmRed = (await P(ePix, on)).filter(isRed).length; out.alarmRedN = ePix.length;
+  out.alarmOff = (await P(field.concat(ePix), off)).filter((x) => x.fl[0] < 0.05).length;
   // 差分插件：舉起的旗只有左白右黑；唯讀記憶體：啟動後圖樣固定
-  const diff = look('plugin_diff', 100, RUN).filter(raised);
+  const diff = (await look('plugin_diff', 100, RUN)).filter(raised);
   out.diffBW = diff.filter((x) => (x.fl[0] > x.fl[1] ? col(x.c0) === W : col(x.c1) === B)).length;
   out.diffN = diff.length;
-  const rom0 = look('rom', 100, RUN), rom1 = look('rom', 100, { time: 130, start: 40 });
+  const rom0 = await look('rom', 100, RUN), rom1 = await look('rom', 100, { time: 130, start: 40 });
   out.romSame = rom0.filter((x, k) => x.fl.join() === rom1[k].fl.join() && raised(x)).length;
   return out;
 });
 check(zones.jsTrunk === 0 && zones.glTrunk === 0,
-  `總線主幹 ${zones.trunkN} 格沒有步兵（JS grid.occupied 有人 ${zones.jsTrunk}、GLSL occupied 有人 ${zones.glTrunk ?? zones.err}）`);
+  `總線主幹 ${zones.trunkN} 格沒有步兵（JS grid.occupied 有人 ${zones.jsTrunk}、WGSL occupied 有人 ${zones.glTrunk ?? zones.err}）`);
 check(zones.jsBeside === zones.besideN && zones.glBeside === zones.besideN,
-  `主幹兩側 ${zones.besideN} 個部件格有人（JS ${zones.jsBeside}、GLSL ${zones.glBeside ?? zones.err}）`);
+  `主幹兩側 ${zones.besideN} 個部件格有人（JS ${zones.jsBeside}、WGSL ${zones.glBeside ?? zones.err}）`);
 check(zones.modMismatch === 0, `部件貼圖讀回與 components.js 的 MODULE_MAP 一致（不符 ${zones.modMismatch ?? '貼圖不存在'} / 324 格）`);
 check(zones.ramColors >= 5 && zones.ramRaised > 150, `內存舉旗 ${zones.ramRaised}/200 人、${zones.ramColors} 種旗色（至少 5 種；原著「多種顏色的旗幟」）`);
 check(zones.ramStandby === 0, `全陣啟動前內存的旗子全部放下（最大舉起程度 ${zones.ramStandby}）`);
@@ -479,7 +473,7 @@ const dispPop = await page.evaluate(async () => {
     const i = 20 + ((k * 7919) % 5360), j = 20 + ((k * 104729) % 560);
     if (d.grid.occupied(i, j) && C.componentAt(i, j) === C.ID.display) cells.push([i, j]);
   }
-  const a = d.army.probe(d.renderer, cells, { time: 63.98, start: 40 }), b = d.army.probe(d.renderer, cells, { time: 64.02, start: 40 });
+  const a = await d.army.probe(d.renderer, cells, { time: 63.98, start: 40 }), b = await d.army.probe(d.renderer, cells, { time: 64.02, start: 40 });
   return { n: cells.length, maxD: Math.max(...a.map((x, k) => Math.abs(x.fl[0] - b[k].fl[0]) + Math.abs(x.fl[1] - b[k].fl[1]))) };
 });
 check(dispPop.n > 50 && dispPop.maxD < 0.15, `顯示陣列 T = 24 s 前後 0.04 s 旗子變化最大 ${dispPop.maxD.toFixed(3)}（${dispPop.n} 名，< 0.15）`);
@@ -535,12 +529,11 @@ await sleep(300);
 check(!(await page.evaluate(() => document.body.classList.contains('free'))), '勾選部件標籤後按 C 切回電影鏡頭');
 
 console.log('=== 第三輪 review（近景士兵）===');
-// 8 / 3：以 GPU 直接執行 army.js 的 hcDetail（原始碼取自 ?raw），在指定的局部座標取樣顏色與高度
+// 8 / 3：以 GPU 直接執行 army_wgsl.js 的 hcDetail，在指定的局部座標取樣顏色與高度
 const det = await page.evaluate(async () => {
   const d = window.trisolaris.debug, THREE = d.THREE, U = d.army.U;
-  const src = (await import('/src/scenes/human_computer/army.js?raw')).default;
-  const glsl = (name) => src.split(`const ${name} = /* glsl */ \``)[1].split('\n`;')[0];
-  const DETAIL = glsl('COLLAR_DEF') + '\n' + glsl('DETAIL');   // 領色的宣告在 DETAIL 之外，與場景用同一份
+  const { COLLAR_DEF, DETAIL, NOISE } = await import('/src/scenes/human_computer/army_wgsl.js');   // 領色的宣告在 DETAIL 之外，與場景用同一份
+  const { chunk, entry, namedArray } = await import('/src/scenes/human_computer/wgsl_util.js');
   const pts = [];   // [p, info(part, aSide, kind, w), fw]
   const body = (part) => [part, 0, 0, 7.3];
   const back = (y, r, part) => {   // 背後中線兩側（方位角 ±(π − 1e-5)）
@@ -556,24 +549,14 @@ const det = await page.evaluate(async () => {
   // 像素足跡 1.2 cm：細節剛好全部淡出，1.2 cm 寬的綴繩恰好蓋滿一個像素
   pts.push([[0, 1.216, 0.2], body(2), 0.012], [[0, 1.19, 0.2], body(2), 0.012]);   // 綴繩、甲片
   const N = pts.length;
-  const mat = new THREE.ShaderMaterial({
-    uniforms: { uPalette: U.uPalette, uRough: U.uRough, uP: { value: pts.map((q) => new THREE.Vector3(...q[0])) },
-      uI: { value: pts.map((q) => new THREE.Vector4(...q[1])) }, uFw: { value: pts.map((q) => q[2]) } },
-    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
-    fragmentShader: `uniform vec3 uPalette[${U.uPalette.value.length}];\nuniform float uRough[${U.uRough.value.length}];
-      uniform vec3 uP[${N}];\nuniform vec4 uI[${N}];\nuniform float uFw[${N}];\n${DETAIL}
-      void main() { int k = int(gl_FragCoord.x); vec3 alb = vec3(0.5); float r = 0.5;
-        float h = hcDetail(uP[k], uI[k], alb, r, uFw[k]); gl_FragColor = vec4(alb, h * 1000.0); }`,
-  });
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
-  const rt = new THREE.WebGLRenderTarget(N, 1, { type: THREE.FloatType });
-  const prev = d.renderer.getRenderTarget();
-  d.renderer.setRenderTarget(rt);
-  d.renderer.render(quad, new THREE.OrthographicCamera());
-  const px = new Float32Array(N * 4);
-  d.renderer.readRenderTargetPixels(rt, 0, 0, N, 1, px);
-  d.renderer.setRenderTarget(prev);
-  rt.dispose(); mat.dispose();
+  const lib = chunk(NOISE + COLLAR_DEF + '\n' + DETAIL, [U.uPalette.node, U.uRough.node]);
+  const run = entry(`fn detailProbe(frag: vec2f) -> vec4f {
+    let k = i32(frag.x); var alb = vec3f(0.5); var r = 0.5;
+    let h = hcDetail(uP.value[k].xyz, uI.value[k], &alb, &r, uFw.value[k].x);
+    return vec4f(alb, h * 1000.0);
+  }`, [lib, namedArray('uP', pts.map((q) => new THREE.Vector3(...q[0])), 'vec3'), namedArray('uI', pts.map((q) => new THREE.Vector4(...q[1])), 'vec4'),
+    namedArray('uFw', pts.map((q) => q[2]), 'float')]);
+  const px = await window.__hc.quad(run({ frag: THREE.TSL.screenCoordinate.xy }), N, 1);
   const at = (k) => [...px.slice(4 * k, 4 * k + 4)];
   let seam = 0;
   for (let k = 0; k < nSeam; k++) { const a = at(2 * k), b = at(2 * k + 1); seam = Math.max(seam, ...a.map((v, c) => Math.abs(v - b[c]))); }
@@ -589,12 +572,12 @@ check(det.cord < 0.02 && det.plate < 1e-4, `細節淡出後胸甲仍有朱紅綴
 
 // 3：H／LOD0 的交接。鏡頭固定，只改變決定 LOD 的鏡頭（army.update 的參數），兩張圖的差就是 LOD 造成的跳變
 const lod = await page.evaluate(() => {
-  const d = window.trisolaris.debug, cam = d.camera, gl = d.renderer.getContext(), U = d.army.U;
+  const d = window.trisolaris.debug, cam = d.camera, gpu = window.__hc, U = d.army.U;
   d.player.disable();
-  const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, T = 30;
+  const W = gpu.width, H = gpu.height, T = 30;
   const pixAng = 2 * Math.tan(cam.fov * Math.PI / 360) / H, lodCam = cam.clone();
   const set = (c, p, at) => { c.position.set(...p); c.lookAt(...at); c.updateMatrixWorld(); };
-  const grab = () => { d.composer.render(); const px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+  const grab = () => { gpu.draw(); const px = new Uint8Array(W * H * 4); gpu.read(0, 0, W, H, px); return px; };
   const shot = (p, at, lp = p) => { set(cam, p, at); set(lodCam, lp, at); d.army.update(lodCam, T, pixAng); return grab(); };
   const diff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4)
     if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > 25) n++; return n; };

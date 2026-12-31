@@ -5,6 +5,6 @@ export const SCENES = [
     load: () => import('./simulator/index.js') },
   ...(__WITH_CHAOTIC_ERA__ ? [{ id: 'chaotic_era', backend: 'webgpu', title: '三體遊戲・亂紀元', desc: '站在三體星地表，看三顆太陽不規則升落、巨日灼燒、飛星冰封（電影分鏡版）。',
     load: () => import('./chaotic_era/index.js') }] : []),
-  ...(__WITH_HUMAN_COMPUTER__ ? [{ id: 'human_computer', backend: 'webgl', title: '三體遊戲・人列計算機', desc: '秦始皇的三千萬大軍以黑白旗組成計算機：站上觀陣台、走進方陣，親手對加法器下令。',
+  ...(__WITH_HUMAN_COMPUTER__ ? [{ id: 'human_computer', backend: 'webgpu', title: '三體遊戲・人列計算機', desc: '秦始皇的三千萬大軍以黑白旗組成計算機：站上觀陣台、走進方陣，親手對加法器下令。',
     load: () => import('./human_computer/index.js') }] : []),
 ];

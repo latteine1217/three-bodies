@@ -4,6 +4,7 @@
 //   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire、look（省略時全部執行；bloom 測 engine/post.js，用 chaotic_era）
 //   look：電影感升級（黃昏斜光、開場側逆光、沙塵、鼓樓燈火、bloom 門檻與色散、錄影景深與運動模糊）各效果「沒開／開錯」
 import { chromium } from 'playwright';
+import { HC_GPU } from './test_hc_util.mjs';
 import { arrayAt } from '../src/scenes/human_computer/shots.js';
 
 const URL0 = (process.env.HC_URL ?? 'http://localhost:5173/').replace(/\/?$/, '/');
@@ -19,11 +20,12 @@ const watch = (page) => {
 };
 const ready = (page) => page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 180000 });
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ARGS });
+const newContext = async (opt) => { const c = await browser.newContext(opt); await c.addInitScript(HC_GPU); return c; };
 
 // 自由視角頁：鏡頭由測試直接擺放，shell 每幀呼叫 update（陰影、近景窗口跟著鏡頭）；
 // frame() 等兩個 animation frame 後在同一個 task 內重算並讀回（不需 preserveDrawingBuffer）
 async function freePage(w, h) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+  const ctx = await newContext({ viewport: { width: w, height: h } });
   const page = await ctx.newPage();
   watch(page);
   await page.goto(`${URL0}?scene=human_computer`);
@@ -43,7 +45,7 @@ async function freePage(w, h) {
 
 // 錄影頁（record 模式）：renderFrame(f) 依鏡頭腳本擺放鏡頭並算圖
 async function recordPage(w, h) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+  const ctx = await newContext({ viewport: { width: w, height: h } });
   const page = await ctx.newPage();
   watch(page);
   await page.goto(`${URL0}?scene=human_computer&record&w=${w}&h=${h}`);
@@ -130,11 +132,11 @@ if (run('shadowedge')) {
   // 照分鏡取幀攔不到貼圖切斷（review hc-v8-camera Finding 1）。
   // 2026-12-29 量：index.js 退回 ±40 × ±40 m、4096² 時 1170、2850、1650 各差 3、39、33 px，現行都是 0 px
   // 參考：光空間 ±160 m × ±60 m、texel 尺寸相同（16384 × 6144）的陰影貼圖，畫面內的陰影不會碰到它的邊界。
-  // 受測：場景本身的貼圖，關閉方陣內的邊緣淡出（army.js 的 SHADOW_U，經 debug 取得），只看貼圖範圍；相差 > 15/255 的像素應 ≤ 10
+  // 受測：場景本身的貼圖，關閉方陣內的邊緣淡出（materials_gpu.js 的 SHADOW_U，經 debug 取得），只看貼圖範圍；相差 > 15/255 的像素應 ≤ 10
   // （修前 ±40 m 時為 175、17、1300：走道與主幹上的長影、騎兵與鼓樓的影子在貼圖邊界切斷）
   const { ctx, page } = await recordPage(960, 540);
   const r = await page.evaluate(() => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const d = window.trisolaris.debug, gpu = window.__hc;
     const SHADOW_U = d.SHADOW_U ?? { uHcArmyHalf: { value: 0 } };   // 修正前的版本沒有淡出
     let sun = null;
     d.scene.traverse((o) => { if (o.isDirectionalLight && o.castShadow) sun = o; });
@@ -144,8 +146,6 @@ if (run('shadowedge')) {
       Object.assign(sc, { left: -rx, right: rx, top: ry, bottom: -ry });
       sc.updateProjectionMatrix();
       sun.shadow.mapSize.set(Math.round(2 * rx / texel), Math.round(2 * ry / texel));
-      sun.shadow.map?.dispose();
-      sun.shadow.map = null;
     };
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
     const place = d.shots.place;
@@ -159,7 +159,7 @@ if (run('shadowedge')) {
       d.shots.place = place;
       d.dust.uDustSigma.value = sigma;
       const px = new Uint8Array(sz.x * sz.y * 4);
-      gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gpu.read(0, 0, sz.x, sz.y, px);
       return px;
     };
     const half = SHADOW_U.uHcArmyHalf.value;
@@ -195,22 +195,17 @@ if (run('determinism')) {
   const ORDER = { first: [2760, 2390, 230, 540, 720], second: [230, 540, 720, 2390, 2760] };
   // permute：載入後依 material.id 的相反順序重建 platform.glb／clock.glb 的材質（clone 取得新的 id），所有材質對的
   // id 先後都翻轉，等於最壞情況的非同步載入順序（自然載入約 1/6 的機率翻轉，見 review Finding 1；只靠重開頁面碰運氣
-  // 的測試在修正前也常通過）。材質內容（貼圖、參數、著色器 hook）不變，畫面只可能因繪製順序而改變
+  // 的測試在修正前也常通過）。材質內容（貼圖、參數、節點）不變，畫面只可能因繪製順序而改變
   const grab = async (permute, order) => {
     const { ctx, page } = await recordPage(1920, 1080);
     const out = await page.evaluate(({ frames, order, permute }) => {
-      const d = window.trisolaris.debug, gl = d.renderer.getContext();
+      const d = window.trisolaris.debug, gpu = window.__hc;
       const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
       const meshes = [];
       d.scene.traverse((o) => { if (o.isMesh && /^(Platform|Clock)/.test(o.name)) meshes.push(o); });
       if (permute) {
         const mats = [...new Set(meshes.map((o) => o.material))].sort((x, y) => y.id - x.id);
-        const map = new Map(mats.map((m) => {
-          const c = m.clone();
-          c.onBeforeCompile = m.onBeforeCompile;
-          c.customProgramCacheKey = m.customProgramCacheKey;
-          return [m, c];
-        }));
+        const map = new Map(mats.map((m) => [m, m.clone()]));
         for (const o of meshes) o.material = map.get(o.material);
       }
       const ids = {};
@@ -219,7 +214,7 @@ if (run('determinism')) {
       const byFrame = {};
       for (const f of order) {
         window.trisolaris.renderFrame(f);
-        gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);   // 同一個 task 內讀回
+        gpu.read(0, 0, sz.x, sz.y, px);   // 同一個 task 內讀回
         let s = '';
         for (let k = 0; k < px.length; k += 0x8000) s += String.fromCharCode.apply(null, px.subarray(k, k + 0x8000));
         byFrame[f] = btoa(s);
@@ -251,15 +246,15 @@ if (run('lod')) {
   // 內存部件 (5, 5) 的中央（模組 300 格的第 150 格），四周 100 m 內都是士兵
   const T = [-3240 + 1650.5 * 1.2, 1.0, 3240 - 1650.5 * 1.2];
   const res = await page.evaluate(async ({ T }) => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const d = window.trisolaris.debug, gpu = window.__hc;
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
     // 中央 240 × 160（CSS 像素）區域的平均 RGB
     const W = Math.round(240 * sz.x / 1280), H = Math.round(160 * sz.y / 720);
     const px = new Uint8Array(W * H * 4);
     const mean = () => {
-      d.composer.render();
-      gl.readPixels((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gpu.draw();
+      gpu.read((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, px);
       const m = [0, 0, 0];
       for (let k = 0; k < W * H; k++) for (let c = 0; c < 3; c++) m[c] += px[k * 4 + c];
       return m.map((v) => v / (W * H));
@@ -304,13 +299,13 @@ if (run('lod')) {
   // 全陣停止後（自由視角 start 5、stop 15、t 30）旗子都已放下，體積模式的旗影應與待命時相同（review hc-look-light 第 4 項：
   // 修前停止後仍扣滿旗影，vol/geo 比待命低 20~25%）。以 vol / geo 在兩種狀態的比值比較
   const stop = await page.evaluate(async ({ T }) => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const d = window.trisolaris.debug, gpu = window.__hc;
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
     const W = Math.round(240 * sz.x / 1280), H = Math.round(160 * sz.y / 720), px = new Uint8Array(W * H * 4);
     const lum = () => {
-      d.composer.render();
-      gl.readPixels((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gpu.draw();
+      gpu.read((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, px);
       let m = 0;
       for (let k = 0; k < W * H; k++) m += 0.2126 * px[k * 4] + 0.7152 * px[k * 4 + 1] + 0.0722 * px[k * 4 + 2];
       return m / (W * H);
@@ -354,42 +349,40 @@ if (run('horizon')) {
   const { ctx, page } = await freePage(640, 360);
   // 1. 遠景片段著色器還原的地形高度 h：地面平面邊緣（內圈 h = 0、往外 163 m 才到第二圈）應為 0。以 horizon 自己的
   //    著色器（只把輸出換成 h）從正上方正交投影算到浮點貼圖，取北緣中點與東北角各 100 m 見方（修前 70.6 m、141.3 m）
-  const hz = await page.evaluate(() => {
+  const hz = await page.evaluate(async () => {
     const d = window.trisolaris.debug, T = d.THREE, R = d.renderer;
     let src = null;
     d.scene.traverse((o) => { if (o.name === 'Horizon') src = o; });
-    const frag = src.material.fragmentShader.replace(/gl_FragColor = vec4\(c, 1\.0\);/, 'gl_FragColor = vec4(h, 0.0, 0.0, 1.0);');
-    if (frag === src.material.fragmentShader) return { err: '找不到 horizon 片段著色器的輸出行' };
-    const mat = new T.ShaderMaterial({ uniforms: src.material.uniforms, vertexShader: src.material.vertexShader, fragmentShader: frag,
-      depthTest: false, depthWrite: false });
+    const { priv } = await import('/src/scenes/human_computer/wgsl_util.js');
+    const mat = new T.NodeMaterial();
+    mat.vertexNode = src.material.vertexNode;
+    mat.fragmentNode = T.TSL.vec4(priv(src.material.fragmentNode, 'hzH', 'float'), 0, 0, 1);
+    mat.depthTest = mat.depthWrite = false;
     const mesh = new T.Mesh(src.geometry, mat);
     mesh.frustumCulled = false;
     const sc = new T.Scene().add(mesh);
-    const N = 32, rt = new T.WebGLRenderTarget(N, N, { type: T.FloatType });
+    const N = 32, rt = window.__hc.target(N, N);
     const cam = new T.OrthographicCamera(-50, 50, 50, -50, 1, 10000);
     const prevRt = R.getRenderTarget(), prevC = R.getClearColor(new T.Color()), prevA = R.getClearAlpha();
-    const at = (x, z) => {
+    const at = async (x, z) => {
       cam.position.set(x, 3000, z);
       cam.up.set(0, 0, -1);
       cam.lookAt(x, 0, z);
       cam.updateMatrixWorld();
       R.setRenderTarget(rt);
       R.setClearColor(0, 0);
-      R.clear();
       R.render(sc, cam);
-      const px = new Float32Array(N * N * 4);
-      R.readRenderTargetPixels(rt, 0, 0, N, N, px);
+      const px = await window.__hc.readTarget(rt, 0, 0, N, N);
       let n = 0, maxAbs = 0;
       for (let k = 0; k < N * N; k++) if (px[k * 4 + 3] > 0.5) { n++; maxAbs = Math.max(maxAbs, Math.abs(px[k * 4])); }
       return { n, maxAbs };
     };
-    const out = { mid: at(0, -30050), corner: at(30050, -30050) };
+    const out = { mid: await at(0, -30050), corner: await at(30050, -30050) };
     R.setRenderTarget(prevRt); R.setClearColor(prevC, prevA);
     rt.dispose(); mat.dispose();
     return out;
   });
-  if (hz.err) check(false, hz.err);
-  else for (const [k, name] of [['mid', '北緣中點'], ['corner', '東北角']])
+  for (const [k, name] of [['mid', '北緣中點'], ['corner', '東北角']])
     check(hz[k].n > 100 && hz[k].maxAbs < 0.5, `${name}外 100 m 見方（${hz[k].n} px）的地形高度 h 最大 ${hz[k].maxAbs.toFixed(2)} m（應為 0，< 0.5 m）`);
   // 2. 遠平面涵蓋整個地面平面：從一側邊緣看對角最遠 60·√2 km（修前 60 km，遠望對角時切出一道 22/255 的邊）
   const far = await page.evaluate(() => window.trisolaris.debug.camera.far);
@@ -436,20 +429,20 @@ if (run('bloom')) {
   const F = 2500, W = 1280, H = 720;
   // 讀回幀 F：bloomOn 決定先以 bloom 開啟算一次（緩衝留下巨日輝光）；最後一次算圖時 bloom 停用與否由 bloomFinal 決定
   const grab = async (warm, bloomFinal) => {
-    const ctx = await browser.newContext({ viewport: { width: W, height: H } });
+    const ctx = await newContext({ viewport: { width: W, height: H } });
     const page = await ctx.newPage();
     watch(page);
     await page.goto(`${URL0}?scene=chaotic_era&record&w=${W}&h=${H}`);
     await ready(page);
     const s = await page.evaluate(({ F, warm, bloomFinal }) => {
-      const d = window.trisolaris.debug, gl = d.renderer.getContext();
-      const bloom = d.composer.passes.find((p) => p.constructor.name === 'UnrealBloomPass');
+      const d = window.trisolaris.debug, gpu = window.__hc;
+      const bloom = d.bloom ?? d.composer.passes.find((p) => p.constructor.name === 'UnrealBloomPass');
       if (warm) { bloom.enabled = true; window.trisolaris.renderFrame(F); }
       bloom.enabled = bloomFinal;
       window.trisolaris.renderFrame(F);
       const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
       const px = new Uint8Array(sz.x * sz.y * 4);
-      gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gpu.read(0, 0, sz.x, sz.y, px);
       let s = '';
       for (let k = 0; k < px.length; k += 0x8000) s += String.fromCharCode.apply(null, px.subarray(k, k + 0x8000));
       return btoa(s);
@@ -478,22 +471,22 @@ if (run('bloom')) {
 // 其餘部件（含原著沒有的快取、插件、浮點協處理器）與騎兵只能黑白
 if (run('bwflags')) {
   console.log('=== 旗色依原著：內存有彩色旗、顯示陣列只有警報是紅的，其餘部件與騎兵只能黑白（hc-flags-novel、hc-v8-assets）===');
-  // 1. 靜態：army.js 的 GLSL 在內存（colorFlags）與顯示陣列（displayLook）兩個函式以外，只把 uWhite、uBlack 指定給旗色
-  //    L.c0、L.c1（遠景 DDA、近景、高細節層共用這套 GLSL，旗色全由這兩個欄位決定）；colorFlags 只在 Z_RAM 分支呼叫；
+  // 1. 靜態：army_wgsl.js 的 WGSL 在內存（colorFlags）與顯示陣列（displayLook）兩個函式以外，只把 uWhite、uBlack 指定給旗色
+  //    L.c0、L.c1（遠景 DDA、近景、高細節層共用這套 WGSL，旗色全由這兩個欄位決定）；colorFlags 只在 Z_RAM 分支呼叫；
   //    騎兵小旗（_part 10）用黑旗色，不依總線上色
   const fs = await import('node:fs');
   const src = (f) => fs.readFileSync(new URL(`../src/scenes/human_computer/${f}`, import.meta.url), 'utf8');
-  const armySrc = src('army.js'), cavSrc = src('cavalry.js');
-  const outside = armySrc.replace(/\nvoid (colorFlags|displayLook)\([^)]*\) \{[\s\S]*?\n\}\n/g, '\n');
-  const bad = [...outside.matchAll(/\bL\.c[01]\s*=\s*([^;]+);/g)].map((m) => m[1].trim()).filter((v) => !/^u(White|Black)$/.test(v));
-  const ctor = [...armySrc.matchAll(/\bLook\(vec2\(0\.0\),\s*(\w+),\s*(\w+),/g)].filter((m) => m[1] !== 'uWhite' || m[2] !== 'uBlack');
-  // 每個 colorFlags( 呼叫所在的分支 = 它之前最近的 `type == Z_…`
-  const cfCalls = [...outside.matchAll(/\bcolorFlags\(/g)].map((m) => [...outside.slice(0, m.index).matchAll(/type == (Z_\w+)/g)].pop()?.[1] ?? '?');
+  const armySrc = src('army_wgsl.js'), cavSrc = src('cavalry.js');
+  const outside = armySrc.replace(/\nfn (colorFlags|displayLook)\([^)]*\) \{[\s\S]*?\n\}\n/g, '\n');
+  const bad = [...outside.matchAll(/\bL\.c[01]\s*=\s*([^;]+);/g)].map((m) => m[1].trim()).filter((v) => !/^render\.u(White|Black)$/.test(v));
+  const ctor = [...armySrc.matchAll(/\bLook\(vec2f\(0\.0\),\s*([\w.]+),\s*([\w.]+),/g)].filter((m) => m[1] !== 'render.uWhite' || m[2] !== 'render.uBlack');
+  // 每個 colorFlags( 呼叫所在的分支 = 它之前最近的 `typ == Z_…`
+  const cfCalls = [...outside.matchAll(/\bcolorFlags\(/g)].map((m) => [...outside.slice(0, m.index).matchAll(/typ == (Z_\w+)/g)].pop()?.[1] ?? '?');
   const cfOk = cfCalls.length > 0 && cfCalls.every((z) => z === 'Z_RAM');
-  check(bad.length === 0 && ctor.length === 0, `army.js 在 colorFlags、displayLook 以外指定給 L.c0／L.c1 的值只有 uWhite、uBlack`
+  check(bad.length === 0 && ctor.length === 0, `army_wgsl.js 在 colorFlags、displayLook 以外指定給 L.c0／L.c1 的值只有 uWhite、uBlack`
     + `（其他：${[...new Set(bad)].join('、') || '無'}；Look 建構子例外 ${ctor.length}）`);
   check(cfOk, `多色旗 colorFlags 只用於內存（呼叫 ${cfCalls.length} 處，所在分支：${cfCalls.join('、') || '無'}）`);
-  const cavFlag = cavSrc.match(/cavPart == 10 \? (\w+)/)?.[1];
+  const cavFlag = cavSrc.match(/k == 10\) \{ cAlb = render\.(\w+)/)?.[1];
   check(cavFlag === 'uFlagBlack' && !/uBusCol/.test(cavSrc), `騎兵小旗（_part 10）的顏色 ${cavFlag ?? '找不到'}（應為 uFlagBlack，且不再有 uBusCol）`);
 
   const { ctx, page } = await freePage(960, 540);
@@ -520,7 +513,7 @@ if (run('bwflags')) {
       { time: 101.1, start: 40, alarm: 100 }];
     const out = { n: 0, raised: 0, bad: [], white: 0, black: 0, colored: { ram: 0, display: 0 }, raisedIn: { ram: 0, display: 0 }, alarmRed: 0, alarmN: 0, tint: 0, hues: new Set() };
     for (const key of keys) for (const at of times) {
-      for (const x of d.army.probe(d.renderer, cellsOf(key, 120), at)) {
+      for (const x of await d.army.probe(d.renderer, cellsOf(key, 120), at)) {
         out.n++;
         const big = x.kind === 1;
         for (const s of [0, 1]) {
@@ -579,15 +572,14 @@ if (run('bwflags')) {
     { name: '總線騎兵（南北主幹，唯讀記憶體旁）', pos: [6, 20, 2330], look: [6, 0, 2320], T: 40, cav: true },
   ];
   const px = await page.evaluate(async (views) => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), U = d.army.U;
+    const d = window.trisolaris.debug, gpu = window.__hc, U = d.army.U;
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
     const grey = (c) => c.setRGB(0.2, 0.2, 0.2);
     U.uPalette.value.forEach(grey); U.uTunics.value.forEach(grey);
     U.uPal.value.forEach((c, k) => { if (k < 6) grey(c); });   // 6、7 是遠景代理的白旗、黑旗
     // 後製的色散會在黑白旗的交界鑲上紅、藍邊（與旗色無關），測試時關掉
-    const lens = d.composer.passes.find((p) => p.uniforms?.uDispersion);
-    lens.uniforms.uDispersion.value = 0;
+    d.lens.uniforms.uDispersion.value = 0;
     // 量旗面本身的顏色，與光線設計無關：黃昏的暖色太陽（≈ 3200 K）與沙塵把白旗照成橘色（帶色 46%），10° 的太陽讓舉旗的
     // 長影使「相異像素」加倍（帶色像素數不變、比例減半）。改用白光、灰色沙塵、原本 22° 的太陽（方位不變），門檻不變；
     // 側逆光與鼓樓燈火關掉
@@ -607,18 +599,12 @@ if (run('bwflags')) {
       d.scene.environment = pm.fromScene(sc).texture;
       pm.dispose();
     }
-    // 騎兵的 uniform 在 createCavalry 內部：從已編譯材質的 renderer.properties 取得（與 U 是同一批物件）
-    d.cavalry.group.traverse((o) => {
-      if (!o.isMesh) return;
-      const u = d.renderer.properties.get(o.material).uniforms;
-      u?.uCoats?.value.forEach(grey); u?.uCavPal?.value.forEach(grey);
-      if (u?.uDust) grey(u.uDust.value);   // 揚塵（hc-look-color）也不是旗：與騎兵毛色同樣改灰
-    });
+    d.cavalry.U.uCoats.value.forEach(grey); d.cavalry.U.uCavPal.value.forEach(grey);
     const grab = async () => {
       await raf();
-      d.composer.render();
+      gpu.draw();
       const a = new Uint8Array(sz.x * sz.y * 4);
-      gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, a);
+      gpu.read(0, 0, sz.x, sz.y, a);
       return a;
     };
     const out = [];
@@ -655,7 +641,7 @@ if (run('figtex')) {
   console.log('=== 人物照片材質（figtex.js）：每層都有法線與粗糙度，近景士兵 H、城樓人物、騎兵的法線、粗糙度、亮度細節都有作用（hc-tex-figs）===');
   const { ctx, page } = await freePage(960, 540);
   const r = await page.evaluate(async () => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), T = d.figTex;
+    const d = window.trisolaris.debug, gpu = window.__hc, T = d.figTex;
     if (!T?.isDataArrayTexture) return { err: 'debug.figTex 不存在或不是 DataArrayTexture（人物沒有照片材質）' };
     const { width: S, height: S2, depth: L, data } = T.image;
     // 1. 每層的法線（GB）與粗糙度（A）不是常數：標準差（/255）
@@ -669,7 +655,7 @@ if (run('figtex')) {
     // 2. 畫面：把某些通道換成「無細節」（比值 1、法線朝外）後與原圖的平均絕對差（/255）
     const raf = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), W = sz.x, H = sz.y, px = new Uint8Array(W * H * 4);
-    const grab = () => { d.composer.render(); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px.slice(); };
+    const grab = () => { gpu.draw(); gpu.read(0, 0, W, H, px); return px.slice(); };
     const orig = data.slice();
     const setFlat = (chs) => { data.set(orig); for (let i = 0; i < data.length; i += 4) for (const c of chs) data[i + c] = 128; T.needsUpdate = true; };
     const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 4) for (let c = 0; c < 3; c++) s += Math.abs(a[i + c] - b[i + c]); return s / (W * H * 3); };
@@ -717,29 +703,25 @@ if (run('figflags')) {
   //    高頻能量（亮度的離散 Laplacian 絕對值平均）比值 ≤ 1.1。放下的旗面被壓成約 1/10 寬，若貼了凹凸，斜率放大成密紋（1.45）
   const { ctx, page } = await freePage(960, 540);
   const r = await page.evaluate(async () => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), T = d.figTex;
+    const d = window.trisolaris.debug, gpu = window.__hc, T = d.figTex;
     if (!T?.isDataArrayTexture) return { err: 'debug.figTex 不存在（人物沒有照片材質）' };
     const raf = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
     await raf();   // 確保貼圖已上傳
-    const tex = d.renderer.properties.get(T).__webglTexture;
-    if (!tex) return { err: '貼圖陣列尚未上傳到 GPU' };
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
-    const levels = gl.getTexParameter(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_IMMUTABLE_LEVELS);
-    const trilinear = gl.getTexParameter(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER) === gl.LINEAR_MIPMAP_LINEAR;
-    const ext = gl.getExtension('EXT_texture_filter_anisotropic');
-    const aniso = ext ? gl.getTexParameter(gl.TEXTURE_2D_ARRAY, ext.TEXTURE_MAX_ANISOTROPY_EXT) : 1;
-    const anisoMax = ext ? gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1;
-    const fb = gl.createFramebuffer(), one = new Uint8Array(4), top = [];
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    for (let l = 0; l < T.image.depth; l++) {
-      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, Math.max(levels - 1, 0), l);
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
-      top.push([...one]);
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb);
-    d.renderer.resetState();
+    const { backend } = d.renderer, { texture: tex } = backend.get(T), samplers = tex ? gpu.samplersOf(tex) : [];
+    if (!samplers.length) return { err: '貼圖陣列或 sampler 尚未建立在 GPU 上' };
+    const levels = tex.mipLevelCount, trilinear = samplers.every((s) => s.minFilter === 'linear' && s.magFilter === 'linear' && s.mipmapFilter === 'linear');
+    const aniso = Math.min(...samplers.map((s) => s.maxAnisotropy ?? 1)), anisoMax = d.renderer.getMaxAnisotropy();
+    // 最粗一層（1 × 1）逐層複製到緩衝讀回
+    const buf = backend.device.createBuffer({ size: 256 * T.image.depth, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = backend.device.createCommandEncoder();
+    for (let l = 0; l < T.image.depth; l++)
+      enc.copyTextureToBuffer({ texture: tex, mipLevel: levels - 1, origin: [0, 0, l] }, { buffer: buf, offset: 256 * l, bytesPerRow: 256 }, [1, 1, 1]);
+    backend.device.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const raw = new Uint8Array(buf.getMappedRange()), top = Array.from({ length: T.image.depth }, (_, l) => [...raw.slice(256 * l, 256 * l + 4)]);
+    buf.destroy();
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), W = sz.x, H = sz.y, px = new Uint8Array(W * H * 4);
-    const grab = () => { d.composer.render(); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px.slice(); };
+    const grab = () => { gpu.draw(); gpu.read(0, 0, W, H, px); return px.slice(); };
     const data = T.image.data, orig = data.slice();
     const flat = (on) => { data.set(orig); if (on) data.fill(128); T.needsUpdate = true; };
     const y0 = Math.round(H * 0.76);   // readPixels 第一列是底端：y0 以上為畫面頂端 24%
@@ -780,14 +762,14 @@ if (run('nearfar')) {
   //   2. 全陣啟動（旗子舉起）：近景網格 vs 關掉近景窗口、全由 DDA 畫。待命時不比：DDA 代理依設計不畫放下的旗（見 army.js）
   const { ctx, page } = await freePage(960, 540);
   const res = await page.evaluate(async () => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), U = d.army.U, T = d.figTex;
+    const d = window.trisolaris.debug, gpu = window.__hc, U = d.army.U, T = d.figTex;
     if (!T?.isDataArrayTexture) return { err: 'debug.figTex 不存在（人物沒有照片材質）' };
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
     const W = Math.round(480 * sz.x / 960), H = Math.round(120 * sz.y / 540), px = new Uint8Array(W * H * 4);
     const mean = () => {
-      d.composer.render();
-      gl.readPixels((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gpu.draw();
+      gpu.read((sz.x - W) >> 1, (sz.y - H) >> 1, W, H, px);
       const m = [0, 0, 0];
       for (let k = 0; k < W * H; k++) for (let c = 0; c < 3; c++) m[c] += px[k * 4 + c];
       return m.map((v) => v / (W * H));
@@ -836,26 +818,30 @@ if (run('nearfar')) {
 if (run('wxgrime')) {
   console.log('=== 建築風化的牆腳髒污在平滑圓柱上不混疊成豎紋（weathering.js；review r4 第 3 項）===');
   // 髒污曾以「沿牆座標」s = dot(P.xz, 切線) 取樣：切線隨圓柱法線轉動，ds/d弧長 ≈ 到原點距離 / 半徑（主殿朱漆柱 3.3 km 外、
-  // r 0.34 m 約 9,700 倍；鼓樓朱漆柱 9 m、r 0.225 m 約 40 倍），雜訊每像素跳一格。近拍柱腳，暫時把該材質的輸出換成
+  // r 0.34 m 約 9,700 倍；鼓樓朱漆柱 9 m、r 0.225 m 約 40 倍），雜訊每像素跳一格。近拍柱腳，暫時把該材質換成只輸出
   // 髒污量 grime 本身（不經光照：漆面的法線貼圖與鏡面反射逐像素變化，比畫面亮度會混入它們），算到浮點貼圖（不經色調映射與 8 位元量化）；
   // 取柱面中央一塊，水平相鄰像素的 |Δgrime| 平均 / grime 平均：平滑的髒污 < 0.03，混疊時斑點雜訊每像素跳一格。
-  // uWx.y 設為 10（強度 1、髒污帶加高到 4~13 m）：取景內整片都在髒污帶裡，只剩 ±25% 的斑點起伏；雜訊的取樣座標與頻率不變
+  // grime 設為 10（強度 1、髒污帶加高到 4~13 m）：取景內整片都在髒污帶裡，只剩 ±25% 的斑點起伏；雜訊的取樣座標與頻率不變
   const { ctx, page } = await freePage(960, 540);
   const r = await page.evaluate(async () => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), T = d.THREE;
+    const d = window.trisolaris.debug, gpu = window.__hc, T = d.THREE;
     const raf = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
     const sz = d.renderer.getDrawingBufferSize(new T.Vector2()), W = sz.x, H = sz.y;
-    const cw = Math.round(W * 0.06), ch = Math.round(H * 0.3), px = new Float32Array(cw * ch * 4);
-    const rt = new T.WebGLRenderTarget(W, H, { type: T.FloatType });
-    const lum = () => {
+    const cw = Math.round(W * 0.06), ch = Math.round(H * 0.3);
+    const rt = gpu.target(W, H);
+    const lum = async () => {
       d.renderer.setRenderTarget(rt);
       d.renderer.render(d.scene, d.camera);
       d.renderer.setRenderTarget(null);
-      d.renderer.readRenderTargetPixels(rt, (W - cw) >> 1, (H - ch) >> 1, cw, ch, px);
+      const px = await gpu.readTarget(rt, (W - cw) >> 1, (H - ch) >> 1, cw, ch);
       const L = new Float32Array(cw * ch);
       for (let i = 0; i < L.length; i++) L[i] = px[4 * i];
       return L;
     };
+    const { WEATHER, weathering } = await import('/src/scenes/human_computer/weathering.js');
+    const { HcMaterial } = await import('/src/scenes/human_computer/materials_gpu.js');
+    const { priv } = await import('/src/scenes/human_computer/wgsl_util.js');
+    const meta = await fetch('scenes/human_computer/meta.json').then((r) => r.json());
     const mesh = (name) => { let m = null; d.scene.traverse((o) => { if (o.isMesh && o.name === name) m = o; }); return m; };
     // 柱腳的取景：由網格底部的頂點找出各根柱子（中心、半徑），從離世界原點最遠的一根（舊寫法放大最多）起逐一試 16 個方位，鏡頭在柱面外 1.3 m、柱腳上方 0.25 m，
     // 看柱腳上方 0.15 m；取景框中央與上下緣三條射線都先打到這根柱子（不被欄杆、梁、別的柱子擋住）才採用
@@ -901,24 +887,20 @@ if (run('wxgrime')) {
       if (!p) { res[name] = { err: `${mname} 找不到不被遮擋的柱腳取景` }; continue; }
       d.camera.position.set(...p); d.camera.lookAt(...look); d.camera.fov = fov; d.camera.updateProjectionMatrix();
       await raf();
-      const mat = mesh(mname).material, obc = mat.onBeforeCompile, key = mat.customProgramCacheKey;
-      let patched = true;
-      mat.onBeforeCompile = (sh, r) => {
-        obc(sh, r);
-        const fs = sh.fragmentShader;
-        for (const t of ['float hcWxRough = 0.0;', 'hcWxRough = 0.12 * grime', '#include <dithering_fragment>']) if (!fs.includes(t)) patched = false;
-        sh.fragmentShader = fs.replace('float hcWxRough = 0.0;', 'float hcWxRough = 0.0;\nfloat hcWxDbg = 0.0;')
-          .replace('hcWxRough = 0.12 * grime', 'hcWxDbg = grime; hcWxRough = 0.12 * grime')
-          .replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor = vec4(vec3(hcWxDbg), 1.0);');
-      };
-      mat.customProgramCacheKey = () => key() + '-grime-probe';
-      mat.needsUpdate = true;
-      await raf();
-      const u = d.renderer.properties.get(mat).uniforms?.uWx?.value;
-      let g = null;
-      if (u) { const g0 = u.y; u.y = 10; g = lum(); u.y = g0; }
-      mat.onBeforeCompile = obc; mat.customProgramCacheKey = key; mat.needsUpdate = true;
-      if (!u || !patched) { res[name] = { err: `${mname} 沒有 uWx 或找不到髒污的 GLSL（沒有風化）` }; continue; }
+      // 同一份風化著色器，只留髒污（粗糙度增量 hcWxRough = 0.12·髒污 + 0.3·積塵，積塵設 0），輸出換成髒污量
+      const m = mesh(mname), mat = m.material, w0 = WEATHER[mat.name];
+      if (!w0 || !mat.hcColor) { res[name] = { err: `${mname} 沒有風化` }; continue; }
+      const surf = new HcMaterial();
+      surf.name = mat.name;
+      WEATHER[mat.name] = { ...w0, macro: 0, streak: 0, dust: 0, bump: 0, grime: 10 };
+      weathering(surf, mname.startsWith('Clock') ? meta.levels.clock : meta.levels.platform);
+      WEATHER[mat.name] = w0;
+      const dbg = new T.NodeMaterial();
+      dbg.side = mat.side;
+      dbg.fragmentNode = T.TSL.vec4(priv(surf.hcColor, 'hcWxRough', 'float').div(0.12), 0, 0, 1);
+      m.material = dbg;
+      const g = await lum();
+      m.material = mat;
       let a = 0, h = 0, n = 0;
       for (let y = 0; y < ch; y++) for (let x = 0; x < cw - 1; x++, n++) {
         const k = y * cw + x;
@@ -948,9 +930,9 @@ if (run('earthfar')) {
   // 夯層與版築的調變整個關掉時 1.4%、1.4%、4.3%（950 m 一像素約 1.15 m，剩下的是貼圖與版塊幾何本身），門檻依此取
   const { ctx, page } = await freePage(1280, 720);
   const r = await page.evaluate(async () => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const d = window.trisolaris.debug, gpu = window.__hc;
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2()), W = sz.x, H = sz.y, px = new Uint8Array(W * H * 4);
-    const grab = () => { d.composer.render(); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); return px.slice(); };
+    const grab = () => { gpu.draw(); gpu.read(0, 0, W, H, px); return px.slice(); };
     const earth = [];
     d.scene.traverse((o) => { if (o.isMesh && o.name === 'PlatformEarth') earth.push(o); });
     if (!earth.length) return { err: '場景裡沒有 PlatformEarth' };
@@ -1035,17 +1017,17 @@ if (run('moire')) {
   //      色度差（|ΔCb| + |ΔCr|）平均（避開中央主幹的騎兵）。舊版亮度 5.7、色度 12.1，修後 0.8、1.5
   const { ctx, page } = await freePage(1920, 1080);
   const res = await page.evaluate(async () => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext(), c = d.camera;
+    const d = window.trisolaris.debug, gpu = window.__hc, c = d.camera;
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
+    const W = gpu.width, H = gpu.height;
     const grab = async (pos, dir, T) => {
       c.fov = 55; c.updateProjectionMatrix();
       c.position.set(...pos); c.lookAt(pos[0] + dir[0], pos[1] + dir[1], pos[2] + dir[2]); c.updateMatrixWorld();
       d.live.start = T == null ? 1e9 : d.live.t - T; d.live.stop = 1e9;
       await raf();
-      d.composer.render();
+      gpu.draw();
       const a = new Uint8Array(W * H * 4);
-      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a);
+      gpu.read(0, 0, W, H, a);
       // 上下翻成畫面座標；Y 亮度、Cb = B − Y、Cr = R − Y
       const Y = new Float32Array(W * H), Cb = new Float32Array(W * H), Cr = new Float32Array(W * H);
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -1125,9 +1107,9 @@ if (run('moire')) {
         d.live.start = d.live.t - 40; d.live.stop = 1e9;
         await raf();   // 讓近景窗口、陰影跟上鏡頭；之後把時鐘固定在 T0（啟動後剛好 40 s）再算
         d.army.U.uTime.value = T0; d.army.U.uStart.value = T0 - 40; d.dust.uDustOff.value.set(2.5 * T0, T0);
-        d.composer.render();
+        gpu.draw();
         const bw = 360, bh = 240, a = new Uint8Array(bw * bh * 4);
-        gl.readPixels((W - bw) >> 1, (H - bh) >> 1, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, a);
+        gpu.read((W - bw) >> 1, (H - bh) >> 1, bw, bh, a);
         let s = 0;
         for (let k = 0; k < bw * bh; k++) s += 0.2126 * a[4 * k] + 0.7152 * a[4 * k + 1] + 0.0722 * a[4 * k + 2];
         Ys.push(s / (bw * bh));
@@ -1159,10 +1141,9 @@ if (run('look')) {
   const FACE_MIN = 45;   // verdict 臉部平均亮度的下限（0~255）
   // 讀回目前畫面的亮度（Rec.709，0~255），列由上而下
   const lumaOf = (page) => page.evaluate(() => {
-    const d = window.trisolaris.debug, gl = d.renderer.getContext();
+    const d = window.trisolaris.debug, gpu = window.__hc;
     const sz = d.renderer.getDrawingBufferSize(new d.THREE.Vector2());
-    const px = new Uint8Array(sz.x * sz.y * 4);
-    gl.readPixels(0, 0, sz.x, sz.y, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const px = gpu.last;   // render() 在算圖的 task 內留下的畫面
     const out = new Array(sz.x * sz.y);
     for (let y = 0; y < sz.y; y++) for (let x = 0; x < sz.x; x++) {
       const k = ((sz.y - 1 - y) * sz.x + x) * 4;
@@ -1175,6 +1156,7 @@ if (run('look')) {
     Object.assign(d.look, set.look ?? {});
     if (set.sigma !== undefined) d.dust.uDustSigma.value = set.sigma;
     window.trisolaris.renderFrame(f);
+    window.__hc.keep();
   }, [f, set]);
   // 世界座標點投影到畫面（像素，列由上而下）
   const project = (page, pts) => page.evaluate((pts) => {
@@ -1195,9 +1177,10 @@ if (run('look')) {
     const d = window.trisolaris.debug;
     d.look.base = { sigma: d.dust.uDustSigma.value };
     window.trisolaris.renderFrame(1000);
+    const uses = (root, node) => { let hit = false; root.traverse((n) => { if (n === node) hit = true; }); return hit; };
     return { elev: Math.asin(d.sunDir.y) * 180 / Math.PI, sunY: d.sun.position.clone().sub(d.sun.target.position).normalize().y,
       thr: d.bloom.threshold * d.renderer.toneMappingExposure, disp: d.lens.uniforms.uDispersion.value,
-      horizonShared: d.scene.getObjectByName('Horizon').material.uniforms.uDustSigma === d.dust.uDustSigma };
+      horizonShared: uses(d.scene.getObjectByName('Horizon').material.fragmentNode, d.dust.uDustSigma) };
   });
   const sigma0 = await page.evaluate(() => window.trisolaris.debug.dust.uDustSigma.value);
   DEF.sigma = sigma0;
@@ -1365,9 +1348,9 @@ if (run('look')) {
     check(g.tau > 0.01 && Math.abs(ratio / Math.exp(g.tau) - 1) < 1e-3,
       `幀 3511 光暈顏色 沙塵開 ${g.on.toFixed(3)}／關 ${g.off.toFixed(3)}：比值 ${ratio.toFixed(4)}（應為 exp(τ) = ${Math.exp(g.tau).toFixed(4)}）`);
     const skySrc = (await import('node:fs')).readFileSync(new URL('../src/scenes/human_computer/sky_hc.js', import.meta.url), 'utf8');
-    const haze = skySrc.match(/\} else if \(uMode < 1\.5\) \{([\s\S]*?)\} else \{/);
+    const haze = skySrc.match(/const HAZE_CUBE = \/\* wgsl \*\/ `([\s\S]*?)`;/);
     check(haze && !/skyDust|dustApply/.test(haze[1].replace(/\/\/.*$/gm, '')),
-      '空氣透視 haze cube（sky_hc.js uMode 1）不烘焙沙塵：材質先混向它、再以即時 uniform 加沙塵（烘進去會重複一次，且關掉沙塵時仍殘留）');
+      '空氣透視 haze cube（sky_hc.js HAZE_CUBE）不烘焙沙塵：材質先混向它、再以即時 uniform 加沙塵（烘進去會重複一次，且關掉沙塵時仍殘留）');
   }
 
   console.log('=== 體積模式的旗影跟著啟動波：幀 1561 → 1562（heart，t = 52.0 → 52.03 啟動）遠方未舉旗的軍陣不可單幀變暗（review 第 4 項）===');
@@ -1399,13 +1382,13 @@ if (run('look')) {
   console.log('=== 運動模糊：子幀累積（&mb=4）逐幀決定性，且畫面與不模糊不同 ===');
   {
     const grabFrame = async (url, seq) => {
-      const c = await browser.newContext({ viewport: { width: W, height: H } });
+      const c = await newContext({ viewport: { width: W, height: H } });
       const p = await c.newPage();
       watch(p);
       await p.goto(url);
       await ready(p);
       const out = [];
-      for (const f of seq) { await p.evaluate((f) => window.trisolaris.renderFrame(f), f); out.push(await lumaOf(p)); }
+      for (const f of seq) { await p.evaluate((f) => { window.trisolaris.renderFrame(f); window.__hc.keep(); }, f); out.push(await lumaOf(p)); }
       await c.close();
       return out;
     };
@@ -1419,7 +1402,7 @@ if (run('look')) {
   }
   console.log('=== 運動模糊的快門窗不跨剪輯點、後製用幀時間本身的狀態（review hc-look-light 第 1、2 項）===');
   {
-    const c = await browser.newContext({ viewport: { width: W, height: H } });
+    const c = await newContext({ viewport: { width: W, height: H } });
     const p = await c.newPage();
     watch(p);
     await p.goto(`${URL0}?scene=human_computer&record&w=${W}&h=${H}&mb=4`);
@@ -1442,26 +1425,26 @@ if (run('look')) {
     check(cut.bad.length === 0, `第 1 幀與 ${cut.n - 1} 個剪輯點首幀：子幀都在同一鏡頭內且 t ≥ 0`
       + (cut.bad.length ? `；違反 ${cut.bad.length} 處，如 ${cut.bad.slice(0, 3).join('、')}` : ''));
     // 剪輯點首幀 451（tower → emperor）的畫面：應與不模糊的 451 相近，而不是混進前一個鏡頭（修前與 mb=1 平均差 39.5/255）
-    const lum451 = (await (async () => { await p.evaluate(() => window.trisolaris.renderFrame(451)); return lumaOf(p); })());
+    const lum451 = (await (async () => { await p.evaluate(() => { window.trisolaris.renderFrame(451); window.__hc.keep(); }); return lumaOf(p); })());
     const one = await (async () => {
-      const c1 = await browser.newContext({ viewport: { width: W, height: H } });
+      const c1 = await newContext({ viewport: { width: W, height: H } });
       const p1 = await c1.newPage();
       watch(p1);
       await p1.goto(`${URL0}?scene=human_computer&record&w=${W}&h=${H}&mb=1`);
       await ready(p1);
       const out = [];
-      for (const f of [450, 451]) { await p1.evaluate((f) => window.trisolaris.renderFrame(f), f); out.push(await lumaOf(p1)); }
+      for (const f of [450, 451]) { await p1.evaluate((f) => { window.trisolaris.renderFrame(f); window.__hc.keep(); }, f); out.push(await lumaOf(p1)); }
       await c1.close();
       return out;
     })();
     const md = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
     const dSame = md(lum451, one[1]), dPrev = md(one[0], one[1]);
     check(dSame < 0.25 * dPrev, `幀 451 運動模糊 vs 不模糊平均差 ${dSame.toFixed(1)}/255（< 1/4 個剪輯：450 vs 451 為 ${dPrev.toFixed(1)}/255）`);
-    // 淡入（幀 15）、淡出（幀 3660）：後製（OutputPass）實際用到的曝光 = 幀時間的 EXPOSURE × fade；
+    // 淡入（幀 15）、淡出（幀 3660）：後製實際用到的曝光 = 幀時間的 EXPOSURE × fade；
     // 幀 3511（finale 拉升、開標籤）算完後鏡頭與全陣時間是幀時間本身（標籤投影用它；修前停在最後一個子幀，相機差 1.2 m）
     const st = await p.evaluate(() => {
       const d = window.trisolaris.debug, out = [];
-      const op = d.composer.passes[d.composer.passes.length - 1], orig = op.render;
+      const op = d.composer, orig = op.render;   // 運動模糊的子幀直接畫場景，composer.render 每幀只跑一次後製
       let seen = NaN;
       op.render = function (...a) { seen = d.renderer.toneMappingExposure; return orig.apply(this, a); };
       for (const f of [15, 3660]) {

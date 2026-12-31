@@ -12,9 +12,10 @@
 // 光照：太陽直射（Lambert）＋天空照度；空氣透視與地面相同（shared.hazeLength、army.js 的 hazeDir 取色），
 // 但濃度隨高度以 exp(−y / HAZE_H) 遞減：地面平面邊緣（y ≈ 0）與地面的霧完全一致，高處的山頂露出霾層。
 // 之後再疊上與方陣相同的沙塵（sky_hc.js DUST）。
-import * as THREE from 'three';
-import { shared } from '../../engine/shaderlib.js';
-import { DUST_GLSL, dustUniforms } from './sky_hc.js';
+import * as THREE from 'three/webgpu';
+import { cameraPosition, cameraProjectionMatrix, cameraViewMatrix, normalGeometry, positionGeometry, varying, vec4 } from 'three/tsl';
+import { chunk, entry, named } from './wgsl_util.js';
+import { HAZE } from './materials_gpu.js';
 
 const EDGE = 30000;        // 地面平面半寬（army.js 的 PlaneGeometry(60000, 60000)）
 const R_OUT = 160000;      // 遠景外緣：曲率下沉 2 km，從 1400 m 高看已在地平線之下
@@ -121,59 +122,48 @@ function buildGeometry() {
   return g;
 }
 
-const VERT = /* glsl */ `
-varying vec3 vW, vN;
-void main() {
-  vW = position;
-  vN = normal;
-  gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
-  gl_Position.z = gl_Position.w * 0.9999;   // 不受遠平面裁切（深度不讀不寫，只為通過裁切）
-}`;
-
-const FRAG = /* glsl */ `
-uniform vec3 uSunDir, uSunCol, uESky;
-uniform samplerCube uSkyCube;
-uniform float uHazeLength, uHazeH;
-varying vec3 vW, vN;
-${DUST_GLSL}
-float hash12(vec2 p) { vec3 a = fract(vec3(p.xyx) * 0.1031); a += dot(a, a.yzx + 33.33); return fract((a.x + a.y) * a.z); }
-float vn(vec2 p) {
-  vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
+const LIB = /* wgsl */ `
+var<private> hzH: f32;   // 還原的地形高度（scripts/test_hc_render.mjs 讀取）
+fn hash12(p: vec2f) -> f32 { var a = fract(vec3f(p.xyx) * 0.1031); a += dot(a, a.yzx + 33.33); return fract((a.x + a.y) * a.z); }
+fn vn(p: vec2f) -> f32 {
+  let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2f(1, 0)), u.x), mix(hash12(i + vec2f(0, 1)), hash12(i + vec2f(1, 1)), u.x), u.y);
 }
-vec3 hazeDir(vec3 v) { v = normalize(v); v.y = max(v.y, 0.03); return normalize(v); }
-void main() {
-  vec3 n = normalize(vN);
-  float slope = 1.0 - n.y;
+`;
+const MAIN = /* wgsl */ `fn horizonMain(vW: vec3f, vN: vec3f, cam: vec3f) -> vec4f {
+  let n = normalize(vN);
+  let slope = 1.0 - n.y;
   // 加回曲率：取地形本身的高度。buildGeometry 下沉 (r² − re²) / 2R（re：該方位到地面平面邊緣的距離，內緣下沉 0），
   // re² = EDGE² · r² / max(|x|, |z|)²。只加 r² / 2R 的話邊緣（h 應為 0）多出 re² / 2R = 71~141 m，霾的光學厚度少 11~21%
-  float r2 = dot(vW.xz, vW.xz), mx = max(abs(vW.x), abs(vW.z));
-  float h = vW.y + r2 * (1.0 - ${(EDGE * EDGE).toFixed(1)} / (mx * mx)) / (2.0 * ${R_EARTH.toFixed(1)});
+  let r2 = dot(vW.xz, vW.xz); let mx = max(abs(vW.x), abs(vW.z));
+  let h = vW.y + r2 * (1.0 - ${(EDGE * EDGE).toFixed(1)} / (mx * mx)) / (2.0 * ${R_EARTH.toFixed(1)});
+  hzH = h;
   // 反照率：黃土（田地、塬面）與灌木、林地；陡坡與高山較暗、偏綠灰
-  float fields = vn(vW.xz / 1800.0) * 0.6 + vn(vW.xz / 450.0) * 0.4;
-  vec3 loess = mix(vec3(0.30, 0.24, 0.16), vec3(0.24, 0.22, 0.13), fields);
-  vec3 scrub = vec3(0.10, 0.11, 0.07);
-  vec3 alb = mix(loess, scrub, clamp(slope * 4.0 + smoothstep(900.0, 2200.0, h) * 0.6, 0.0, 0.85));
+  let fields = vn(vW.xz / 1800.0) * 0.6 + vn(vW.xz / 450.0) * 0.4;
+  let loess = mix(vec3f(0.30, 0.24, 0.16), vec3f(0.24, 0.22, 0.13), fields);
+  let scrub = vec3f(0.10, 0.11, 0.07);
+  var alb = mix(loess, scrub, clamp(slope * 4.0 + smoothstep(900.0, 2200.0, h) * 0.6, 0.0, 0.85));
   // 起伏的地形退成剪影：越高（越露出霾層）越暗，山體的明暗細節只留一點，層次由霾的濃淡分開
   alb *= mix(1.0, 0.35, smoothstep(60.0, 500.0, h));
-  vec3 c = alb / 3.14159265 * (uSunCol * max(dot(n, uSunDir), 0.0) + uESky * (0.5 + 0.5 * n.y));
-  vec3 v = vW - cameraPosition;
-  float tau = length(v) / uHazeLength * exp(-max(h, 0.0) / uHazeH);
-  c = mix(textureLod(uSkyCube, hazeDir(v), 0.0).rgb, c, exp(-tau));
+  var c = alb / 3.14159265 * (render.uSunCol * max(dot(n, render.uSunDir), 0.0) + render.uESky * (0.5 + 0.5 * n.y));
+  let v = vW - cam;
+  let tau = length(v) / render.uHazeLength * exp(-max(h, 0.0) / render.uHazeH);
+  c = mix(hazeColor(v), c, exp(-tau));
   // 沙塵（與方陣同一個霧）：高度取地形本身（扣掉曲率下沉），地平線附近的遠景整片融進霧裡
-  c = dustApply(c, cameraPosition, vec3(vW.x, h, vW.z));
-  gl_FragColor = vec4(c, 1.0);
+  c = dustApply(c, cam, vec3f(vW.x, h, vW.z));
+  return vec4f(c, 1.0);
 }`;
 
 export function createHorizon({ sunDir, sunColor, sunLight, eSky }) {
-  const mat = new THREE.ShaderMaterial({
-    vertexShader: VERT, fragmentShader: FRAG, depthTest: false, depthWrite: false,
-    uniforms: {
-      uSunDir: { value: sunDir }, uSunCol: { value: new THREE.Vector3(...sunColor).multiplyScalar(sunLight) },
-      uESky: { value: new THREE.Vector3(...eSky) }, uSkyCube: shared.skyCube, uHazeLength: shared.hazeLength,
-      uHazeH: { value: HAZE_H }, ...dustUniforms,
-    },
-  });
+  const mat = new THREE.NodeMaterial();
+  mat.depthTest = mat.depthWrite = mat.fog = false;
+  // 不受遠平面裁切（深度不讀不寫，只為通過裁切）
+  const clip = cameraProjectionMatrix.mul(cameraViewMatrix).mul(vec4(positionGeometry, 1));
+  mat.vertexNode = vec4(clip.xy, clip.w.mul(0.9999), clip.w);
+  mat.fragmentNode = entry(MAIN, [chunk(LIB), HAZE,
+    named('uSunDir', sunDir), named('uSunCol', new THREE.Vector3(...sunColor).multiplyScalar(sunLight)),
+    named('uESky', new THREE.Vector3(...eSky)), named('uHazeH', HAZE_H),
+  ])({ vW: varying(positionGeometry), vN: varying(normalGeometry), cam: cameraPosition }).toVar();
   const mesh = new THREE.Mesh(buildGeometry(), mat);
   mesh.name = 'Horizon';
   mesh.frustumCulled = false;

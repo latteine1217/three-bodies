@@ -8,12 +8,15 @@
 //   2.5 s 內加速到 10~14 m/s。位置與步態完全由場景時間決定（錄影可重現）；自由視角下停止再啟動時，從停下的地方繼續跑。
 //   每幀在 JS 算出全部騎兵的位置，逐名做視錐剔除，近的進 LOD0（有陰影）、遠的進 LOD1；步態（四拍襲步）在 vertex shader。
 // 鼓樓：鼓手以固定時脈（CLOCK_PERIOD）擊鼓，左右手輪流；clockPhase(t) 給其他元件（例如日後的鏡頭）對拍。
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, normalGeometry, positionGeometry, positionView, varying, vec4,
+} from 'three/tsl';
 import { BUS, CLOCK } from './components.js';
-import { hook } from '../../engine/shaderlib.js';
-import { fixHaze } from './army.js';
-import { FIGTEX } from './figtex.js';
-import { DUST_GLSL, dustUniforms } from './sky_hc.js';
+import { figTexChunk } from './figtex.js';
+import { HcMaterial, toViewFaced } from './materials_gpu.js';
+import { chunk, entry, named, namedArray, priv } from './wgsl_util.js';
+import { DUST_WGSL } from './sky_hc.js';
 import { weathering, setAnisotropy } from './weathering.js';
 
 const COATS = [[0.28, 0.13, 0.06], [0.38, 0.17, 0.07], [0.10, 0.06, 0.035], [0.46, 0.42, 0.37]];   // 騮、栗、黑、青
@@ -126,60 +129,57 @@ function busLoops(S, HALF) {
 
 // 騎兵的步態（three 座標：Y 向上、馬頭朝 −Z）。_rig：0 身體、1~4 上肢（左前、右前、左後、右後）、5~8 下肢、
 // 9 頭頸、10 矛與小旗、11 尾。aGait = (步態相位［步］, 奔馳程度 0..1, 未用, 毛色亂數)
-const POSE = /* glsl */ `
-attribute float _part, _rig;
-attribute vec4 aGait;
-uniform vec3 uPiv[12];
-uniform float uCavTime;
-mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
-void rotAbout(inout vec3 p, inout vec3 n, vec3 pivot, float a) { mat3 r = rotX(a); p = pivot + r * (p - pivot); n = r * n; }
-void cavPose(inout vec3 p, inout vec3 n) {
-  int rig = int(_rig + 0.5);
-  float g = aGait.y, ph = 6.2831853 * aGait.x;
+const POSE = /* wgsl */ `
+var<private> cvRig: f32; var<private> cvPart: f32; var<private> cvGait: vec4f;
+fn rotX(a: f32) -> mat3x3f { let c = cos(a); let s = sin(a); return mat3x3f(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
+fn rotAbout(p: ptr<function, vec3f>, n: ptr<function, vec3f>, pivot: vec3f, a: f32) { let r = rotX(a); *p = pivot + r * (*p - pivot); *n = r * *n; }
+fn cavPose(p: ptr<function, vec3f>, n: ptr<function, vec3f>) {
+  let rig = i32(cvRig + 0.5);
+  let g = cvGait.y; let ph = 6.2831853 * cvGait.x;
   if (rig >= 1 && rig <= 8) {
-    int leg = rig <= 4 ? rig - 1 : rig - 5;
+    let leg = select(rig - 5, rig - 1, (rig <= 4));
     // 四拍襲步：右後 → 左後 → 右前 → 左前依序著地（相位差 0.1 / 0.45 / 0.55）
-    float off = leg == 0 ? 0.55 : (leg == 1 ? 0.45 : (leg == 2 ? 0.1 : 0.0));
-    float a = ph - 6.2831853 * off;
+    let off = select((select((select(0.0, 0.1, leg == 2)), 0.45, leg == 1)), 0.55, leg == 0);
+    let a = ph - 6.2831853 * off;
     if (rig >= 5) {   // 下肢：腿向前擺（騰空）時屈曲，前腿腕關節向後折、後腿跗關節向前收
-      float flex = g * 1.1 * max(0.0, sin(a + 1.3));
-      rotAbout(p, n, uPiv[rig], leg < 2 ? -flex : 0.7 * flex);
+      let flex = g * 1.1 * max(0.0, sin(a + 1.3));
+      rotAbout(p, n, uPiv.value[rig].xyz, select(0.7 * flex, -flex, (leg < 2)));
     }
-    rotAbout(p, n, uPiv[leg + 1], g * (leg < 2 ? 0.6 : 0.5) * sin(a));
+    rotAbout(p, n, uPiv.value[leg + 1].xyz, (g * (select(0.5, 0.6, (leg < 2))) * sin(a)));
   } else if (rig == 9) {
-    rotAbout(p, n, uPiv[9], g * 0.12 * sin(ph + 1.0) - g * 0.15);   // 頭頸隨步點頭、奔馳時前伸
+    rotAbout(p, n, uPiv.value[9].xyz, g * 0.12 * sin(ph + 1.0) - g * 0.15);   // 頭頸隨步點頭、奔馳時前伸
   } else if (rig == 11) {
-    rotAbout(p, n, uPiv[11], -g * (0.5 + 0.15 * sin(ph)));            // 尾巴揚起
+    rotAbout(p, n, uPiv.value[11].xyz, -g * (0.5 + 0.15 * sin(ph)));            // 尾巴揚起
   } else if (rig == 10) {
-    rotAbout(p, n, uPiv[10], g * 0.05 * sin(ph + 0.5));
-    if (int(_part + 0.5) == 10) {   // 小旗：離矛桿越遠擺幅越大；相位 = 固定 7 rad/s ＋ 步態相位的 2 倍（隨里程單調前進，奔馳時更急）。
+    rotAbout(p, n, uPiv.value[10].xyz, g * 0.05 * sin(ph + 0.5));
+    if (i32(cvPart + 0.5) == 10) {   // 小旗：離矛桿越遠擺幅越大；相位 = 固定 7 rad/s ＋ 步態相位的 2 倍（隨里程單調前進，奔馳時更急）。
       // 不可寫成 t·(7 + 8g)：加減速時 t·dg/dt 項讓每幀相位跳過一整圈而頻閃
-      float zPole = uPiv[10].z - (p.y - uPiv[10].y) * 0.351;
-      float u = max(0.0, p.z - zPole);
-      p.x += u * (0.15 + 0.15 * g) * sin(uCavTime * 7.0 + 2.0 * ph - u * 9.0 + aGait.w * 30.0);
+      let zPole = uPiv.value[10].xyz.z - (p.y - uPiv.value[10].xyz.y) * 0.351;
+      let u = max(0.0, p.z - zPole);
+      p.x += u * (0.15 + 0.15 * g) * sin(render.uCavTime * 7.0 + 2.0 * ph - u * 9.0 + cvGait.w * 30.0);
     }
   }
   // 整體：襲步每步一次起伏與前後俯仰
-  rotAbout(p, n, uPiv[0], g * 0.04 * sin(ph + 0.8));
+  rotAbout(p, n, uPiv.value[0].xyz, g * 0.04 * sin(ph + 0.8));
   p.y += g * 0.05 * sin(ph);
 }
 `;
 
 // 騎兵的照片材質（figtex.js），依 _part（extras.py CAV_PALETTE）對應；p 為靜止姿勢的物件座標（腿、矛跟著動畫走）。
 // 馬毛的絨面沿身體（z）拉長 2.5 倍，成為順毛的方向；鬃與尾用更細的同一張
-const CAV_TEX = /* glsl */ `
-vec3 cavTex(vec3 p, vec3 n, int part, vec3 dpx, vec3 dpy, inout vec3 alb, inout float rough, inout float metal) {
+const CAV_TEX = /* wgsl */ `
+fn cavTex(p: vec3f, n: vec3f, part: i32, dpx: vec3f, dpy: vec3f, alb: ptr<function, vec3f>, rough: ptr<function, f32>, metal: ptr<function, f32>) -> vec3f {
   if (part == 0 || part == 1) {
-    const vec3 K = vec3(1.0, 1.0, 0.4);
-    return K * figApply(p * K, normalize(n / K), dpx * K, dpy * K, FIG_COAT, FIG_P[FIG_COAT].x * (part == 0 ? 1.0 : 0.4),
+    const K = vec3f(1.0, 1.0, 0.4);
+    return K * figApply(p * K, normalize(n / K), dpx * K, dpy * K, FIG_COAT, FIG_P[FIG_COAT].x * (select(0.4, 1.0, part == 0)),
                          FIG_P[FIG_COAT].y, FIG_P[FIG_COAT].z, FIG_P[FIG_COAT].w, alb, rough);
   }
-  if (part == 5 || part == 10 || part == 11) return figMat(p, n, dpx, dpy, FIG_LINEN, alb, rough);
-  if (part == 6) return figMat(p, n, dpx, dpy, FIG_LACQUER, alb, rough);
-  if (part == 4) return figMat(p, n, dpx, dpy, FIG_SKIN, alb, rough);
-  if (part == 9) { metal = 0.9; return vec3(0.0); }
-  if (part != 8) return figMat(p, n, dpx, dpy, FIG_LEATHER, alb, rough);   // 蹄與靴、鞍韉、弁、轡頭
-  return vec3(0.0);
+  if (part == 5 || part == 10 || part == 11) { return figMat(p, n, dpx, dpy, FIG_LINEN, alb, rough); }
+  if (part == 6) { return figMat(p, n, dpx, dpy, FIG_LACQUER, alb, rough); }
+  if (part == 4) { return figMat(p, n, dpx, dpy, FIG_SKIN, alb, rough); }
+  if (part == 9) { *metal = 0.9; return vec3f(0.0); }
+  if (part != 8) { return figMat(p, n, dpx, dpy, FIG_LEATHER, alb, rough); }   // 蹄與靴、鞍韉、弁、轡頭
+  return vec3f(0.0);
 }
 `;
 
@@ -190,6 +190,21 @@ vec3 cavTex(vec3 p, vec3 n, int part, vec3 dpx, vec3 dpy, inout vec3 alb, inout 
 // 天光與 HG 前向散射），只是局部較濃：塵團是霧裡濃一點的地方，不是另外打光的白色實體（舊版比霧亮 2~4 倍，
 // 繞鼓樓鏡整片像棉花團）。鏡頭越高越淡：高處俯看時塵團疊在大片地面上，同樣的不透明度顯得過多
 const DUST_DIST = 160, DUST_N = 5, DUST_STEP = 1.8, DUST_RIDERS = 256;   // 每騎 5 團（拖尾 ~9 m；舊版 8 團 ~14 m）
+const PUFF = entry(/* wgsl */ `fn puffMain(vUv: vec2f, vDat: vec2f, vW: vec3f, cam: vec3f) -> vec4f {
+  let r2 = dot(vUv, vUv);
+  if (r2 > 1.0) { discard; }
+  let q = vUv * 2.2 + vDat.y * 17.0;
+  let n = 0.65 * puffNoise(q) + 0.35 * puffNoise(q * 2.3 + 3.1);
+  var a = vDat.x * exp(-3.0 * r2) * smoothstep(0.25, 0.75, n + 0.25 * (1.0 - r2));
+  a *= mix(1.0, 0.35, smoothstep(10.0, 60.0, cam.y));   // 鏡頭 10 m 以下全量，60 m 以上 35%
+  // 與沙塵霧同色（下緣略暗：塵團底部背光）
+  let col = dustScatter(normalize(vW - cam)) * (0.85 + 0.15 * vUv.y);
+  return vec4f(col, a);
+}`, [DUST_WGSL, chunk(/* wgsl */ `
+fn puffHash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn puffNoise(p: vec2f) -> f32 { let i = floor(p); var f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(puffHash(i), puffHash(i + vec2f(1, 0)), f.x), mix(puffHash(i + vec2f(0, 1)), puffHash(i + vec2f(1, 1)), f.x), f.y); }
+`)]);
 function createDust() {
   const cap = DUST_RIDERS * DUST_N;
   const geo = new THREE.InstancedBufferGeometry();
@@ -200,38 +215,11 @@ function createDust() {
   iPos.setUsage(THREE.DynamicDrawUsage); iDat.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('iPos', iPos); geo.setAttribute('iDat', iDat);
   geo.instanceCount = 0;
-  const mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false,
-    uniforms: { ...dustUniforms },
-    vertexShader: /* glsl */ `
-      attribute vec4 iPos; attribute vec2 iDat;
-      varying vec2 vUv; varying vec2 vDat; varying vec3 vW;
-      void main() {
-        vUv = position.xy; vDat = iDat; vW = iPos.xyz;
-        vec4 mv = viewMatrix * vec4(iPos.xyz, 1.0);
-        mv.xy += position.xy * iPos.w;
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: /* glsl */ `
-      varying vec2 vUv; varying vec2 vDat; varying vec3 vW;
-      ${DUST_GLSL}
-      float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
-      void main() {
-        float r2 = dot(vUv, vUv);
-        if (r2 > 1.0) discard;
-        vec2 q = vUv * 2.2 + vDat.y * 17.0;
-        float n = 0.65 * vn(q) + 0.35 * vn(q * 2.3 + 3.1);
-        float a = vDat.x * exp(-3.0 * r2) * smoothstep(0.25, 0.75, n + 0.25 * (1.0 - r2));
-        a *= mix(1.0, 0.35, smoothstep(10.0, 60.0, cameraPosition.y));   // 鏡頭 10 m 以下全量，60 m 以上 35%
-        // 與沙塵霧同色（下緣略暗：塵團底部背光）
-        vec3 col = dustScatter(normalize(vW - cameraPosition)) * (0.85 + 0.15 * vUv.y);
-        gl_FragColor = vec4(col, a);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-  });
+  const mat = new THREE.NodeMaterial();
+  mat.transparent = true; mat.depthWrite = false; mat.fog = false;
+  const c = attribute('iPos', 'vec4'), view = cameraViewMatrix.mul(vec4(c.xyz, 1));
+  mat.vertexNode = cameraProjectionMatrix.mul(vec4(view.xy.add(positionGeometry.xy.mul(c.w)), view.zw));
+  mat.fragmentNode = PUFF({ vUv: varying(positionGeometry.xy), vDat: varying(attribute('iDat', 'vec2')), vW: varying(c.xyz), cam: cameraPosition });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
@@ -310,69 +298,71 @@ export function createCavalry({ meta, glb, figTex }) {
   };
   const l0 = src('CavalryL0'), l1 = src('CavalryL1');
   const pal = JSON.parse(l0.userData.palette), piv = JSON.parse(l0.userData.pivots);
-  const U = {
-    uPiv: { value: Array.from({ length: 12 }, (_, k) => new THREE.Vector3(...piv[k])) },
-    uCavPal: { value: Array.from({ length: 13 }, (_, k) => new THREE.Color(...pal[k].slice(0, 3))) },
-    uCavRough: { value: Array.from({ length: 13 }, (_, k) => pal[k][3]) },
-    uCoats: { value: COATS.map((c) => new THREE.Color(...c)) },
-    uFlagBlack: { value: new THREE.Color(...meta.palette[5].color) },   // 矛上小旗一律黑旗（秦尚黑），與步兵的黑旗同色
-    uCavTime: { value: 0 },
-    uFigTex: { value: figTex },
-  };
+  const uCavTime = named('uCavTime', 0);
+  const poseLib = chunk(POSE, [namedArray('uPiv', Array.from({ length: 12 }, (_, k) => new THREE.Vector3(...piv[k])), 'vec3'), uCavTime]);
+  const lookU = [
+    namedArray('uCavPal', Array.from({ length: 13 }, (_, k) => new THREE.Color(...pal[k].slice(0, 3))), 'color'),
+    namedArray('uCavRough', Array.from({ length: 13 }, (_, k) => pal[k][3]), 'float'),
+    namedArray('uCoats', COATS.map((c) => new THREE.Color(...c)), 'color'),
+    named('uFlagBlack', new THREE.Color(...meta.palette[5].color), 'color'),   // 矛上小旗一律黑旗（秦尚黑），與步兵的黑旗同色
+  ];
+  // 頂點：靜止姿勢 → 步態 → 放到世界（aPose = x, z, cos θ, sin θ：繞 Y 轉 θ 再平移）
+  const VS = entry(/* wgsl */ `fn cavalryVertex(pos: vec3f, nrm: vec3f, part: f32, rig: f32, gait: vec4f, pose: vec4f) -> vec3f {
+  cvPart = part; cvRig = rig; cvGait = gait;
+  var p = pos; var n = nrm;
+  cavPose(&p, &n);
+  let k = i32(part + 0.5);
+  if (k == 0) { cAlb = uCoats.value[i32(gait.w * 4.0)].xyz; } else if (k == 10) { cAlb = render.uFlagBlack; } else { cAlb = uCavPal.value[k].xyz; }
+  cRgh = uCavRough.value[k].x;
+  let R = mat3x3f(pose.z, 0.0, -pose.w, 0.0, 1.0, 0.0, pose.w, 0.0, pose.z);
+  cNrm = R * n;
+  return R * p + vec3f(pose.x, 0.0, pose.y);
+}`, [poseLib, ...lookU, chunk('var<private> cAlb: vec3f; var<private> cRgh: f32; var<private> cNrm: vec3f;')]);
+  const SURF = entry(/* wgsl */ `fn cavalrySurface(rest: vec3f, restN: vec3f, part: f32, alb0: vec3f, rough0: f32, posV: vec3f, nV: vec3f) -> vec3f {
+  var alb = alb0; var rough = rough0; var metal = 0.0;
+  let dx = dpdx(rest); let dy = dpdy(rest);
+  let g = cavTex(rest, normalize(restN), i32(part + 0.5), dx, dy, &alb, &rough, &metal);
+  cRough = rough; cMetal = metal;
+  cNormal = figBump(posV, nV, dot(g, dx), dot(g, dy));
+  return alb;
+}`, [chunk(CAV_TEX + 'var<private> cRough: f32; var<private> cMetal: f32; var<private> cNormal: vec3f;', [figTexChunk(figTex)])]);
   // tex：近景（CavalryL0）貼照片材質；遠景（CavalryL1，> 110 m，畫面上 1~15 px）只用色帶，不載入 FIGTEX：
   // 照片細節在那裡已被 mipmap 平均成比值 1，卻仍要付三平面取樣與凹凸的成本（review r4 Finding 1）
-  const makeMat = (tex) => hook(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), null, (shader) => {
-    Object.assign(shader.uniforms, U);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\n' + POSE + `
-        uniform vec3 uCavPal[13], uCoats[4], uFlagBlack;
-        uniform float uCavRough[13];
-        varying vec3 vAlbedo; varying float vRough;
-        varying vec3 vRest, vRestN; flat varying int vCavPart;`)
-      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
-        vec3 cavP = position;
-        cavPose(cavP, objectNormal);
-        int cavPart = int(_part + 0.5);
-        vAlbedo = cavPart == 0 ? uCoats[int(aGait.w * 4.0)] : (cavPart == 10 ? uFlagBlack : uCavPal[cavPart]);
-        vRough = uCavRough[cavPart];
-        vRest = position; vRestN = normal; vCavPart = cavPart;`)
-      .replace('#include <begin_vertex>', 'vec3 transformed = cavP;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('//__MAT_DECL__', 'varying vec3 vAlbedo;\nvarying float vRough;\nvarying vec3 vRest, vRestN;\nflat varying int vCavPart;\n'
-        + (tex ? FIGTEX + CAV_TEX : ''))
-      .replace('#include <color_fragment>', tex ? `diffuseColor.rgb = vAlbedo;
-        float gRough = vRough, gMetal = 0.0;
-        vec3 gDpx = dFdx(vRest), gDpy = dFdy(vRest);
-        vec3 gG = cavTex(vRest, normalize(vRestN), vCavPart, gDpx, gDpy, diffuseColor.rgb, gRough, gMetal);`
-        : `diffuseColor.rgb = vAlbedo;
-        float gRough = vRough, gMetal = vCavPart == 9 ? 0.9 : 0.0;   // 矛頭（同 cavTex）`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gMetal;')
-      .replace('#include <normal_fragment_maps>', tex ? `#include <normal_fragment_maps>
-        normal = figBump(-vViewPosition, normal, dot(gG, gDpx), dot(gG, gDpy));` : '#include <normal_fragment_maps>');
-    fixHaze(shader);
-  }, tex ? 'hc-cavalry' : 'hc-cavalry-far');
-  const mat = makeMat(true), farMat = makeMat(false);
-  const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
-  depthMat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, U);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\n' + POSE)
-      .replace('#include <begin_vertex>', 'vec3 cavN = vec3(0.0, 1.0, 0.0); vec3 transformed = position; cavPose(transformed, cavN);');
+  const makeMat = (tex) => {
+    const m = new HcMaterial({ side: THREE.DoubleSide });
+    const part = attribute('_part', 'float');
+    const vs = VS({ pos: positionGeometry, nrm: normalGeometry, part, rig: attribute('_rig', 'float'),
+      gait: attribute('aGait', 'vec4'), pose: attribute('aPose', 'vec4') }).toVar();
+    m.positionNode = vs;
+    m.hcVertexN = priv(vs, 'cNrm', 'vec3');
+    const nV = toViewFaced(varying(m.hcVertexN)), alb0 = varying(priv(vs, 'cAlb', 'vec3')), rough0 = varying(priv(vs, 'cRgh', 'float'));
+    const vPart = varying(part).setInterpolation('flat');
+    m.normalNode = m.hcGeoN = nV;
+    if (tex) {
+      const surf = SURF({ rest: varying(positionGeometry), restN: varying(normalGeometry), part: vPart, alb0, rough0, posV: positionView, nV }).toVar();
+      m.colorNode = vec4(surf, 1);
+      m.roughnessNode = priv(surf, 'cRough', 'float');
+      m.metalnessNode = priv(surf, 'cMetal', 'float');
+      m.normalNode = priv(surf, 'cNormal', 'vec3');
+    } else {
+      m.colorNode = vec4(alb0, 1);
+      m.roughnessNode = rough0;
+      m.metalnessNode = vPart.equal(9).select(0.9, 0);   // 矛頭（同 cavTex）
+    }
+    return m;
   };
-  depthMat.customProgramCacheKey = () => 'hc-cavalry-depth';
+  const mat = makeMat(true), farMat = makeMat(false);
 
-  const makeMesh = (geo, cap, shadow, mat) => {
-    const g = geo.clone();
-    const gait = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
-    gait.setUsage(THREE.DynamicDrawUsage);
-    g.setAttribute('aGait', gait);
-    const m = new THREE.InstancedMesh(g, mat, cap);
-    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const makeMesh = (src, cap, shadow, mat) => {
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = src.index;
+    for (const a of ['position', 'normal', '_part', '_rig']) g.setAttribute(a, src.attributes[a]);
+    for (const a of ['aGait', 'aPose']) g.setAttribute(a, new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4).setUsage(THREE.DynamicDrawUsage));
+    g.instanceCount = 0;
+    const m = new THREE.Mesh(g, mat);
     m.frustumCulled = false;   // 每名騎兵在 update 中各自剔除
-    m.count = 0;
+    m.count = 0;               // 本幀畫出的騎兵數（測試讀取）
     m.castShadow = m.receiveShadow = shadow;
-    if (shadow) m.customDepthMaterial = depthMat;
     return m;
   };
   const near = makeMesh(l0.geometry, MAX_NEAR, true, mat);
@@ -391,7 +381,7 @@ export function createCavalry({ meta, glb, figTex }) {
       rebase(t, lastStart, lastStop);
       lastStart = start; lastStop = stop;
     } else lastStop = stop;
-    U.uCavTime.value = t;
+    uCavTime.value = t;
     compute(t, start, stop);
     pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(pv);
@@ -428,27 +418,27 @@ export function createCavalry({ meta, glb, figTex }) {
       if (2.5 / (d * pixAng) < 0.3) continue;   // 小於 0.3 像素：畫了只會閃爍
       const isNear = d < LOD_DIST && nn < MAX_NEAR, m = isNear ? near : far;
       const i = isNear ? nn++ : nf++;
-      // 繞 Y 轉 θ = atan2(−hx, −hz)，使模型的 −Z（馬頭）對準行進方向：cos θ = −hz、sin θ = −hx（行優先 [c 0 s; 0 1 0; −s 0 c]）
-      const c = -state[o + 3], s = -state[o + 2], M = m.instanceMatrix.array, q = i * 16;
-      M[q] = c; M[q + 2] = -s; M[q + 5] = 1; M[q + 8] = s; M[q + 10] = c; M[q + 12] = x; M[q + 14] = z; M[q + 15] = 1;
+      // 繞 Y 轉 θ = atan2(−hx, −hz)，使模型的 −Z（馬頭）對準行進方向：cos θ = −hz、sin θ = −hx
+      const P = m.geometry.attributes.aPose.array, q = i * 4;
+      P[q] = x; P[q + 1] = z; P[q + 2] = -state[o + 3]; P[q + 3] = -state[o + 2];
       const G = m.geometry.attributes.aGait.array, r = i * 4;
       G[r] = state[o + 4]; G[r + 1] = state[o + 5]; G[r + 2] = 0; G[r + 3] = riders[k].coat;
     }
     dust.mesh.geometry.instanceCount = nd;
     for (const a of [dust.iPos, dust.iDat]) { a.clearUpdateRanges(); a.addUpdateRange(0, nd * a.itemSize); a.needsUpdate = true; }
     for (const [m, n] of [[near, nn], [far, nf]]) {
-      m.count = n;
-      m.instanceMatrix.clearUpdateRanges();
-      m.instanceMatrix.addUpdateRange(0, n * 16);
-      m.instanceMatrix.needsUpdate = true;
-      const g = m.geometry.attributes.aGait;
-      g.clearUpdateRanges();
-      g.addUpdateRange(0, n * 4);
-      g.needsUpdate = true;
+      m.count = m.geometry.instanceCount = n;
+      for (const k of ['aPose', 'aGait']) {
+        const g = m.geometry.attributes[k];
+        g.clearUpdateRanges();
+        g.addUpdateRange(0, n * 4);
+        g.needsUpdate = true;
+      }
     }
   }
 
-  return { group, near, far, dust: dust.mesh, update, compute, state, count: N, loops, riders, riderAt };
+  // U：毛色與各部位色帶（scripts/test_hc_render.mjs 改成灰色以單獨量旗色）
+  return { group, near, far, dust: dust.mesh, U: { uCavPal: { value: lookU[0].array }, uCoats: { value: lookU[2].array } }, update, compute, state, count: N, loops, riders, riderAt };
 }
 
 // ---------------------------------------------------------------- 鼓樓
@@ -458,16 +448,16 @@ export function createClock({ meta, glb, aniso }) {
   const root = glb.scene;
   root.position.set(-HALF + CLOCK.i * S, 0, HALF - CLOCK.j * S);   // CLOCK 為連續格座標：交叉口 [2690, 2720) 的中心
   const meshes = [];
-  const hooked = new Set();
+  const mats = new Map();
   root.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
-    if (!hooked.has(o.material)) {   // 空氣透視、建築風化（與觀陣台相同）
-      hooked.add(o.material);
-      const wx = weathering(o.material.name, meta.levels.clock);
-      if (wx) setAnisotropy(o.material, aniso);
-      hook(o.material, null, wx ? (s) => { fixHaze(s); wx(s); } : fixHaze, 'hc-clock-' + o.material.name);
+    if (!mats.has(o.material)) {   // 空氣透視、建築風化（與觀陣台相同）
+      const m = HcMaterial.from(o.material);
+      if (weathering(m, meta.levels.clock)) setAnisotropy(m, aniso);
+      mats.set(o.material, m);
     }
+    o.material = mats.get(o.material);
     meshes.push(o);
   });
   const arms = [];
