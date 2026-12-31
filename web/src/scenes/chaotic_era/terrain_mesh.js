@@ -1,4 +1,5 @@
-// 地形網格重建（純計算，不依賴 three.js）：高度檔由 blender/scenes/chaotic_era/terrain.py 的 save_heights 寫出，
+// 地形素材的重建（純計算，不依賴 three.js）：由高度檔重建網格、部署版俯視貼圖的打包與還原。
+// 網格：高度檔由 blender/scenes/chaotic_era/terrain.py 的 save_heights 寫出，
 // 頂點順序、三角形切法與法線加權都與 Blender 匯出的網格相同，踩地高度、輪廓與明暗才不會變。
 // 座標：Blender (x, y, z) → three.js (x, z, -y)。
 
@@ -82,4 +83,67 @@ export function buildTerrain({ nAng, radii, height }) {
     for (let k = 0; k < 3; k++) normal[o + k] = sum[o + k] / L;
   }
   return { position, normal, index };
+}
+
+// ---------------------------------------------------------------- 俯視貼圖（terrain_maps）的部署格式
+// 原檔是 2048² × 3 層 RGBA8（通道意義見 terrain.py）。部署版縮成一半，各通道量化後存成差分平面，再由 build_deploy.mjs gzip。
+// 格式："TRM1"、uint32 邊長，12 個 uint8 量化級數（層 × 通道），接著 12 個平面，每個樣本 = 量化值 − (左 + 上) >> 1，模 256。
+export const MAPS_DIM = 2048;
+const MAPS_MAGIC = 'TRM1', MAPS_HEADER = 20, PLANES = 12;
+// 量化間距（0~255 中的幾級）。以 24 個固定視角與 2048 原檔的畫面差選定，每個視角都不得比單純縮成 1024 差。
+// 第 0 層的法線與凹處不能再粗：巨擺、金字塔前整平的地面會整片偏色
+const STEPS = [1, 1, 2, 1, 3, 3, 3, 3, 3, 4, 4, 4];
+const SHARPEN = 0.6;   // 降採樣的修正量：0 = 盒濾（放大後偏糊），1 = 雙線性放大後最接近原檔（縮小時反而較差）
+
+export function packMaps(src) {
+  const D = MAPS_DIM / 2, S = MAPS_DIM;
+  if (src.length !== S * S * PLANES) throw new Error(`terrain_maps.bin 大小不符：${src.length} ≠ ${S * S * PLANES} 位元組`);
+  const out = new Uint8Array(MAPS_HEADER + PLANES * D * D);
+  out.set([...MAPS_MAGIC].map((c) => c.charCodeAt(0)));
+  new DataView(out.buffer).setUint32(4, D, true);
+  const box = new Float32Array(D * D), cur = new Float32Array(D * D), next = new Float32Array(D * D), q = new Uint8Array(D * D);
+  for (let p = 0; p < PLANES; p++) {
+    const at = (x, y) => src[((p >> 2) * S * S + y * S + x) * 4 + (p & 3)];
+    for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) {
+      box[y * D + x] = (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1)) / 4;
+    }
+    cur.set(box);
+    // 反覆把「原檔 − 雙線性放大」的 2×2 平均加回去。放大後 2×2 平均的權重 = 每軸 (1/8, 3/4, 1/8)，不必真的放大
+    for (let it = 0; it < 3; it++) {
+      for (let y = 0; y < D; y++) {
+        const r = y * D, u = ((y + D - 1) % D) * D, d = ((y + 1) % D) * D;
+        for (let x = 0; x < D; x++) {
+          const l = (x + D - 1) % D, e = (x + 1) % D;
+          const row = (o) => 0.125 * (cur[o + l] + cur[o + e]) + 0.75 * cur[o + x];
+          next[r + x] = Math.min(255, Math.max(0, cur[r + x] + box[r + x] - 0.125 * (row(u) + row(d)) - 0.75 * row(r)));
+        }
+      }
+      cur.set(next);
+    }
+    const levels = out[8 + p] = Math.floor(255 / STEPS[p]), base = MAPS_HEADER + p * D * D;
+    for (let i = 0; i < D * D; i++) q[i] = Math.round((box[i] + SHARPEN * (cur[i] - box[i])) * levels / 255);
+    for (let y = 0, i = 0; y < D; y++) for (let x = 0; x < D; x++, i++) out[base + i] = q[i] - (((x ? q[i - 1] : 0) + (y ? q[i - D] : 0)) >> 1);
+  }
+  return out;
+}
+
+// 回傳 RGBA8 × 3 層；未打包的 2048 原檔（開發版）原樣傳回
+export function unpackMaps(buf, name = 'terrain_maps') {
+  if (buf.byteLength === MAPS_DIM * MAPS_DIM * PLANES) return buf;
+  const src = new Uint8Array(buf);
+  if (buf.byteLength < MAPS_HEADER || String.fromCharCode(...src.subarray(0, 4)) !== MAPS_MAGIC) {
+    throw new Error(`${name} 不是地形貼圖檔，或大小不符（${buf.byteLength} 位元組）：請重新匯出或複製`);
+  }
+  const D = new DataView(buf).getUint32(4, true), bytes = MAPS_HEADER + PLANES * D * D;
+  if (buf.byteLength !== bytes) throw new Error(`${name} 大小不符：${buf.byteLength} ≠ ${bytes} 位元組，請重新匯出或複製`);
+  const out = new Uint8Array(PLANES * D * D), q = new Uint8Array(D * D);
+  for (let p = 0; p < PLANES; p++) {
+    const base = MAPS_HEADER + p * D * D, first = (p >> 2) * D * D * 4 + (p & 3);
+    const value = Uint8Array.from({ length: 256 }, (_, i) => Math.round(i * 255 / src[8 + p]));
+    for (let y = 0, i = 0; y < D; y++) for (let x = 0; x < D; x++, i++) {
+      q[i] = src[base + i] + (((x ? q[i - 1] : 0) + (y ? q[i - D] : 0)) >> 1);
+      out[first + 4 * i] = value[q[i]];
+    }
+  }
+  return out.buffer;
 }

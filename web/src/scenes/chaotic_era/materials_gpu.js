@@ -11,8 +11,6 @@ import {
 } from 'three/tsl';
 import { tex } from '../../engine/shaderlib.js';
 
-export const MAPS_BYTES = 2048 * 2048 * 3 * 4;
-
 // 共用動態 uniform（與 materials.js / shaderlib.js 同語義）。放在 renderGroup：每次 render 更新一次、所有材質共用。
 // 預設的 object group 只在物件自己有變動時更新，沒有掛 node 的材質（門洞）會一直用舊的霧量
 export const sharedGPU = {

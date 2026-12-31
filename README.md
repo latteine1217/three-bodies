@@ -2,7 +2,7 @@
 
 在瀏覽器裡即時推演三顆太陽與一顆行星的運動：調整質量、位置與速度，看恆紀元與亂紀元交替，再切換到行星地表看同一片天空。以 three.js 製作，場景在 Blender 建模。
 
-線上版：https://latteine1217.github.io/three-bodies/ （需要支援 WebGPU 的瀏覽器，見「環境需求」；首次切換到地表約下載 37 MB）
+線上版：https://latteine1217.github.io/three-bodies/ （需要支援 WebGPU 的瀏覽器，見「環境需求」；首次切換到地表約下載 17 MB）
 
 > 非官方聲明：本專案是粉絲自製作品，靈感來自劉慈欣的小說《三體》，與劉慈欣及《三體》版權方無關。
 
@@ -272,7 +272,7 @@ ffmpeg -framerate 30 -start_number 1 -i ../renders/web_frames/f_%04d.png \
 在 `web/` 執行：
 
 ```bash
-npm run build:deploy                    # 輸出 web/dist-deploy/（只有模擬器，約 39 MB，單檔 < 19 MB）
+npm run build:deploy                    # 輸出 web/dist-deploy/（只有模擬器，約 20 MB，單檔 < 7 MB）
 npm run build:deploy -- --include-hc    # 另包含人列計算機，首頁改為選單
 npm run preview:deploy                  # 本機預覽打包結果
 ```
@@ -286,7 +286,7 @@ npm run preview:deploy                  # 本機預覽打包結果
 在 `web/` 執行：
 
 ```bash
-npm test                              # 電路、分鏡、天象、沙盒物理、模擬器核心；不需 dev server
+npm test                              # 電路、分鏡、天象、地表素材、沙盒物理、模擬器核心；不需 dev server
 node scripts/test_simulator_ui.mjs    # 三體模擬器瀏覽器整合測試
 node scripts/test_ce_space.mjs        # 太空視角
 node scripts/test_ce_sandbox.mjs      # 沙盒面板

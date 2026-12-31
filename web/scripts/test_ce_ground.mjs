@@ -1,9 +1,9 @@
-// 地表素材測試（不需瀏覽器）：地形重建公式、高度檔檢查、glb 物件名稱檢查。
+// 地表素材測試（不需瀏覽器）：地形重建公式、高度檔檢查、glb 物件名稱檢查、部署版俯視貼圖的打包與還原。
 // 用法：node scripts/test_ce_ground.mjs（需先有 public/scenes/chaotic_era/ 的 scene.glb、rocks.glb、timeline.json）
 import fs from 'node:fs';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { parseHeights, buildTerrain } from '../src/scenes/chaotic_era/terrain_mesh.js';
+import { parseHeights, buildTerrain, packMaps, unpackMaps, MAPS_DIM } from '../src/scenes/chaotic_era/terrain_mesh.js';
 import { checkScene, checkRocks, partMaterial } from '../src/scenes/chaotic_era/ground_gpu.js';
 
 let failed = 0;
@@ -123,5 +123,21 @@ const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u
   rocks.getObjectByName('Rock3').removeFromParent(); add(rocks, `Rock${nRocks}`);
   const rk = errorOf(() => checkRocks(rocks, nRocks));
   check('岩塊形狀缺少或多出時報錯', rk.includes(`不認得的物件 Rock${nRocks}`) && rk.includes('缺少物件 Rock3'), rk);
+}
+
+// 5. 俯視貼圖打包：每個通道獨立還原在正確位置，平坦處誤差不超過量化間距的一半，漸層誤差小；原檔原樣通過，損壞時報錯
+{
+  const S = MAPS_DIM, src = new Uint8Array(S * S * 12), v = (l, c, x, y) => (c === 0 ? 20 * l + 10 : c === 1 ? x >> 3 : c === 2 ? y >> 3 : ((x >> 8) + (y >> 8)) % 2 * 255);
+  for (let l = 0, i = 0; l < 3; l++) for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) for (let c = 0; c < 4; c++) src[i++] = v(l, c, x, y);
+  const packed = packMaps(src), t0 = performance.now(), out = new Uint8Array(unpackMaps(packed.buffer)), ms = performance.now() - t0, D = S / 2;
+  const worst = [0, 0, 0, 0];
+  for (let l = 0, i = 0; l < 3; l++) for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) for (let c = 0; c < 4; c++, i++) {
+    if (c === 3 ? (x % 128 < 8 || x % 128 > 119 || y % 128 < 8 || y % 128 > 119) : x < 8 || y < 8 || x > D - 9 || y > D - 9) continue;   // 跳變處的過衝不計
+    worst[c] = Math.max(worst[c], Math.abs(out[i] - v(l, c, 2 * x, 2 * y)));
+  }
+  check('俯視貼圖打包後各層各通道還原正確', out.length === D * D * 12 && worst[0] <= 2 && worst[1] <= 3 && worst[2] <= 3 && worst[3] === 0, `最大差 ${worst.join(' / ')} 級，還原 ${ms.toFixed(0)} ms`);
+  check('2048 原檔原樣通過', unpackMaps(src.buffer) === src.buffer);
+  const cut = errorOf(() => unpackMaps(packed.buffer.slice(0, -1), 'm.bin')), html = errorOf(() => unpackMaps(new ArrayBuffer(500), 'm.bin'));
+  check('貼圖截斷或不是貼圖時報錯', /m\.bin 大小不符/.test(cut) && /m\.bin 不是地形貼圖檔/.test(html), `${cut}｜${html}`);
 }
 process.exit(failed ? 1 : 0);
