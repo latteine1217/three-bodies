@@ -22,6 +22,51 @@ import { makePostGPU } from '../../engine/post_gpu.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain } from '../../engine/chunks.js';
 
+// scene.glb 的物件（blender/scenes/chaotic_era/build.py 命名）：材質（mats 的鍵；null 是群組，沒有網格）、名稱規則、應有的數量。
+// 每一種都核對數量，少任何一個就拒絕載入；數量變多可以。新增種類或減少數量時要改這張表
+const PARTS = [
+  ['portal', /^PyramidPortalVoid$/, 1], ['portal', /^DryhousePortal\d+$/, 5],
+  ['pyramid', /^PyramidTier\d+$/, 14], ['pyramid', /^PyramidBrazier\d+$/, 2],
+  ...['Stair', 'PortalL', 'PortalR', 'PortalLintel', 'ObsWallN', 'ObsWallE', 'ObsWallW', 'ObsWallSL', 'ObsWallSR', 'ObsPedestal', 'ObsScopeBase']
+    .map((n) => ['pyramid', new RegExp(`^Pyramid${n}$`), 1]),
+  ['dryhouse', /^DryhouseBase\d+$/, 5], ['dryhouse', /^DryhouseMid\d+$/, 5], ['dryhouse', /^DryhouseRoof\d+$/, 5],
+  ['dryhouse', /^DryhouseBut\d+_-?\d+_-?\d+$/, 30],
+  ['bronze', /^BronzeRing\d+$/, 2], ['bronze', /^BronzeScope$/, 1], ['bronze', /^BronzeSphere$/, 1],
+  ['lake', /^Lake$/, 1],
+  ['wood', /^DeadTree\d+_t$/, 4], ['wood', /^DeadTree\d+_t_\d+$/, 12], ['wood', /^DeadTree\d+_t_\d+_\d+$/, 24],
+  ['fiber', /^Dehydrated\d+$/, 8],
+  ['cable', /^Rope\d+_c$/, 3], ['cable', /^Rope\d+_\d+$/, 18], ['cable', /^RopePull\d+_-?\d+$/, 6],
+  ['bob', /^Bob\d+$/, 3],
+  ['tower', /^Tower\d+-?\d+$/, 6], ['tower', /^Plinth\d+-?\d+$/, 6], ['tower', /^Capital\d+-?\d+$/, 6],
+  ['tower', /^Beam\d+$/, 3], ['tower', /^Bollard\d+_-?\d+$/, 6],
+  [null, /^Pyramid$/, 1], [null, /^Dryhouses$/, 1], [null, /^Dryhouse\d+$/, 5], [null, /^Pendulums$/, 1], [null, /^Pivot\d+$/, 3],
+  [null, /^Props$/, 1], [null, /^DeadTree\d+$/, 4],
+];
+
+// 依規則表核對 glb 的物件；不認得的與數量不足的一次全部列出。訊息中的 # 代表編號
+function checkNames(root, url, parts) {
+  const unknown = [], count = parts.map(() => 0);
+  root.traverse((o) => {
+    if (o === root) return;
+    const k = parts.findIndex(([mat, re]) => !!mat === !!o.isMesh && re.test(o.name));
+    if (k < 0) unknown.push(o.name || '（未命名）');
+    else count[k]++;
+  });
+  const missing = parts.flatMap(([, re, need], k) => {
+    if (count[k] >= need) return [];
+    const kind = re.source.slice(1, -1).replace(/(-\?)?\\d\+/g, '#');
+    return need === 1 ? [kind] : [`${kind}（應有 ${need} 個，只有 ${count[k]} 個）`];
+  });
+  if (!unknown.length && !missing.length) return;
+  const why = [unknown.length && `不認得的物件 ${unknown.join('、')}`, missing.length && `缺少物件 ${missing.join('、')}`].filter(Boolean).join('；');
+  const hint = unknown.some((n) => n.startsWith('Ground')) ? '這是仍含地形的舊版，請重新匯出或複製，並重新整理頁面' : '請重新匯出或複製；場景的物件有增減時要改 ground_gpu.js 的 PARTS';
+  throw new Error(`${url} 的內容不符：${why}。${hint}`);
+}
+
+export const partMaterial = (name) => PARTS.find(([mat, re]) => mat && re.test(name))?.[0];
+export const checkScene = (root, url = 'scene.glb') => checkNames(root, url, PARTS);
+export const checkRocks = (root, count, url = 'rocks.glb') => checkNames(root, url, Array.from({ length: count }, (_, k) => ['rock', new RegExp(`^Rock${k}$`), 1]));
+
 export const EXPOSURE_BIAS = -0.35;
 const SHUTTER = 0.5;
 const FSTOP = 0.6;
@@ -302,10 +347,15 @@ export async function createGroundWorldGPU({
     fetchBin(mapsUrl, mapsBytes, onProgress ? (l, t) => { parts.maps = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
   ]);
 
-  const heights = parseHeights(heightBuf, heightUrl);
-  sceneGlb.scene.traverse((o) => {
-    if (o.name.startsWith('Ground')) throw new Error(`${sceneUrl} 是舊版（仍含地形 ${o.name}）：請重新匯出或複製，並重新整理頁面`);
-  });
+  let heights;
+  try {
+    heights = parseHeights(heightBuf, heightUrl);
+    checkScene(sceneGlb.scene, sceneUrl);
+    checkRocks(rockGlb.scene, meta.rock_counts.length, rocksGlbUrl);
+  } catch (e) {
+    say(e.message);   // 電影版沒有其他地方顯示原因；模擬器由 ensureGround 顯示
+    throw e;
+  }
 
   report(0.86, '建立地表材質與實例…');
   const rockMats = new Float32Array(rockBuf);
@@ -349,21 +399,12 @@ export async function createGroundWorldGPU({
     if (o.name.startsWith('Pivot')) pivots.push(o);
     if (!o.isMesh) return;
     const n = o.name;
-    o.material = n.startsWith('Ground') ? mats.ground
-      : n === 'PyramidPortalVoid' || n.startsWith('DryhousePortal') ? mats.portal
-      : n.startsWith('Pyramid') ? mats.pyramid
-      : n.startsWith('Dryhouse') ? mats.dryhouse
-      : n.startsWith('Bronze') ? mats.bronze
-      : n === 'Lake' ? mats.lake
-      : n.startsWith('DeadTree') ? mats.wood
-      : n.startsWith('Dehydrated') ? mats.fiber
-      : n.startsWith('Rope') ? mats.cable
-      : n.startsWith('Bob') ? mats.bob : mats.tower;
+    if (n !== 'GroundChunk') o.material = mats[partMaterial(n)];
     o.castShadow = n !== 'Lake';
     o.receiveShadow = true;
     o.geometry.computeBoundsTree({ maxDepth: 64 });
     groundMeshes.push(o);
-    if (!n.startsWith('Ground') && n !== 'Lake' && !n.startsWith('Dehydrated')) obstacleMeshes.push(o);
+    if (n !== 'GroundChunk' && n !== 'Lake' && !n.startsWith('Dehydrated')) obstacleMeshes.push(o);
   });
   pivots.sort((a, b) => a.name.localeCompare(b.name));
   scene.add(sceneGlb.scene);

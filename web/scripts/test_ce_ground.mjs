@@ -1,6 +1,10 @@
-// 地表素材測試（不需瀏覽器）：地形重建公式與高度檔檢查。
-// 用法：node scripts/test_ce_ground.mjs
+// 地表素材測試（不需瀏覽器）：地形重建公式、高度檔檢查、glb 物件名稱檢查。
+// 用法：node scripts/test_ce_ground.mjs（需先有 public/scenes/chaotic_era/ 的 scene.glb、rocks.glb、timeline.json）
+import fs from 'node:fs';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { parseHeights, buildTerrain } from '../src/scenes/chaotic_era/terrain_mesh.js';
+import { checkScene, checkRocks, partMaterial } from '../src/scenes/chaotic_era/ground_gpu.js';
 
 let failed = 0;
 const check = (name, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); if (!ok) failed++; };
@@ -77,5 +81,47 @@ const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u
   check('高度檔過長時報錯', /大小不符/.test(errorOf(() => parseHeights(new Uint8Array([...new Uint8Array(good), 0, 0, 0, 0]).buffer))));
   const html = new TextEncoder().encode('<!doctype html><title>dev server 對缺檔回傳的首頁</title>').buffer;
   check('不是高度檔時報錯', /不是地形高度檔/.test(errorOf(() => parseHeights(html))) && /不是地形高度檔/.test(errorOf(() => parseHeights(new ArrayBuffer(3)))), errorOf(() => parseHeights(html)));
+}
+
+// 4. 物件名稱：以 GLTFLoader 實際載入的結果核對（名稱會被清理）；不認得、缺少的全部列出
+{
+  const DIR = new URL('../public/scenes/chaotic_era/', import.meta.url);
+  const load = async (f) => (await new GLTFLoader().parseAsync(new Uint8Array(fs.readFileSync(new URL(f, DIR))).buffer, '')).scene;
+  const nRocks = JSON.parse(fs.readFileSync(new URL('timeline.json', DIR))).meta.rock_counts.length;
+  const add = (root, name, mesh = true) => { const o = mesh ? new THREE.Mesh() : new THREE.Group(); o.name = name; root.add(o); };
+  const scene = await load('scene.glb'), rocks = await load('rocks.glb');
+  const ok = errorOf(() => checkScene(scene)) || errorOf(() => checkRocks(rocks, nRocks));
+  check('現有 scene.glb、rocks.glb 通過檢查', ok === '', ok);
+  const kinds = {};
+  scene.traverse((o) => { if (o.isMesh) (kinds[partMaterial(o.name)] ??= []).push(o.name); });
+  check('十種材質都有物件使用', Object.keys(kinds).length === 10, Object.entries(kinds).map(([k, v]) => `${k} ${v.length}`).join('、'));
+
+  // 只刪除、不加入別的物件。種類由實際載入的名稱推得（編號換成 #），不讀 ground_gpu.js 的規則表；檢查不看父子關係，所以攤平成一層，刪群組時不連帶刪子物件
+  const nodes = [];
+  scene.traverse((o) => { if (o !== scene) nodes.push(o); });
+  const without = (drop) => { const g = new THREE.Group(); for (const o of nodes) if (!drop(o)) add(g, o.name, !!o.isMesh); return errorOf(() => checkScene(g)); };
+  const reported = (msg, name) => !msg.includes('不認得') && msg.split('缺少物件 ')[1]?.includes(name.match(/^[A-Za-z]+/)[0]);
+  const kindOf = (o) => o.name.replace(/-?\d+/g, '#'), kinds2 = [...new Set(nodes.map(kindOf))];
+  check('攤平後完整的物件清單通過', without(() => false) === '', `${nodes.length} 個物件`);
+  const pivot = without((o) => o.name === 'Pivot1');
+  check('scene 只缺一個物件時報錯', reported(pivot, 'Pivot1'), pivot);
+  const quietKinds = kinds2.filter((k) => !reported(without((o) => kindOf(o) === k), k));
+  check('整類刪除必報錯', kinds2.length > 30 && quietKinds.length === 0, `${kinds2.length} 類，漏報：${quietKinds.join('、') || '無'}`);
+  const quiet = nodes.filter((d) => !reported(without((o) => o === d), d.name)).map((o) => o.name);
+  check('刪除任何一個物件必報錯', quiet.length === 0, `${nodes.length} 個，漏報：${quiet.join('、') || '無'}`);
+  const fewer = await load('rocks.glb');
+  fewer.getObjectByName('Rock5').removeFromParent();
+  const rockMsg = errorOf(() => checkRocks(fewer, nRocks));
+  check('rocks 只缺一個形狀時報錯', rockMsg.includes('缺少物件 Rock5。') && !rockMsg.includes('不認得'), rockMsg);
+
+  add(scene, 'Tower9x'); add(scene, 'Obelisk'); add(scene, 'PivotX', false); add(scene, 'Pyramid');   // 網格不可用群組的名稱
+  for (const n of ['Pivot1', 'Lake']) scene.getObjectByName(n).removeFromParent();
+  const bad = errorOf(() => checkScene(scene, 'a.glb'));
+  check('不認得與缺少的物件一次全部列出', ['a.glb', '不認得的物件 Tower9x、Obelisk、PivotX、Pyramid', '缺少物件 Lake、', 'Bob#（應有 3 個，只有 2 個）', 'Pivot#（應有 3 個，只有 2 個）'].every((t) => bad.includes(t)), bad);
+  const old = await load('scene.glb'); add(old, 'Ground');
+  check('仍含地形的舊版 scene.glb 拒載', /Ground.*舊版/.test(errorOf(() => checkScene(old))), errorOf(() => checkScene(old)));
+  rocks.getObjectByName('Rock3').removeFromParent(); add(rocks, `Rock${nRocks}`);
+  const rk = errorOf(() => checkRocks(rocks, nRocks));
+  check('岩塊形狀缺少或多出時報錯', rk.includes(`不認得的物件 Rock${nRocks}`) && rk.includes('缺少物件 Rock3'), rk);
 }
 process.exit(failed ? 1 : 0);
