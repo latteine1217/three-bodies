@@ -11,6 +11,7 @@ import { SENS_RANGE } from '../../engine/player.js';
 
 const fmt = (x) => String(+Number(x).toFixed(5));
 const SHORT = 560;   // 低於此高度（px）時，儀表板與觸控搖桿放不下同一側
+const NARROW = 900;  // 此寬度（px）以下，參數面板橫跨整個畫面（同 index.html 的 media query）
 const hexRgb = (rgb) => `#${new THREE.Color(...rgb).getHexString()}`;
 
 // 面板只列週期解：數量多，用懸浮窗的軌跡縮圖挑選（orbit_gallery.js），選了才顯示該解的資料。情境預設不列在面板，供開場與 ?preset= 使用
@@ -24,6 +25,8 @@ export function createSimulatorUI({
   onReset,
   onResetView,
   onImportConfig,
+  onRetryGround,
+  onLayout,
   getConfig,
 }) {
   const host = document.createElement('div');
@@ -39,23 +42,22 @@ export function createSimulatorUI({
       <header>
         <b>三體模擬器</b>
         <div class="sim-actions">
-          <button type="button" data-act="run" title="暫停或繼續 (P)">暫停</button>
           <button type="button" data-act="reset" title="重跑目前初值">重跑</button>
           <button type="button" data-act="fold" aria-label="收合參數面板">收合</button>
         </div>
       </header>
       <div class="sim-body">
         <section class="sim-sec sim-periodic">
-          <div class="sim-sec-head"><span id="sim-orbit-label">週期解</span></div>
-          <button type="button" id="sim-orbit" aria-haspopup="dialog" aria-labelledby="sim-orbit-label sim-orbit-name"><span data-orbit-thumb></span><span id="sim-orbit-name" data-orbit-name>選擇週期解…</span></button>
+          <div class="sim-sec-head"><span id="sim-orbit-label">目前軌道</span></div>
+          <button type="button" id="sim-orbit" aria-haspopup="dialog" aria-labelledby="sim-orbit-label sim-orbit-name sim-orbit-act"><span data-orbit-thumb></span><span id="sim-orbit-name" data-orbit-name></span><span id="sim-orbit-act" class="act">選擇軌道</span></button>
           <div class="sim-orbit-info" data-orbit-info hidden></div>
         </section>
 
-        <section class="sim-sec">
-          <div class="sim-sec-head"><span>天體初值</span><button type="button" class="sim-link" data-act="apply" hidden>套用變更</button></div>
+        <details class="sim-sec sim-init">
+          <summary><span>天體初值</span><button type="button" class="sim-link" data-act="apply" hidden>套用變更</button></summary>
           <div class="sim-bodies">
             ${NAMES.map((n, i) => `
-              <details class="sim-body-card" ${i === 0 ? 'open' : ''}>
+              <details class="sim-body-card">
                 <summary><i class="dot" data-dot="${i}"></i><span>${n}</span><small data-mini="${i}"></small></summary>
                 <div class="sim-fields">
                   ${i < 3 ? `<div class="row two"><span>質量</span><input inputmode="decimal" data-key="mass.${i}" aria-label="${n} 質量"><span>溫度 K</span><input inputmode="decimal" data-key="temp.${i}" aria-label="${n} 溫度"></div>` : ''}
@@ -65,7 +67,7 @@ export function createSimulatorUI({
               </details>
             `).join('')}
           </div>
-        </section>
+        </details>
 
         <section class="sim-sec">
           <details class="sim-body-card">
@@ -96,8 +98,8 @@ export function createSimulatorUI({
 
         <section class="sim-sec sim-share">
           <button type="button" data-act="share">複製連結</button>
-          <button type="button" data-act="export">匯出 JSON</button>
-          <button type="button" data-act="import">匯入 JSON</button>
+          <button type="button" class="quiet" data-act="export">匯出 JSON</button>
+          <button type="button" class="quiet" data-act="import">匯入 JSON</button>
           <input type="file" accept="application/json,.json" data-file hidden>
         </section>
         <div class="sim-toast" role="status" aria-live="polite"></div>
@@ -138,6 +140,24 @@ export function createSimulatorUI({
       </div>
     </section>
 
+    <div id="sim-notices">
+      <div class="notice" data-notice="load" role="alert" hidden>
+        <p><b>地表載入失敗</b><small data-reason></small></p>
+        <button type="button" class="primary" data-act="retry">重試</button>
+        <button type="button" class="close" data-act="close-load" aria-label="關閉">×</button>
+      </div>
+      <div class="notice" data-notice="halt" role="alert" hidden>
+        <p><b data-reason></b></p>
+        <button type="button" class="primary" data-act="rerun">重跑</button>
+        <button type="button" data-act="other">選擇其他軌道</button>
+      </div>
+      <div class="notice light" data-notice="crash" role="status" hidden>
+        <p data-reason></p>
+        <button type="button" data-act="rerun-crash">重跑</button>
+        <button type="button" class="close" data-act="close-crash" aria-label="關閉">×</button>
+      </div>
+    </div>
+
     <div id="sim-loader" hidden>
       <div class="loader-card">
         <div class="loader-title">載入三體星地表場景</div>
@@ -157,6 +177,28 @@ export function createSimulatorUI({
     .sim-orbit-info .tag { margin-left: 10px; color: #9be8cd; }
     .sim-orbit-info small { display: block; font-size: 11px; opacity: 0.65; }
     body.sim-dash-open { --pad-bottom: 216px; }
+    #sim-notices { position: fixed; left: 50%; bottom: 68px; transform: translateX(-50%); z-index: 6; width: max-content; max-width: calc(100vw - 24px);
+      display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+    .notice { box-sizing: border-box; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; pointer-events: auto;
+      background: #0e1117f2; border: 1px solid #fff3; border-radius: 10px; backdrop-filter: blur(12px); font-size: 13px; }
+    .notice[hidden] { display: none; }
+    .notice p { margin: 0 8px 0 0; max-width: 340px; overflow-wrap: anywhere; }
+    .notice b { display: block; font-size: 15px; font-weight: 600; }
+    .notice small { display: block; margin-top: 2px; font-size: 11.5px; opacity: 0.7; }
+    .notice button { min-height: 34px; padding: 5px 12px; background: #fff1; color: inherit; border: 1px solid #fff3; border-radius: 5px; font: inherit; cursor: pointer; }
+    .notice button:hover { background: #fff2; }
+    .notice button.primary { background: #e9a45a; color: #1a1108; border-color: transparent; font-weight: 600; }
+    .notice button.close { min-width: 34px; padding: 0; border-color: transparent; background: none; font-size: 18px; line-height: 1; }
+    .notice.light { padding: 4px 6px 4px 14px; background: #0b0d12d6; border-color: #fff2; }
+    @media (max-width: 560px) { .notice:not(.light) p { flex: 1 0 100%; max-width: none; margin: 0; } }
+    @media (pointer: coarse) { .notice button { min-height: 44px; } .notice button.close { min-width: 44px; } }
+    @media (max-width: ${NARROW}px) {
+      body.sim-dash-open #sim-notices { bottom: 262px; }
+      body.sim-panel-open .notice:not([data-notice="load"]) { display: none; }   /* 面板蓋住畫面時，面板內就有重跑與選擇軌道 */
+    }
+    /* 觸控的地表：讓開搖桿與跳躍鈕；矮螢幕開儀表板時搖桿本來就隱藏 */
+    body.touch:not(.space) #sim-notices { bottom: calc(var(--pad-bottom, 84px) + 124px); }
+    @media (max-height: ${SHORT - 1}px) { body.sim-dash-open:not(.space) #sim-notices { bottom: 262px !important; } }
     @media (min-width: 901px) { body.sim-panel-open { --pad-right: 364px; } }
     @media (max-width: 900px) { body.sim-dash-open { --pad-bottom: 252px; } body.sim-panel-open #touch-pad { visibility: hidden; } }
     /* 矮螢幕（橫式手機）開儀表板後，剩下的高度放不下搖桿，收起儀表板才顯示 */
@@ -187,7 +229,10 @@ export function createSimulatorUI({
   const dots = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-dot="${i}"]`));
   const minis = [0, 1, 2, 3].map((i) => panel.querySelector(`[data-mini="${i}"]`));
   const orbitInfo = $('[data-orbit-info]');
-  const gallery = createOrbitGallery({ presets: ORBITS, trigger: $('#sim-orbit'), onOpen: haltInput, onSelect: onSelectPreset });
+  const gallery = createOrbitGallery({ presets: ORBITS, trigger: $('#sim-orbit'), onOpen: haltInput, onSelect: (id) => {
+    if (innerWidth <= NARROW) setPanelOpen(false);   // 窄螢幕的面板蓋住整個畫面，選完就收起來看軌道
+    onSelectPreset(id);
+  } });
   // 開窗時中止已在進行的場景操作：showModal() 只擋得住之後才開始的輸入，按住的移動鍵、搖桿、游標鎖定與畫布上的拖曳都會繼續
   let player = null;
   const dragging = new Set();   // 在畫布上按下、尚未放開的 pointerId
@@ -198,7 +243,11 @@ export function createSimulatorUI({
     player?.halt();
     player?.controls.unlock();
   }
-  const runBtn = panel.querySelector('[data-act="run"]');
+  // 暫停／繼續在底部列，兩種視角與面板收合時都看得到。按完交出焦點：否則地表按 Space 跳躍會再觸發按鈕
+  const runBtn = document.createElement('button');
+  runBtn.type = 'button';
+  runBtn.dataset.act = 'run';
+  document.querySelector('#bar').prepend(runBtn);
   const resetBtn = panel.querySelector('[data-act="reset"]');
   const applyBtns = [panel.querySelector('[data-act="apply"]'), panel.querySelector('[data-act="apply-foot"]')];
   const footEl = panel.querySelector('footer');
@@ -230,6 +279,46 @@ export function createSimulatorUI({
     toastTimer = setTimeout(() => { toastEl.textContent = ''; }, 2400);
   };
 
+  // === 畫面上的提示：地表載入失敗、推演停止、行星墜毀 ===
+  const notices = Object.fromEntries(['load', 'halt', 'crash'].map((k) => [k, $(`[data-notice="${k}"]`)]));
+  const setNotice = (kind, reason) => {
+    const el = notices[kind], text = el.querySelector('[data-reason]');
+    if (text.textContent !== (reason || '')) text.textContent = reason || '';
+    if (el.hidden === !reason) return;
+    el.hidden = !reason;
+    if (kind !== 'crash') onLayout();   // 訊息可能蓋住太陽，鏡頭讓開
+  };
+  let crashSeen = false;   // 使用者關閉了這一次的墜毀提示；重跑或換軌道後重新計
+  $('#sim-notices').addEventListener('click', (e) => {
+    const act = e.target.closest('button')?.dataset.act;
+    if (!act) return;
+    document.activeElement?.blur();
+    if (act === 'retry') { setNotice('load', ''); onRetryGround(); }
+    else if (act === 'close-load') setNotice('load', '');
+    else if (act === 'close-crash') { crashSeen = true; setNotice('crash', ''); }
+    else if (act === 'other') gallery.open();
+    else onReset();
+  });
+
+  // 沒有被介面遮住的區域中，最能放大半寬 ax、半高 ay 的形狀的矩形（px）。候選邊界是各元件的邊；只在調整鏡頭時計算
+  function clearRect(ax, ay) {
+    const W = innerWidth, H = innerHeight;
+    const boxes = ['#hud', '#sim-back', '#view-toggle', '#sim-top-tools', '#sim-dash', '#bar', '#sim-notices',
+      ...(W > NARROW ? ['#sim-panel'] : [])]   // 窄螢幕的面板蓋住整個畫面，以收起後的空位計算
+      .map((s) => document.querySelector(s).getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+    const edges = (size, lo, hi) => [...new Set([0, size, ...boxes.flatMap((r) => [r[lo], r[hi]])])].filter((v) => v >= 0 && v <= size).sort((a, b) => a - b);
+    const xs = edges(W, 'left', 'right'), ys = edges(H, 'top', 'bottom');
+    let best = null, top = 0;
+    for (const x0 of xs) for (const x1 of xs) for (const y0 of ys) for (const y1 of ys) {
+      const score = Math.min((x1 - x0) / ax, (y1 - y0) / ay);
+      if (x1 <= x0 || y1 <= y0 || score <= top) continue;
+      if (boxes.some((r) => r.left < x1 && r.right > x0 && r.top < y1 && r.bottom > y0)) continue;
+      top = score;
+      best = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    }
+    return best;
+  }
+
   const setPanelOpen = (open) => {
     panel.classList.toggle('closed', !open);
     panelToggle.setAttribute('aria-expanded', String(open));
@@ -245,14 +334,14 @@ export function createSimulatorUI({
   setPanelOpen(innerWidth >= 1080);
   setDashOpen(innerWidth >= 760 && innerHeight >= SHORT);
 
-  panelToggle.onclick = () => setPanelOpen(panel.classList.contains('closed'));
-  dashToggle.onclick = () => setDashOpen(dash.classList.contains('closed'));
-  panel.querySelector('[data-act="fold"]').onclick = () => setPanelOpen(false);
-  runBtn.onclick = () => onToggleRun();
+  panelToggle.onclick = () => { setPanelOpen(panel.classList.contains('closed')); onLayout(); };
+  dashToggle.onclick = () => { setDashOpen(dash.classList.contains('closed')); onLayout(); };
+  panel.querySelector('[data-act="fold"]').onclick = () => { setPanelOpen(false); onLayout(); };
+  runBtn.onclick = () => { runBtn.blur(); onToggleRun(); };
   resetBtn.onclick = () => onReset();
 
   for (const b of applyBtns) {
-    b.onclick = () => onApply(readRaw());
+    b.onclick = (e) => { e.preventDefault(); onApply(readRaw()); };   // 在 summary 裡的按鈕不可連帶收合初值
   }
 
   for (const tabBtn of dash.querySelectorAll('[data-tab]')) {
@@ -291,7 +380,7 @@ export function createSimulatorUI({
 
   function showPreset(id) {
     const o = ORBITS.find((p) => p.id === id)?.periodic;
-    gallery.show(o ? id : null);
+    gallery.show(o ? id : null, PRESETS.find((p) => p.id === id)?.name ?? '自訂初值');
     orbitInfo.hidden = !o;
     if (!o) return;
     const src = SOURCES[o.src], data = DATA_SOURCES[o.data], stability = SOURCES[o.stableSrc] ?? STABILITY_SOURCE;
@@ -356,7 +445,6 @@ export function createSimulatorUI({
   panel.addEventListener('input', () => {
     for (const k of ['containR', 'containK', 'containDamp']) field[k].disabled = !field.contain.checked;
     setDirty(true);
-    showPreset(null);
     onPreviewEdit(readRaw());
   });
 
@@ -420,7 +508,7 @@ export function createSimulatorUI({
     resetCamBtn = document.createElement('button');
     resetCamBtn.type = 'button';
     resetCamBtn.id = 'reset-view';
-    resetCamBtn.textContent = '重設視角 (R)';
+    resetCamBtn.innerHTML = '重設視角<kbd> (R)</kbd>';
     resetCamBtn.onclick = () => onResetView();
     spaceTools.append(resetCamBtn);
   }
@@ -514,8 +602,11 @@ export function createSimulatorUI({
     }
   }
 
-  // halted：推演停止的說明（太陽相撞或數值失效），沒有時為空字串
-  function updateDashboard(sum, running, broken, halted = '') {
+  // halted：推演停止的說明（太陽相撞或數值失效），沒有時為空字串。crashed：行星墜毀的說明，太陽仍在推演
+  function updateDashboard(sum, running, broken, halted = '', crashed = '') {
+    setNotice('halt', halted || (broken ? '數值發散，推演停止' : ''));
+    if (!crashed) crashSeen = false;
+    setNotice('crash', broken || crashSeen ? '' : crashed);
     runBtn.textContent = halted ? '已停止' : broken ? '已發散' : running ? '暫停' : '繼續';
     runBtn.title = halted || (broken ? '數值發散，請重跑或調整初值' : '暫停或繼續 (P)');
     runBtn.disabled = broken || !!halted;
@@ -561,5 +652,9 @@ export function createSimulatorUI({
     readRaw,
     setPlayer,
     showToast,
+    setNotice,
+    clearRect,
+    loadOrbits: gallery.load,
+    orbitPath: gallery.path,
   };
 }

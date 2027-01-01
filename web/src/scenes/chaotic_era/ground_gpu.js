@@ -11,6 +11,7 @@ import { loadBin } from './timeline.js';
 import { parseHeights, buildTerrain, unpackMaps } from './terrain_mesh.js';
 import { SkyGPU } from '../../engine/sky_gpu.js';
 import { sunHaze, atmoDensity } from '../../engine/sky_math.js';
+import { NIGHT_EV } from './live.js';
 import { texturesLoaded } from '../../engine/shaderlib.js';
 import {
   sharedGPU, tempGPU, dustGPU, contactGPU, terrainMapsGPU, createGroundFogNode,
@@ -341,6 +342,10 @@ export async function createGroundWorldGPU({
     fetchBytes(mapsUrl, onProgress ? (l, t) => { parts.maps = Math.min(l / Math.max(t, 1), 1); bump(); } : null),
   ]);
 
+  // 所有貼圖都已在上面建立材質時開始下載。要在建立 Player 之前等完：Player 一建立就註冊輸入監聽，之後才失敗的話，重試後會有兩份
+  report(0.85, '載入貼圖…');
+  await texturesLoaded();
+
   const heights = parseHeights(heightBuf, heightUrl), maps = unpackMaps(mapBuf, mapsUrl);
   checkScene(sceneGlb.scene, sceneUrl);
   checkRocks(rockGlb.scene, meta.rock_counts.length, rocksGlbUrl);
@@ -413,7 +418,7 @@ export async function createGroundWorldGPU({
   const player = new Player(camera, canvas, groundMeshes, obstacleMeshes);
 
   const opts = {
-    envEvery: 3, nightEV: 1.9, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
+    envEvery: 3, nightEV: NIGHT_EV, nightFill: 0.06, dust: 1, haze: 1, heat: 1, dof: true,
     ice: 1, thin: 1, ember: 1, sunAtmo: 1, dual: 1, flyHalo: 1, snow: 1, fires: 1, steam: 1,
   };
   let shadowSun = 0, lensReady = false, envCounter = 0;
@@ -587,9 +592,6 @@ export async function createGroundWorldGPU({
     restore();
     await renderer.backend.device.queue.onSubmittedWorkDone();
   }
-
-  report(0.9, '載入貼圖…');
-  await texturesLoaded();
 
   return {
     meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, player, opts, novelFx,

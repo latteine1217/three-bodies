@@ -122,13 +122,13 @@ const TIMES = [0.05, 2.9, 6.6];   // 恆紀元、巨日、飛星
 }
 check('主控台無錯誤', errs.length === 0, errs.slice(0, 3).join('｜') || '0 則');
 
-// 6. 地表素材缺檔、截斷：載入時丟錯，參數面板的提示說明原因
+// 6. 地表素材缺檔、截斷：載入時丟錯，畫面上的訊息說明原因；錄影模式中止，不退回太空視角
 for (const [name, reply, want] of [['缺 rocks.bin', { status: 404 }, /HTTP 404.*rocks\.bin/], ['rocks.bin 截斷', { status: 200, body: 'x' }, /rocks\.bin 大小不符/]]) {
   const p = await b.newPage(), msgs = [];
   p.on('pageerror', (e) => msgs.push(e.message));
   await p.route('**/rocks.bin', (r) => r.fulfill(reply));
   await p.goto(`${BASE}&view=ground&record&w=320&h=180`);
-  const text = await p.waitForFunction(() => { const s = document.querySelector('.sim-toast')?.textContent; return s?.includes('rocks.bin') && s; }, null, { timeout: 60000 }).then((h) => h.jsonValue(), () => '沒有提示');
+  const text = await p.waitForFunction(() => { const s = document.querySelector('[data-notice="load"]:not([hidden]) [data-reason]')?.textContent; return s?.includes('rocks.bin') && s; }, null, { timeout: 60000 }).then((h) => h.jsonValue(), () => '沒有提示');
   await p.waitForTimeout(200);
   check(`${name}時明確報錯`, want.test(text) && msgs.some((m) => want.test(m)) && !(await p.evaluate(() => document.body.classList.contains('ready'))), text);
   await p.close();

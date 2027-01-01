@@ -8,7 +8,7 @@
 //   lava     酷熱時有熔岩、平時沒有；裂縫有熱有冷
 //   heat     熱浪只在酷熱時啟用、只動地平線附近
 //   terrain  天際線有山（不是平線）、近景有岩脊與明暗；低空的太陽不被地形擋住
-//   slide    鏡頭平移時地面貼圖不滑動；素材缺檔時不會啟動
+//   slide    鏡頭平移時地面貼圖不滑動；素材缺檔時不進入地表
 //   record   景深只在錄影；同一幀重算逐像素相同
 // 用法：HC_URL=http://localhost:5173 node scripts/test_ce_look.mjs
 import { chromium } from 'playwright';
@@ -272,13 +272,13 @@ console.log('=== slide ===');
     return out.sort((x, y) => x - y);
   });
   check(cor.length >= 5 && cor[0] > SLIDE_MIN, `鏡頭前進 3 m，${cor.length} 處山坡同一點亮度的相關係數最低 ${cor[0]?.toFixed(3)} > ${SLIDE_MIN}（${cor.map((v) => v.toFixed(2)).join(' ')}）`);
-  // 素材缺檔：不可帶著壞貼圖進入地表
-  const p = await browser.newPage(); let msg = '';
-  p.on('pageerror', (e) => { msg += e.message; }); p.on('console', (m) => { if (m.type() === 'error') msg += m.text(); });
+  // 素材缺檔：不可帶著壞貼圖進入地表；退回太空視角，提示說明是哪個檔案，並可重試
+  const p = await browser.newPage();
   await p.route('**/terrain_maps.bin', (r) => r.fulfill({ status: 404, body: 'x' }));
   await p.goto(`${URL0}/?scene=simulator&view=ground`);
-  const entered = await p.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 15000 }).then(() => true, () => false);
-  check(!entered && msg.includes('載入失敗'), `terrain_maps.bin 缺檔時停在載入並說明原因：ready ${entered}`);
+  await p.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 60000 }).catch(() => {});
+  const miss = await p.evaluate(() => { const D = window.trisolaris?.debug, n = document.querySelector('[data-notice="load"]'); return { view: D?.view, ground: !!D?.ground, seen: !!n?.checkVisibility(), text: n?.querySelector('[data-reason]')?.textContent ?? '', retry: !!n?.querySelector('[data-act="retry"]')?.checkVisibility() }; });
+  check(miss.view === 'space' && !miss.ground && miss.seen && miss.text.includes('terrain_maps.bin') && miss.retry, `terrain_maps.bin 缺檔時不進入地表，說明檔名並可重試：${JSON.stringify(miss)}`);
   await p.close();
 }
 

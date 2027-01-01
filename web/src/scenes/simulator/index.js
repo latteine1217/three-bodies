@@ -2,6 +2,7 @@
 import * as THREE from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { NBody, STEP, R_SUN, NAMES, sunRadius, luminosity, blackbody } from '../chaotic_era/nbody.js';
+import { dropFailedTextures } from '../../engine/shaderlib.js';
 import { LiveSky, aimSun, RATE } from '../chaotic_era/live.js';
 import { newState } from '../chaotic_era/timeline.js';
 import { SUN_SCALE, TRAIL, PLANET_COLOR, fillTrail, surfaceGain } from '../chaotic_era/space_data.js';
@@ -11,7 +12,7 @@ import {
 } from '../chaotic_era/space_gpu.js';
 import { createGroundWorldGPU as createGroundWorld, loadGroundMetaGPU as loadGroundMeta } from '../chaotic_era/ground_gpu.js';
 import {
-  CANONICAL_REF, DEFAULT_OBSERVER, buildPreset, parseSimInput, makeObserver, decodeConfigHash,
+  CANONICAL_REF, DEFAULT_OBSERVER, PRESETS, buildPreset, parseSimInput, makeObserver, decodeConfigHash, serializeConfig,
 } from './presets.js';
 import { Telemetry, ERA_META, sunFlux, groundEra, groundTempC, collisionStatus, IMPRECISE_STATUS } from './telemetry.js';
 import { createSimulatorUI } from './dashboard.js';
@@ -39,7 +40,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   );
   const group = new THREE.Group();
   group.add(...bodies, ...trails, ring);
-  const labels = NAMES.map((n, i) => makeLabel(n, i < 3 ? '#f3ece0' : '#a5f5dc', 14, i < 3 ? [-0.25, -0.35] : [1.35, 1.1]));
+  const labels = NAMES.map((n, i) => makeLabel(n, i < 3 ? '#f3ece0' : '#a5f5dc', 14, i < 3 ? [1, 1] : [-1, -1]));
   const center = new THREE.Vector3();
 
   // 核心推演狀態
@@ -81,7 +82,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   // broken：推演不能再繼續。原因是太陽相撞、點質量模式數值失效（兩者有各自的說明），或出現非有限值（數值發散）
   const halted = () => (sim.collision ? { eraKind: 'collision', eraLabel: collisionStatus(sim.collision) }
     : broken && sim.imprecise() ? { eraKind: 'imprecise', eraLabel: IMPRECISE_STATUS } : null);
-  const refreshDash = () => ui.updateDashboard(telemetry.summary(), running, broken, halted()?.eraLabel);
+  const refreshDash = () => ui.updateDashboard(telemetry.summary(), running, broken, halted()?.eraLabel, sim.crashed >= 0 ? telemetry.latest.eraLabel : '');
 
   const recordAt = (k) => {
     for (let i = 0; i < 4; i++) {
@@ -202,14 +203,55 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     if (!broken) pose();
   }
 
-  const spaceSource = { group, bodies, labels, center, update: stepFrame };
+  // 影響軌道的數值，用來比對組態是否與預設相同（匯入的組態可以沿用預設名稱而改了初值）
+  const orbitKey = ({ init, params: q }) => { const { m, p, u, c, collide } = serializeConfig({ init, params: q }); return JSON.stringify([m, p, u, c, collide]); };
+
+  // 鏡頭要放進畫面的軌跡範圍（相對質心的顯示座標）：畫面上的尾跡，加上接下來會經過的地方。
+  // 週期解用圖鑑既有的整個週期；其他組態由目前狀態往前試推一小段（約 25 ms，只在換軌道與重設視角時）
+  const SCOUT_SPAN = 6, SCOUT_SAMPLE = 50, SCOUT_WORK = 150000;   // 模擬單位、取樣間隔（步）、積分次數上限（一般為 6 萬，極小質量或近距離交會時多很多；不用時間當上限，結果才可重現）
+  function extent() {
+    const suns = [], planetPath = [];
+    const add = (x) => {
+      if (!x.every(Number.isFinite)) return;
+      const c = [0, 1, 2].map((k) => (sim.m[0] * x[k] + sim.m[1] * x[3 + k] + sim.m[2] * x[6 + k]) / sim.M);
+      for (let i = 0; i < x.length; i += 3) (i < 9 ? suns : planetPath).push(x[i] - c[0], x[i + 2] - c[2], c[1] - x[i + 1]);
+    };
+    add(sim.x.slice(0, 9));
+    for (let k = N - count; k < N; k++) {
+      const d = track.data.subarray(k * 12, k * 12 + 9);
+      add([0, 3, 6].flatMap((i) => [d[i], -d[i + 2], d[i + 1]]));
+    }
+    const entry = PRESETS.find((p) => p.id === curCfg.preset), orbit = entry?.periodic && orbitKey(entry.make()) === orbitKey(curCfg) ? entry.periodic : null;
+    const path = orbit && sim.t < orbit.T * (orbit.holds ?? 40) ? ui.orbitPath(orbit.id) : null;
+    if (path) {
+      for (let i = 0; i < path.length; i += 2) suns.push(path[i], 0, -path[i + 1]);
+    } else if (!broken) {
+      const row = (a) => [0, 3, 6, 9].map((i) => [...a.slice(i, i + 3)]);
+      const scout = new NBody({ mass: curCfg.init.mass, pos: row(sim.x), vel: row(sim.v) }, curCfg.params);
+      Object.assign(scout, { crashed: sim.crashed, E0: sim.E0, scale: sim.scale, dissipated: sim.dissipated });   // 接續目前的推演：墜毀的行星不復活，數值失效的判定相同
+      let work = 0;
+      scout.advance = (dt) => { work++; NBody.prototype.advance.call(scout, dt); };
+      while (scout.t < SCOUT_SPAN && !scout.collision && work < SCOUT_WORK) {
+        for (let k = 0; k < SCOUT_SAMPLE && !scout.imprecise(); k++) for (let j = 0; j < scout.sub; j++) scout.step();
+        if (scout.imprecise() || !scout.x.every(Number.isFinite)) break;   // 失效後的位置不可信，推演也會停在這裡
+        add(scout.crashed < 0 ? scout.x : scout.x.slice(0, 9));
+      }
+    }
+    return { suns, planet: planetPath, radius: Math.max(...stars.radius) * SUN_SCALE };
+  }
+
+  const spaceSource = { group, bodies, labels, center, update: stepFrame, extent, clearRect: RECORD ? null : (ax, ay) => ui.clearRect(ax, ay) };
   stage.setSource(spaceSource);
 
   // 按需載入三體星寫實地表場景（僅在首次切到地表時觸發）
   async function ensureGround() {
     if (ground) return ground;
     if (!groundPromise) {
+      const had = new Set(scene.children);
+      let failed = false;   // 失敗後其他檔案仍在下載，它們的進度不可再把載入畫面叫出來
+      dropFailedTextures();
       groundPromise = (async () => {
+        ui?.setNotice('load', '');
         ui?.setLoading(true, 0.02, '讀取地表設定…');
         const meta = await loadGroundMeta(GROUND_DIR);
         const g = await createGroundWorld({
@@ -223,7 +265,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
           renderer,
           scene,
           camera,
-          onProgress: (ratio, label) => ui?.setLoading(true, ratio, label),
+          onProgress: (ratio, label) => { if (!failed) ui?.setLoading(true, ratio, label); },
         });
         dressGround(g);
         ui?.setLoading(true, 0.94, '預先編譯著色器…');
@@ -237,9 +279,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
         ui?.setLoading(false);
         return g;
       })().catch((e) => {
+        failed = true;
         groundPromise = null;
+        scene.remove(...scene.children.filter((o) => !had.has(o)));   // 載到一半的燈光等物件：留著的話重試後會有兩份
         ui?.setLoading(false);
-        ui?.showToast(`地表載入失敗：${e.message}`);
+        ui?.setNotice('load', e.message);
         throw e;
       });
     }
@@ -255,11 +299,13 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     spawned = true;
   }
 
+  let unframed = 0;   // 進入太空視角後第幾幀重新取景：第一幀畫完，介面的文字與按鈕才換成太空的，才知道哪裡沒被遮住
   const setView = (v) => {
     view = v;
     if (v === 'ground' && !spawned) spawn();
     stage.setActive(v === 'space');
     stale = v === 'ground';
+    if (v === 'space') unframed = 2;
   };
 
   // 建立介面並載入初始組態（支援 #cfg=... 分享連結或 ?preset=...）
@@ -287,6 +333,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       applyConfig({ init: res.init, params: res.params, observer: res.observer, preset: res.preset }, { autoRun: true });
       stage.resetView();
     },
+    onRetryGround: () => shellApi?.toggleView(),
+    onLayout: () => stage.refit(),
     getConfig: () => curCfg,
   });
 
@@ -308,16 +356,25 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     applyConfig({ ...p, preset: p.id }, { autoRun: true });
   }
 
-  // 若網址指定 ?view=ground，啟動前直接載入地表
+  if (PRESETS.find((p) => p.id === curCfg.preset)?.periodic) await ui.loadOrbits().catch(() => {});   // 載入失敗時改用試推
+  stage.resetView();
+
+  // 若網址指定 ?view=ground，啟動前直接載入地表。失敗時從太空開始，原因與重試顯示在畫面上；錄影時照舊中止，以免錄成別的畫面
+  let first = 'space';
   if (params.get('view') === 'ground') {
-    await ensureGround();
-    setView('ground');
-  } else {
-    setView('space');
+    try {
+      await ensureGround();
+      first = 'ground';
+    } catch (e) {
+      if (RECORD) throw e;
+      console.error(e);
+    }
   }
+  setView(first);
 
   let dashAcc = 0;
   function update(frame, _cinematic, dt = 0) {
+    if (view === 'space' && unframed && shellApi && --unframed === 0) stage.refit(true);
     if (view === 'space') {
       stage.update(frame, dt);
     } else if (ground) {

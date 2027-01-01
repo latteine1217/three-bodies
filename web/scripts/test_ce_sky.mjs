@@ -15,13 +15,6 @@ import * as novel from '../src/scenes/chaotic_era/novel_math.js';
 const META = JSON.parse(fs.readFileSync(new URL('../public/scenes/chaotic_era/ground_meta.json', import.meta.url)));
 let failed = 0;
 const check = (name, ok, info) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); if (!ok) failed++; };
-// 已知未達原門檻的項目：limit 是原門檻，now 是記錄當時的值，sign = 1 表示越大越好、-1 表示越小越好。
-// 不比 now 差時印 KNOWN、不算失敗；比 now 差（容差為 now 的 1e-6）才 FAIL；達到原門檻則 PASS，並提示改回 check
-const known = (name, value, { limit, now, sign, why }, info) => {
-  if (sign * (value - limit) > 0) return check(name, true, `${info}（已達原門檻，可移除 known）`);
-  if (!(sign * (value - now) >= -1e-6 * Math.abs(now))) return check(name, false, `${info}；比已知值 ${now} 差（原門檻 ${limit}）`);
-  console.log(`KNOWN ${name}  ${info}；原門檻 ${sign > 0 ? '>' : '<'} ${limit}，已知值 ${now}。${why}`);
-};
 const deg = THREE.MathUtils.radToDeg, rad = THREE.MathUtils.degToRad;
 
 globalThis.fetch = async (url) => {   // public/ 下的檔案改由磁碟讀取
@@ -119,8 +112,14 @@ for (let f = 0; f < seq.length; f++) {
     for (let j = 0; j < 3; j++) if (s.dist[i] < s.dist[j] && D[i] + r[i] >= D[j] - r[j]) badOrder++;
   }
 }
-known('太陽在地形之外', nearest, { limit: TERRAIN_R, now: 19191.1833, sign: 1, why: '模擬器的巨日比影片更近，只有站在地形邊緣看對側時，太陽下緣才可能在遠山之前' },
-  `最近 ${nearest.toFixed(4)} m，地形最遠視距 ${TERRAIN_R.toFixed(0)} m`);
+check('太陽在地形之外', nearest > TERRAIN_R, `最近 ${nearest.toFixed(0)} m，地形最遠視距 ${TERRAIN_R.toFixed(0)} m`);
+{   // 其他預設的太陽可以更近：行星墜入太陽（NBody 判定 crashed）前視半徑約 36°，此時三顆仍須在地形之外且依序分層
+  const big = rad(36), near = newState();
+  near.sunDir.forEach((v) => v.set(0.6, 0.8, 0)); near.dist = [0.03, 0.04, 0.05]; near.ang = [big, big / 2, big / 4];
+  sky.update(near, camera);
+  const D = sky.suns.map((m) => m.position.length()), r = sky.suns.map((m) => m.scale.x), front = Math.min(...D.map((d, i) => d - r[i]));
+  check('墜落前的巨日也在地形之外', front > TERRAIN_R && Math.abs(Math.asin(r[0] / D[0]) - big) < 1e-9, `視半徑 36° 時最近 ${front.toFixed(0)} m`);
+}
 check('近的太陽視半徑等於資料', angErr < 0.01, `最大誤差 ${angErr.toFixed(3)}°`);
 check('日食時近的太陽在前', badOrder === 0 && badOcc === 0, `順序錯誤 ${badOrder} 次、遮擋名單錯誤 ${badOcc} 次`);
 check('飛星只畫亮核', flyMax < 0.1 && flyMin > 0.05, `視半徑 ${flyMin.toFixed(3)}~${flyMax.toFixed(3)}°（真實最小 0.31°）`);
@@ -167,7 +166,7 @@ check('星星依總照度淡出', s0 === 8 && s3 > 0.8 * s0 && s15 === 0, `照�
   const step = (k) => { let m = 0, at = 0; for (let f = 1; f < seq.length; f++) { const v = Math.abs(seq[f][k] - seq[f - 1][k]); if (v > m) { m = v; at = f; } } return [m, at]; };
   const [nj, nf] = step('night'), [dj, df] = step('dark');
   check('夜間程度平滑（night）', nj < 0.4, `單幀最大變化 ${nj.toFixed(2)}（第 ${nf} 幀）`);
-known('夜間程度平滑（dark）', dj, { limit: 0.15, now: 0.240213108, sign: -1, why: '影片用前後幀平均，即時推演只能用過去的資料，亮暗轉換較急' }, `單幀最大變化 ${dj.toFixed(6)}（第 ${df} 幀）`);
+  check('夜間程度平滑（dark）', dj < 0.15, `單幀最大變化 ${dj.toFixed(3)}（第 ${df} 幀）`);
 }
 
 // 5. 地表參數缺檔或不完整時拒載

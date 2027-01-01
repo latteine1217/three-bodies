@@ -13,7 +13,20 @@ import { TRAIL, fillTrail } from './space_data.js';
 const PLANET = 3;
 const R_PLANET = 0.015;
 const TRAIL_PX = 2.4;
-const HOME = new THREE.Vector3(0.55, 0.62, 1).normalize().multiplyScalar(5.6);
+// 起始視角：方向固定；距離由 fit() 依軌跡範圍與畫面空位決定，沒有軌跡資料時為 HOME_DIST
+const HOME = new THREE.Vector3(0.55, 0.62, 1).normalize();
+const HOME_X = new THREE.Vector3(0, 1, 0).cross(HOME).normalize();
+const HOME_Y = HOME.clone().cross(HOME_X);
+const HOME_DIST = 5.6;
+const MAX_DIST = 220;      // 鏡頭最遠的距離：比 far（300）近，注視點後方 80 單位內的天體不會被裁掉
+const FIT_PAD = 26;        // 軌跡與可用區域邊緣的間距（px），留給光暈與標籤
+const HALO = 7;            // 光暈半徑是日面的幾倍
+const HALO_SPAN = 0.2;     // 自動取景時，最大一顆太陽的光暈直徑不超過畫面邊長（長寬的幾何平均）的這個比例；再近光暈會蓋過軌跡
+// 標籤在天體的四個方位 [x, y]：右上、左下、左上、右下。重疊時換到下一個空的位置
+const LABEL_SLOTS = [[1, 1], [-1, -1], [-1, 1], [1, -1]];
+const LABEL_OFF = 1.15;    // 標籤最近的角離天體中心 1.15√2 ≈ 1.6 倍日面半徑（另加 LABEL_GAP），避開日面與最亮的內圈光暈
+const LABEL_GAP = 6;       // 標籤與別的標籤、日面的間距小於此值（px）時隨間距淡出，貼齊時完全透明
+const LABEL_FADE = 0.15;   // 淡入淡出的秒數
 const FOLLOW_DIST = 0.9;
 const EASE = 0.8;
 
@@ -142,7 +155,7 @@ export function makeSunGPU(color, radius) {
   const uColor = uniform(new THREE.Color(...color));
   const uGain = uniform(1.0);
   const uTime = uniform(0.0);
-  const uR = uniform(radius * 7);
+  const uR = uniform(radius * HALO);
   const g = new THREE.Group();
 
   const vP = varying(positionGeometry.normalize(), 'vSunP');
@@ -192,7 +205,8 @@ export function makeSunGPU(color, radius) {
   g.userData.gain = uGain;
   g.userData.time = uTime;
   g.userData.color = uColor;
-  g.userData.setScale = (k) => { core.scale.setScalar(k); uR.value = radius * 7 * k; };
+  g.userData.radius = radius;
+  g.userData.setScale = (k) => { core.scale.setScalar(k); uR.value = radius * HALO * k; g.userData.radius = radius * k; };
   return g;
 }
 
@@ -215,11 +229,12 @@ export function makePlanetGPU(colors) {
   })();
   g.add(new THREE.Mesh(new THREE.SphereGeometry(R_PLANET, 40, 24), planetMat));
 
-  g.userData = { u: { uDir: { value: dirVecs }, uLit: { value: litVecs } } };
+  g.userData = { radius: R_PLANET, u: { uDir: { value: dirVecs }, uLit: { value: litVecs } } };
   return g;
 }
 
-export function makeLabelGPU(text, color, px, anchor) {
+// slot：偏好的方位，LABEL_SLOTS 之一
+export function makeLabelGPU(text, color, px, slot) {
   const K = 2;
   const c = document.createElement('canvas');
   const x = c.getContext('2d');
@@ -241,9 +256,53 @@ export function makeLabelGPU(text, color, px, anchor) {
   const s = new THREE.Sprite(new THREE.SpriteNodeMaterial({
     map, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, fog: false,
   }));
-  s.center.set(...anchor);
   s.userData.size = [c.width / K, c.height / K];
+  s.userData.slots = [slot, ...LABEL_SLOTS.filter((q) => q.join() !== slot.join())];
+  s.userData.slot = slot;
   return s;
+}
+
+// 標籤互不重疊，也不壓到任何太陽的日面：依序為太陽 A、B、C、三體星，後面的讓前面的。讓位時先淡出、在看不見時換位置、再淡入，所以不會跳動。
+// fresh：不經淡入直接到位（換軌道、重設視角的第一幀）
+// 標籤的 userData.disc 為所屬天體畫出的半徑（px）；discs 為畫面上的日面 [x, y, r]
+const boxOf = (l, [sx, sy] = l.userData.slot) => {
+  const { x: w, y: h } = l.scale, d = l.userData.disc * LABEL_OFF + LABEL_GAP;
+  const x = l.position.x + (sx > 0 ? d : -d - w), y = l.position.y + (sy > 0 ? d : -d - h);
+  return [x, y, x + w, y + h];
+};
+const discGap = (b, [x, y, r]) => Math.hypot(Math.max(b[0] - x, x - b[2], 0), Math.max(b[1] - y, y - b[3], 0)) - r;
+const gapOf = (a, b) => Math.max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3]);
+function placeLabels(labels, discs, dt, w, h, fresh) {
+  const shown = labels.filter((l) => l.visible);
+  for (const l of labels) {
+    if (!l.visible) l.material.opacity = 0;
+    if (fresh) l.userData.slot = l.userData.slots[0];
+  }
+  shown.forEach((l, i) => {
+    const before = shown.slice(0, i);
+    const room = (slot) => { const b = boxOf(l, slot); return Math.min(...before.map((o) => gapOf(b, boxOf(o))), ...discs.map((q) => discGap(b, q))); };
+    const inside = (slot) => { const b = boxOf(l, slot); return b[0] >= 0 && b[1] >= 0 && b[2] <= w && b[3] <= h; };
+    const old = l.material.opacity, now = l.userData.slot;
+    let want = 1;
+    if (room(now) < LABEL_GAP || !inside(now)) {
+      const free = l.userData.slots.find((s) => room(s) >= LABEL_GAP + 2 && inside(s));
+      if (free && !(fresh || old < 0.02)) want = 0;
+      else if (free) l.userData.slot = free;
+      else if (room(now) <= 0) want = 0;
+    }
+    let a = fresh ? want : old + THREE.MathUtils.clamp(want - old, -dt / LABEL_FADE, dt / LABEL_FADE);
+    const box = boxOf(l);
+    for (const o of before) {
+      const { opacity } = o.material, gap = gapOf(box, boxOf(o));
+      if (opacity > 0.02) a = Math.min(a, gap <= 0 ? 0 : 1 - opacity * Math.max(1 - gap / LABEL_GAP, 0));
+    }
+    for (const q of discs) a = Math.min(a, Math.max(discGap(box, q) / LABEL_GAP, 0));
+    // 換到新位置後，等後面的標籤讓開才淡入
+    if (!fresh && old < 0.02 && shown.slice(i + 1).some((o) => o.material.opacity > 0.02 && gapOf(box, boxOf(o)) <= 0)) a = 0;
+    l.material.opacity = a;
+    l.center.set((l.position.x - box[0]) / l.scale.x, (l.position.y - box[1]) / l.scale.y);
+  });
+  for (const l of shown) l.visible = l.material.opacity > 0.02;
 }
 
 export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
@@ -278,12 +337,58 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
   const focus = new THREE.Vector3();
   const p = new THREE.Vector3();
   controls.target.copy(center);
-  camera.position.copy(center).add(HOME);
+  camera.position.copy(center).addScaledVector(HOME, HOME_DIST);
 
+  // zoom：進行中的鏡頭移動。pan：連同畫面偏移移到起始視角；auto：不是使用者要求的，使用者一動鏡頭就停止
   let follow = false, k = 0, zoom = null, w = W, h = H;
+  let extent = null, touched = false, fresh = true;   // touched：使用者自己轉動或縮放過，之後不再自動調整鏡頭
+  let home = { dist: HOME_DIST, x: 0, y: 0 };   // 起始視角的距離，與注視點偏離畫面中央的比例（向右、向下為正）
+  const shift = { x: 0, y: 0 };
+  controls.addEventListener('start', () => { touched = true; if (zoom?.auto) zoom = null; });
+  const applyShift = () => { camera.setViewOffset(w, h, -shift.x * w, -shift.y * h, w, h); };
+
+  // 起始視角：把軌跡範圍放進沒有被介面遮住的區域。source.extent() 為 { suns, planet, radius }，前兩者是相對質心的點 [x, y, z, …]；
+  // source.clearRect(半寬, 半高) 回傳最適合這個形狀的空位 { x, y, w, h }（px），沒有時用整個畫面。
+  // 三顆太陽一定放得下；行星常飛得很遠，只在不超過 HOME_DIST 時才為它拉遠
+  function fit() {
+    if (!extent) return;
+    const { suns, planet, radius } = extent;
+    let ax = 0, ay = 0;
+    for (let i = 0; i < suns.length; i += 3) { p.fromArray(suns, i); ax = Math.max(ax, Math.abs(p.dot(HOME_X))); ay = Math.max(ay, Math.abs(p.dot(HOME_Y))); }
+    const r = source.clearRect?.(ax + radius, ay + radius) ?? { x: 0, y: 0, w, h };
+    const f = h / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));   // 距離 1 時，單位長度的像素數 × 2
+    const fx = f / Math.max(r.w - 2 * FIT_PAD, 20), fy = f / Math.max(r.h - 2 * FIT_PAD, 20);
+    const reach = (points) => {
+      let d = 0;
+      for (let i = 0; i < points.length; i += 3) {
+        p.fromArray(points, i);
+        d = Math.max(d, p.dot(HOME) + Math.max((Math.abs(p.dot(HOME_X)) + radius) * fx, (Math.abs(p.dot(HOME_Y)) + radius) * fy));
+      }
+      return d;
+    };
+    const glow = HALO * radius * f / (HALO_SPAN * Math.sqrt(w * h));
+    const dist = suns.length ? Math.min(Math.max(reach(suns), Math.min(reach(planet), HOME_DIST), glow), MAX_DIST) : HOME_DIST;
+    controls.maxDistance = Math.min(Math.max(25, dist * 1.5), MAX_DIST);
+    home = { dist, x: (r.x + r.w / 2) / w - 0.5, y: (r.y + r.h / 2) / h - 0.5 };
+  }
+  const goHome = () => {
+    zoom = null;
+    camera.position.copy(controls.target).addScaledVector(HOME, home.dist);
+    Object.assign(shift, { x: home.x, y: home.y });
+    applyShift();
+  };
+  // 可用區域改變（開關面板、介面就緒）：使用者沒動過鏡頭才重新對準，instant 為 false 時平滑移動
+  const refit = (instant = false) => {
+    if (touched) return;
+    fit();
+    if (follow) return;   // 跟隨行星時不動鏡頭，結束跟隨再移到新的取景
+    if (instant) { goHome(); fresh = true; return; }
+    zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: home.dist, x: shift.x, y: shift.y, pan: true, auto: true };
+  };
+
   function layout() {
     camera.aspect = w / h;
-    camera.updateProjectionMatrix();
+    applyShift();
     Object.assign(flat, { right: w, top: h });
     flat.updateProjectionMatrix();
     uPx.value = h / 1080 * renderer.getPixelRatio();
@@ -304,18 +409,19 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
   };
   const setFollow = (on) => {
     follow = on;
-    zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: on ? FOLLOW_DIST : HOME.length() };
+    zoom = { s: 0, from: camera.position.distanceTo(controls.target), to: on ? FOLLOW_DIST : home.dist, x: shift.x, y: shift.y, pan: !on && !touched };
   };
   const syncFollow = () => {
     const b = document.querySelector('#follow');
-    if (b) b.textContent = follow ? '對準質心 (F)' : '跟隨行星 (F)';
+    if (b) b.innerHTML = `${follow ? '對準質心' : '跟隨行星'}<kbd> (F)</kbd>`;
   };
   const resetView = () => {
     stopInertia();
-    follow = false; k = 0; zoom = null;
-    const c = source?.center ?? center;
-    controls.target.copy(c);
-    camera.position.copy(c).add(HOME);
+    follow = false; k = 0; touched = false; fresh = true;
+    extent = source?.extent?.() ?? null;
+    fit();
+    controls.target.copy(source?.center ?? center);
+    goHome();
     controls.update();
     syncFollow();
   };
@@ -327,10 +433,14 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
     controls.target.copy(focus);
     if (zoom) {
       zoom.s = Math.min(zoom.s + dt / EASE, 1);
-      p.copy(camera.position).sub(focus).setLength(
-        zoom.from * Math.pow(zoom.to / zoom.from, zoom.s * zoom.s * (3 - 2 * zoom.s)),
-      );
+      const e = zoom.s * zoom.s * (3 - 2 * zoom.s);
+      p.copy(camera.position).sub(focus).setLength(zoom.from * Math.pow(zoom.to / zoom.from, e));
       camera.position.copy(focus).add(p);
+      if (zoom.pan) {
+        shift.x = THREE.MathUtils.lerp(zoom.x, home.x, e);
+        shift.y = THREE.MathUtils.lerp(zoom.y, home.y, e);
+        applyShift();
+      }
       if (zoom.s === 1) zoom = null;
     }
     controls.update(dt);
@@ -341,11 +451,20 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
     lens.uniforms.uTime.value = frame / fps;
     composer.render();
 
+    const discs = [];
     shown.forEach((b, i) => {
+      // 畫出的半徑：透視下偏離畫面光軸的球會拉長，取長軸
+      p.copy(b.position).applyMatrix4(camera.matrixWorldInverse);
+      const disc = b.userData.radius * h / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(-p.z, camera.near) * Math.hypot(1, p.x / p.z, p.y / p.z);
+      const front = p.z < 0;
+      tags[i].userData.disc = disc;
       p.copy(b.position).project(camera);
       tags[i].visible = b.visible && p.z < 1 && Math.abs(p.x) < 1.1 && Math.abs(p.y) < 1.1;
       tags[i].position.set(Math.round((p.x * 0.5 + 0.5) * w), Math.round((p.y * 0.5 + 0.5) * h), 0);
+      if (i !== PLANET && b.visible && front) discs.push([tags[i].position.x, tags[i].position.y, disc]);
     });
+    placeLabels(tags, discs, dt, w, h, fresh);
+    fresh = false;
     const { autoClear, toneMapping, outputColorSpace, dithering } = renderer;
     // 暫時關閉 toneMapping／outputColorSpace 轉換，使 WebGPURenderer 直接在現有 swapchain 上疊畫標籤而不覆蓋主場景
     renderer.autoClear = false;
@@ -365,12 +484,13 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
     if (source) { scene.remove(source.group); overlay.remove(...source.labels); }
     source = src;
     if (src) { scene.add(src.group); overlay.add(...src.labels); }
+    fresh = true;
     layout();
   }
 
   return {
     scene, overlay, camera, controls, composer, bloom, lens, uPixel,
-    layout, stopInertia, setFollow, syncFollow, resetView, renderWith, setSource,
+    layout, stopInertia, setFollow, syncFollow, resetView, refit, renderWith, setSource,
     update(frame, dt) {
       if (!source) return;
       source.update(dt);
@@ -380,7 +500,7 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
       controls.enabled = on;
       if (!on) stopInertia();
     },
-    resize(nw, nh) { w = nw; h = nh; composer.setSize(w, h); layout(); },
+    resize(nw, nh) { w = nw; h = nh; composer.setSize(w, h); layout(); refit(true); },
     bindUI() {
       const fb = document.querySelector('#follow');
       const toggleF = () => { setFollow(!follow); syncFollow(); };
