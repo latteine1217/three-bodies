@@ -246,7 +246,10 @@
   three 0.188 會在物件的 `onBeforeRender` 之後、draw 之前巢狀畫陰影貼圖，在 `onBeforeRender` 改 `instanceCount` 時要在陰影的 `onAfterRender` 還原。
   S2a 完成但不單獨合併：陰影逐位元相同、draw −536、CPU 陰影 −1 ms，GPU 時間不變（250 m 內的岩石幾乎都在光視錐內，GPU 時間由頂點數決定）；留在 `agent/gpu-s2a-rock-shadow` 當 S2b 的基礎。
   S2a 另修正 `profile_frame.mjs` 的獨占時間算法（compute 夾在陰影 pass 間時會把陰影誤報成近 0），並發現 `test_simulator_ui` 部署版原本就失敗（攔截的檔名不含 `.gz`），在 S2b 一併修。
-  進行中（2027-01-02）：`gpu-s2a-rock-shadow` 接著做 S2b（`w-gpu-s2a-rock-shadow`）、`gpu-s4a-dda-stats`（`w-gpu-s4a-dda-stats`，限時半天）。
+  S4a 結論不做 S4b：即使 8×8 tile 的共同空格前綴免費得知，rim、far 也省不到 0.5 ms（空格只查 occupancy，本來就便宜）。
+  統計另發現純體積模式下頭頂以上的格子仍算完整個 `shadeCell`，加高度帶剔除後併入 `main`（`328195b`）：錄影第 0～3660 幀每 10 幀逐位元相同，hc_rim 31.5 → 24.1 ms（orchestrator 重量）。工具 `scripts/dda_stats.mjs`。
+  DDA 剩下最大的一塊是主射線旗面（f1650、f3000 約 7~9 ms）；快取貼圖已否決，不要重做。
+  進行中（2027-01-02）：`gpu-s2a-rock-shadow` 接著做 S2b（`w-gpu-s2a-rock-shadow`）、`gpu-t-trail-ring`（`w-gpu-t-trail-ring`）。
   `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）已於 2027-01-01 併入 `main`，實作切片以新的 `main` 為基礎。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
