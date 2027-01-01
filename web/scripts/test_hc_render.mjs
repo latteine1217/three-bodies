@@ -1,7 +1,7 @@
 // 人列計算機的算圖回歸測試（需先開 vite dev server）：陰影相機與陰影貼圖涵蓋範圍、錄影的跨次載入決定性、遠景人群幾何／體積 LOD 一致、
 // 遠景地形（horizon.js）的邊界與遠平面、天空的暫存資源、旗色依原著（只有內存與顯示陣列有彩色旗）、人物照片材質與近遠景交界的亮度、遠景 DDA 的取樣混疊（同心圓、地平線雜訊帶）。
 // 用法：HC_URL=http://localhost:5173/ node scripts/test_hc_render.mjs [section ...]
-//   section：shadow、shadowedge、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire、look（省略時全部執行；bloom 測 engine/post_gpu.js，用三體模擬器的地表）
+//   section：shadow、shadowedge、nearlist、determinism、lod、horizon、sky、bloom、bwflags、figtex、figflags、nearfar、wxgrime、earthfar、moire、look（省略時全部執行；bloom 測 engine/post_gpu.js，用三體模擬器的地表）
 //   look：電影感升級（黃昏斜光、開場側逆光、沙塵、鼓樓燈火、bloom 門檻與色散、錄影景深與運動模糊）各效果「沒開／開錯」
 import { chromium } from 'playwright';
 import { HC_GPU } from './test_hc_util.mjs';
@@ -181,6 +181,124 @@ if (run('shadowedge')) {
   });
   console.log(`      場景的陰影貼圖：光空間 x ±${r.own.r} m、y ±${r.own.t} m，${r.own.w} × ${r.own.h}，texel ${(100 * r.texel).toFixed(2)} cm`);
   for (const { f, n } of r.out) check(n <= 10, `幀 ${f}（960×540）vs 參考貼圖：相差 > 15/255 的像素 ${n}（≤ 10）`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- 近景士兵的格子名單
+if (run('nearlist')) {
+  console.log('=== 近景士兵的格子名單（army.js fillList）：主畫面與陰影都不漏格、嚴格遞增、只含有人的格子，實際繪製的數量等於名單長度 ===');
+  // 參考：army.probeVisible 在 GPU 上跑 vertex shader 的同一套 WGSL 判斷（soldierCulled、hiBlend、occupied、uWin.w）。
+  // 名單可以多（CPU 只做保守篩選），不可少：少一格就是畫面或影子缺一名士兵。多出來的只該是 H 接手的格子與視錐邊緣的少數
+  const { ctx, page } = await recordPage(960, 540);
+  const res = await page.evaluate(async () => {
+    const d = window.trisolaris.debug, { THREE, army, renderer, shots, camera, sun, grid } = d, W = army.U.uWin.value, V3 = THREE.Vector3;
+    const place0 = shots.place, l0 = army.near.children[0], nIndex = l0.geometry.index.count, HI = army.near.children[1].geometry.instanceCount;
+    // 記下一幀內 LOD0 網格（含漸變 draw）實際送出的 instance 數
+    const E = GPURenderPassEncoder.prototype, drawIndexed = E.drawIndexed;
+    let draws = [];
+    E.drawIndexed = function (n, i = 1, ...a) { if (n === nIndex) draws.push(i); return drawIndexed.call(this, n, i, ...a); };
+    const inspect = async (list, cam, kind) => {
+      const slots = [...list.slots.slice(0, list.count)], vis = await army.probeVisible(renderer, cam, kind), on = new Set(slots);
+      const cell = (k) => [W.x + k % W.z, W.y + Math.floor(k / W.z)];
+      return { n: slots.length, vis: vis.filter(Boolean).length, missing: vis.filter((v, k) => v && !on.has(k)).length,
+        order: slots.every((k, i) => i === 0 || k > slots[i - 1]), empty: slots.filter((k) => !grid.occupied(...cell(k))).length };
+    };
+    // 畫一幀（pose 擺鏡頭，tweak 在場景更新之後、算圖之前再改狀態），檢查兩份名單
+    const out = [];
+    const shot = async (name, f, pose, tweak) => {
+      if (pose) shots.place = (c) => { c.up.set(0, 1, 0); pose(c); c.updateProjectionMatrix(); };
+      window.trisolaris.renderFrame(f);
+      shots.place = place0;
+      if (tweak) { tweak(); camera.updateMatrixWorld(); }
+      draws = [];
+      window.__hc.draw();
+      const got = [...draws].sort((a, b) => a - b), { main, shadow } = army.lists;
+      const want = [main.count, shadow.count, army.near.children[2].visible ? HI : 0].filter(Boolean).sort((a, b) => a - b);
+      out.push({ name, main: await inspect(main, camera, 'main'), shadow: await inspect(shadow, sun.shadow.camera, 'shadow'), got, want });
+    };
+    const at = (x, y, z, yaw, pitch, fov = 50) => (c) => { c.position.set(x, y, z); c.fov = fov; c.rotation.set(pitch, yaw, 0, 'YXZ'); };
+    const away = () => { sun.position.x += 2000; sun.target.position.x += 2000; sun.target.updateMatrixWorld(); };
+    const C = -3240 + 1650.5 * 1.2, Z = 3240 - 1650.5 * 1.2;   // 內存部件 (5, 5) 中央
+    const lookUp = () => { camera.position.y = 30; camera.rotation.set(Math.PI / 2, 0, 0, 'YXZ'); };
+    for (const f of [120, 720, 1650, 2760, 3000]) await shot(`幀 ${f}`, f);
+    await shot('陣中，陰影相機移走（主畫面有、陰影 0）', 60, at(C, 1.7, Z, 0.4, -0.05), away);
+    await shot('鏡頭在 30 m 高朝天、陰影相機移走（兩者皆 0）', 60, at(C, 1.7, Z, 0.4, -0.05), () => { away(); lookUp(); });
+    await shot('鏡頭在 30 m 高朝天（主畫面 0、陰影有）', 60, at(C, 1.7, Z, 0.4, -0.05), lookUp);
+    await shot('近景窗口關閉（兩者皆 0）', 60, at(C, 1.7, Z, 0.4, -0.05), () => { W.w = 0; });
+    await shot('更新之後直接改窗口', 60, at(C, 1.7, Z, 0.4, -0.05), () => { W.x += 7; W.y -= 5; });
+    await shot('極低視角：離地 5 cm、水平', 60, at(C, 0.05, Z, 2.1, 0));
+    await shot('極低視角：離地 5 cm、仰 40°', 60, at(C, 0.05, Z, 2.1, 0.7));
+    for (const y of [3.9, 4.6, 5.3, 5.95, 6.05]) await shot(`H 與 LOD0 漸變：鏡頭高 ${y} m`, 60, at(C + 0.37, y, Z + 0.21, 0.9, -0.5));
+    for (let k = 0; k < 6; k++) await shot(`窗口移動：格線 ${k % 2 ? '後' : '前'} 1 mm，第 ${k >> 1} 格`, 60, at(C + 0.6 + 1.2 * (k >> 1) + (k % 2 ? 1e-3 : -1e-3), 1.7, Z, 0, -0.1));
+    await shot('方陣西南角', 60, at(-3238, 2, 3238, -0.8, -0.1));
+    await shot('方陣東北角，望向陣外', 60, at(3238, 2, -3238, -0.8, -0.1));
+    // 只留近景士兵：陰影貼圖改由 LOD0 mesh 自己觸發，在它的 onBeforeRender 與 draw 之間畫完；主畫面的數量不可被陰影的蓋掉
+    const others = d.scene.children.filter((o) => (o.isMesh || o.isGroup || o.isPoints || o.isSprite) && o !== army.near && o.visible);
+    await shot('只留近景士兵（陰影 pass 巢狀在 LOD0 的 draw 之前）', 1650, null, () => { for (const o of others) o.visible = false; });
+    for (const o of others) o.visible = true;
+    E.drawIndexed = drawIndexed;
+    // GPU 實際讀到的名單（上傳、綁定哪個 buffer）：上面只看得到 CPU 端的陣列與數量，這裡比畫面。參考畫面在原本的 hook 之後
+    // 把當次名單換成全部格子並整份上傳，由 shader 自己剔除。參考先畫：GPU 上留著 0…2303，漏傳或只傳一部分就會畫錯人。
+    // 對照：單獨清空其中一份名單，畫面必須改變，證明這一幀看得到那份名單的內容
+    const hook = l0.onBeforeRender, N = army.lists.main.slots.length, images = [];
+    const grab = (after) => {
+      l0.onBeforeRender = after ? function (r, scene, ...a) { hook.call(this, r, scene, ...a); after(scene.overrideMaterial?.isShadowPassMaterial ? 'shadow' : 'main'); } : hook;
+      window.__hc.draw();
+      l0.onBeforeRender = hook;
+      return window.__hc.read(0, 0, window.__hc.width, window.__hc.height);
+    };
+    const all = (kind) => {
+      const { slots, attr } = army.lists[kind];
+      for (let k = 0; k < N; k++) slots[k] = k;
+      attr.clearUpdateRanges();
+      attr.needsUpdate = true;
+      l0.geometry.instanceCount = N;
+    };
+    const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k += 4) n += a[k] !== b[k] || a[k + 1] !== b[k + 1] || a[k + 2] !== b[k + 2] || a[k + 3] !== b[k + 3]; return n; };
+    for (const f of [1650, 2760]) {
+      window.trisolaris.renderFrame(f);
+      const ref = grab(all), got = grab(), { main, shadow } = army.lists, n = [main.count, shadow.count];
+      const without = (gone) => differ(ref, grab((kind) => { if (kind === gone) l0.geometry.instanceCount = 0; else all(kind); }));
+      images.push({ f, N, n, diff: differ(ref, got), noMain: without('main'), noShadow: without('shadow') });
+    }
+    // 隨機鏡頭：不算圖，直接比對名單與 WGSL。視角 4°~100°、任意滾轉；陰影用場景的正交相機，中心在窗口附近
+    let seed = 7;
+    const rnd = (a, b) => { seed = (seed * 1664525 + 1013904223) >>> 0; return a + (b - a) * seed / 4294967296; };
+    const sweep = { cams: 200, missing: 0, order: 0, empty: 0, extra: 0, vis: 0 };
+    const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.2, 90000), sh = sun.shadow.camera.clone();
+    cam.coordinateSystem = sh.coordinateSystem = renderer.coordinateSystem;
+    for (let n = 0; n < sweep.cams; n++) {
+      cam.fov = rnd(4, 100); cam.updateProjectionMatrix();
+      cam.position.set(rnd(-3300, 3300), 10 ** rnd(-1.5, 2.3), rnd(-3300, 3300));
+      cam.rotation.set(rnd(-1.5, 0.6), rnd(-Math.PI, Math.PI), n % 3 ? 0 : rnd(-1, 1), 'YXZ');
+      cam.updateMatrixWorld();
+      army.update(cam, 2, 0.001);
+      const mid = grid.center(W.x + 24, W.y + 24).add(new V3(rnd(-120, 120), 0, rnd(-120, 120)));
+      sh.position.copy(mid).addScaledVector(d.sunDir, 400); sh.lookAt(mid); sh.updateMatrixWorld();
+      for (const [kind, c] of [['main', cam], ['shadow', sh]]) {
+        army.fillList(army.lists[kind], c);
+        const r = await inspect(army.lists[kind], c, kind);
+        sweep.missing += r.missing; sweep.order += !r.order; sweep.empty += r.empty; sweep.vis += r.vis;
+        if (kind === 'shadow' || army.U.uWinHi.value.w === 0) sweep.extra += r.n - r.vis;
+      }
+    }
+    return { out, images, sweep, HI };
+  });
+  for (const { name, main: m, shadow: s, got, want } of res.out) {
+    const ok = (l, hi) => l.missing === 0 && l.order && l.empty === 0 && l.n - l.vis <= hi + 60;
+    check(ok(m, res.HI) && ok(s, 0) && got.join() === want.join(),
+      `${name}：主畫面 ${m.n}（WGSL 可見 ${m.vis}、漏 ${m.missing}）、陰影 ${s.n}（可見 ${s.vis}、漏 ${s.missing}）；實際繪製 [${got}]，應為 [${want}]`);
+  }
+  const by = (k) => res.out.find((o) => o.name.startsWith(k));
+  const a = by('幀 720'), b = by('陣中，陰影'), c = by('鏡頭在 30 m 高朝天、');
+  check(a.main.n === 0 && a.shadow.n > 0 && b.main.n > 0 && b.shadow.n === 0 && c.main.n === 0 && c.shadow.n === 0,
+    `涵蓋三種空名單：幀 720（${a.main.n}／${a.shadow.n}）、只有主畫面（${b.main.n}／${b.shadow.n}）、兩者皆空（${c.main.n}／${c.shadow.n}）`);
+  for (const { f, N, n, diff, noMain, noShadow } of res.images)
+    check(diff === 0 && noMain > 0 && noShadow > 0,
+      `幀 ${f}：名單（${n.join('／')}）與全部 ${N} 格的畫面相異像素 ${diff}（= 0）；對照：清空主畫面名單差 ${noMain}、清空陰影名單差 ${noShadow}（都 > 0）`);
+  const w = res.sweep;
+  check(w.missing === 0 && w.order === 0 && w.empty === 0 && w.vis > 20000,
+    `隨機 ${w.cams} 組鏡頭 × 2 份名單：可見 ${w.vis} 格、漏 ${w.missing}、順序錯 ${w.order}、空格 ${w.empty}；多送 ${w.extra} 格（不含 H 接手的）`);
   await ctx.close();
 }
 
