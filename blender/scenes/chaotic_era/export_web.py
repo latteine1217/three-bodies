@@ -1,7 +1,7 @@
 """把地面視角場景匯出給 three.js（web/）：幾何 glb、PBR 貼圖、地表參數。
 
-用法（先以 build.py 建好 renders/pov_<data>.blend）：
-  blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py
+用法：在 web/ 執行 npm run rebuild:assets -- ground（先建模再匯出）。只跑這一步（renders/pov_frames.blend 須是 build.py 剛建好的）：
+  blender --background --factory-startup renders/pov_frames.blend --python-exit-code 1 --python blender/scenes/chaotic_era/export_web.py
 輸出到 web/public/scenes/chaotic_era/（貼圖到 web/public/common/textures/）：
   scene.glb       金字塔、巨擺等地標（不含地形）；three.js 依物件名稱重建材質
   ground_height.bin  地形高度（格式見 terrain.py 的 save_heights）；網格由網頁端 terrain_mesh.js 重建
@@ -22,13 +22,27 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build as bp  # noqa: E402  與 Blender 版共用常數與公式（build 會把 blender/ 加進 sys.path）
+import build as bp  # noqa: E402  地形與地標的尺寸（build 會把 blender/ 加進 sys.path）
 from common.paths import web_scene_dir  # noqa: E402
 from common.web import copy_textures, export_instances, to3  # noqa: E402
 
-ROOT = bp.ROOT
 OUT = web_scene_dir("chaotic_era")
 MAP_HALF = (bp.terrain.HALF, 64.0)  # 俯視貼圖涵蓋的半寬［公尺］
+
+# === 寫進 ground_meta.json 的天象與畫面參數 ===
+# 前三項是 sim/sky.py 對開場軌道（sim/simulate.py --seed 352 143）的輸出 data/frames_sky.npz 的 spin、stable_end；
+# 改了開場軌道或 sky.py 的自轉、緯度時要重跑兩者並更新這裡
+SPIN_OMEGA = 11.781212754482652  # 自轉角速度［rad/模擬單位］＝1.72 × 恆紀元平均公轉角速度
+SPIN_LAT = 0.4363323129985824  # 觀測者緯度［rad］＝25°
+STABLE_END = 11.0  # 恆紀元結束的模擬時間
+# 以下沿用已移除的電影版的值，網頁的外觀以此為基準調校
+FPS = 30
+SUN_COLORS = [(1.0, 0.82, 0.55), (1.0, 0.45, 0.18), (0.6, 0.75, 1.0)]
+SUN_LIGHT_GAIN = 4.0  # 恆紀元平均照度（flux = 1）對應的平行光強度
+SKY_GAIN = 0.04  # 天空散射亮度 / flux
+NIGHT_GLOW = 0.006  # 夜間氣輝亮度；搭配曝光適應（夜裡最多 +3 EV）後約為白天的 1/50
+HAZE_LENGTH = 4000.0  # 空氣透視的能見長度［公尺］：霧化 = 1 - exp(-d/L)，金字塔（750 m）約 17%、3 km 山脊約 53%
+SENSOR_WIDTH_MM = 36.0  # 片幅寬；焦距換算視角用
 
 
 def export_rocks():
@@ -59,12 +73,6 @@ def export_heights(ter=None):
 
 
 def export_glb():
-    # 擺錘以 rest pose 匯出，擺動由 three.js 依同一公式計算
-    for o in bpy.data.objects:
-        if o.name.startswith("Pivot"):
-            o.animation_data_clear()
-            o.rotation_euler = (0, 0, 0)
-    bpy.context.scene.frame_set(1)
     keep = ("Pyramid", "Bronze", "Dryhouse", "Lake", "Tower", "Plinth", "Capital", "Beam",
             "Bollard", "Rope", "Bob", "Pendulums", "Pivot", "Props", "DeadTree", "Dehydrated")
     for o in bpy.data.objects:
@@ -110,12 +118,11 @@ def _landmarks_meta(ter):
     return {"torches": torches, "lake": lake, "campfires": fires}
 
 
-def export_meta(rock_counts, ter, data="frames"):
-    sky = np.load(ROOT / "data" / f"{data}_sky.npz")
+def export_meta(rock_counts, ter):
     meta = {
-        "fps": bp.FPS, "spin": {"omega": float(sky["spin"][0]), "lat": float(sky["spin"][1])}, "stable_end": float(sky["stable_end"]),
-        "sun_colors": bp.SUN_COLORS, "sun_light_gain": bp.SUN_LIGHT_GAIN, "sky_gain": bp.SKY_GAIN,
-        "night_glow": bp.NIGHT_GLOW, "haze_length": bp.HAZE_LENGTH, "sensor_width_mm": bpy.context.scene.camera.data.sensor_width,
+        "fps": FPS, "spin": {"omega": SPIN_OMEGA, "lat": SPIN_LAT}, "stable_end": STABLE_END,
+        "sun_colors": SUN_COLORS, "sun_light_gain": SUN_LIGHT_GAIN, "sky_gain": SKY_GAIN,
+        "night_glow": NIGHT_GLOW, "haze_length": HAZE_LENGTH, "sensor_width_mm": SENSOR_WIDTH_MM,
         "rock_counts": rock_counts,
         "terrain_maps": {"half": MAP_HALF, "crack_tile": bp.terrain.CRACK_TILE},
         "pendulum": {"period_s": 4.0, "amp_deg": 32, "phase_step": 0.0},  # C1：原著所有巨擺同步擺動

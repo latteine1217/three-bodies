@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:deploy": "node scripts/build_deploy.mjs",
+    "rebuild:assets": "node scripts/rebuild_assets.mjs",
     "preview": "vite preview",
     "preview:deploy": "vite preview --outDir dist-deploy",
     "test": "node scripts/test_circuit.mjs && node scripts/test_hc_shots.mjs && node scripts/test_ce_sky.mjs && node scripts/test_ce_ground.mjs && node scripts/test_ce_nbody.mjs && node scripts/test_ce_live.mjs --node && node scripts/test_simulator.mjs"
