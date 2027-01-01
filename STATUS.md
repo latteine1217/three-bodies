@@ -233,6 +233,12 @@
   第 1～3 階段已併入 `main`（2026-12-31）：模擬器 `7488444`＋載入期預先編譯 `372ebc1`、亂紀元 `6f3d7d8`、人列計算機 `eea262d`，所有場景都只用 WebGPU。見歷程各段。量測工具：`bench_backend.mjs`（固定視角吞吐量與畫面比對）、`bench_realtime.mjs`（實際播放的載入、卡頓、fps，必須限幀）；WebGL 對照是 `~/.herdr/worktrees/three-bodies/baseline-webgl`（main `d8b479f` 的 detached 副本，唯讀，第 4 階段結束後可刪）。
   使用者要求盡快收尾：亂紀元最後一輪吞吐量量測中止；第 4 階段合併前在最終程式碼上重跑全部瀏覽器測試（模擬器 dev／部署版、`test_ce_*`、`test_hc_*`）全過。`bench_backend`、`bench_realtime` 未在最終程式碼上重跑。
   第 4 階段已併入 `main`（`11f3783`）：WebGL 舊檔已刪除，人列計算機改用共用 `renderAccum`，見歷程「2026-12-31 移除 WebGL 執行路徑」。
+- WebGPU 原生優化（2027-01-01 起，使用者要求）：遷移只是逐行翻譯，沒有用到 compute shader、storage buffer、indirect draw、render bundle、timestamp query。
+  目標是全專案改用 WebGPU 原生做法，不只盯耗時。流程：量測與盤點 → Codex 審查設計 → 分切片實作（同時最多 2 個 worker，各自分支，驗收後合併）。
+  驗收：全部瀏覽器測試、`npm test`、建置通過；`?record` 重跑 0 幀差異；目標畫面的 CPU 或 GPU 耗時下降、其他畫面不變慢。
+  畫面標準（使用者 2027-01-01 決定）：不要求逐像素相同，肉眼看不出差異即可，每片附改動前後截圖給使用者看。
+  進行中：`gpu-native-audit`（worker `w-gpu-native-audit`，分支 `agent/gpu-native-audit`，只加 `?profile` 量測與盤點，不改場景）。
+  實作切片要等另一個 session 的 `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）合併後，以新的 `main` 為基礎。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
 - 第一輪唯讀稽核（結果在 `~/.local/state/agent-team/runs/<id>/result.md`）：`audit-sim-orbit`（軌道積分與預設初始條件）、`audit-sim-planet`（恆星性質、照度與溫度、紀元判定、地平座標）、
