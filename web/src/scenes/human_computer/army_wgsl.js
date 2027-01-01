@@ -1224,7 +1224,11 @@ fn shadeCell(c: vec2i, ro: vec3f, rd: vec3f, tLo: f32, tHi: f32, T: ptr<function
   let fwHi = render.uPixAng * max(tHi + 0.3, 0.05) + 0.01;
   let wide = fwHi > 0.4;
   let m = lodMix(tLo, rd.y);
-  let body = wide || yLo < 1.45 * (1.0 + H_VAR) + fwHi; let head = wide || yLo < 1.735 * (1.0 + H_VAR) + fwHi;
+  var body = wide || yLo < 1.45 * (1.0 + H_VAR) + fwHi; var head = wide || yLo < 1.735 * (1.0 + H_VAR) + fwHi;
+  // 純體積模式的身體、頭只看高度帶（volCyl 的 y1 = 1.45、1.735，身高取平均 1），沒有軟邊：視線在本格的最低點高於帶頂就
+  // 沒有貢獻。上面的 fwHi 在 1 km 外約 1 m，會讓頭頂以上的格子算完整個 shadeCell 才得到零（全陣鏡頭多 ~8 ms）。
+  // 門檻是帶頂加 1 cm：y 與 bandSpan 的 t 各自捨入，差距遠小於此，剔除因此不改變結果
+  if (m >= 0.999) { let yv = min(ro.y + rd.y * tLo, ro.y + rd.y * tHi); body = yv < 1.46; head = yv < 1.745; }
   // 待命時旗子全部放下（電路區除外，見 cellPattern）
   let flagsOn = (render.uTime > render.uStart || render.uTime >= render.uAlarm || inRect(c, render.uZoneRect)) && abs(rd.z) >= 1e-5;
   let fv = flagsOn && m > 0.001 && flagsVol(ro, rd, tLo, tHi);
