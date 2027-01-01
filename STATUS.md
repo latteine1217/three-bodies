@@ -237,7 +237,12 @@
   目標是全專案改用 WebGPU 原生做法，不只盯耗時。流程：量測與盤點 → Codex 審查設計 → 分切片實作（同時最多 2 個 worker，各自分支，驗收後合併）。
   驗收：全部瀏覽器測試、`npm test`、建置通過；`?record` 重跑 0 幀差異；目標畫面的 CPU 或 GPU 耗時下降、其他畫面不變慢。
   畫面標準（使用者 2027-01-01 決定）：不要求逐像素相同，肉眼看不出差異即可，每片附改動前後截圖給使用者看。
-  進行中：`gpu-native-audit`（worker `w-gpu-native-audit`，分支 `agent/gpu-native-audit`，只加 `?profile` 量測與盤點，不改場景）。
+  盤點已完成（`scripts/profile_frame.mjs`，每 pass GPU 時間與 CPU 分項；結果 `~/.local/state/agent-team/runs/_keep/gpu-native-audit/result.md`）：重的畫面都卡在 GPU，浪費在畫看不到的東西。
+  Codex 設計審查：`~/.local/state/agent-team/runs/gpu-native-design/result.md`。切片與順序：
+  S1 近景士兵有序名單（storage buffer，主畫面／陰影各一份）、S2a 岩石陰影 GPU 剔除＋indirect（保真）→ S2b 遠處小岩石降細節（使用者看圖決定）、
+  S3 環境光 compute 預濾（S2 之後）、T 軌跡單一資料來源（storage 環形緩衝，只傳新樣本）、S4a 遠景 DDA 步數統計（S1 之後，限時半天，通過才做 S4b）。
+  不做（理由見審查）：騎兵 compute、N-body、render bundle、bloom／DOF／運動模糊 compute、player 碰撞、標籤與儀表板。模擬器錄影決定性以固定狀態驗證，不改時間軸。
+  進行中（2027-01-02）：`gpu-s1-soldier-list`（`w-gpu-s1-soldier-list`）、`gpu-s2a-rock-shadow`（`w-gpu-s2a-rock-shadow`）。
   `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）已於 2027-01-01 併入 `main`，實作切片以新的 `main` 為基礎。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
