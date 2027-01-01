@@ -36,29 +36,29 @@
 1. `uv run python sim/simulate.py --seed 352 143` → `data/frames.npz`（俯瞰逐幀）、`data/frames_dense.npz`（密集軌跡）、`data/frames.json`。
    `--seed` 直接重現現用軌道；省略則重新搜尋。
 2. `uv run python sim/sky.py` → `data/frames_sky.npz`（地面視角逐幀：太陽方位、視半徑、照度、地表溫度、時間、自轉）。
+   素材重建用不到；改了開場軌道或自轉時，把其中的 `spin`、`stable_end` 更新到 `export_web.py` 的常數。
 
 ### 2. 三體星地表：Blender → 網頁
-改地形或地標後要重做（`build.py` 會讀流程 1 的輸出）：
-1. `blender --background --factory-startup --python blender/scenes/chaotic_era/build.py` → `renders/pov_frames.blend`。
-   加 `-- --preview 697 --percent 50` 另算 EEVEE 預覽圖；`-- --animation` 算整段 PNG 到 `renders/pov_frames/`。
-2. `blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py` →
-   `ground_height.bin`（地面高度）、`scene.glb`（地標）、`rocks.glb`、`rocks.bin`、`terrain_maps.bin`、`ground_meta.json`（進 git），並把 `assets/textures/` 複製到 `web/public/common/textures/`。
-   新增物件時，`ground_gpu.js` 的 `PARTS` 要登記名稱與數量，否則網頁拒載並列出問題。
+改地形或地標後，在 `web/` 執行 `npm run rebuild:assets -- ground`（約 2 分鐘，不需要 `data/*.npz`）。
+- 開始前核對 `assets/textures/` 是否齊全，缺檔就列出檔名並停止；任一步失敗也會停止，結束碼 1。Blender 路徑可用 `BLENDER` 指定。流程 3 相同。
+- 依序執行 `build.py`（只有幾何與純色，產出 `renders/pov_frames.blend`）、`export_web.py`，輸出
+  `ground_height.bin`（地面高度）、`scene.glb`（地標）、`rocks.glb`、`rocks.bin`、`terrain_maps.bin`、`ground_meta.json`（進 git），並把 `assets/textures/` 複製到 `web/public/common/textures/`。
+- 新增物件時，`ground_gpu.js` 的 `PARTS` 要登記名稱與數量，否則網頁拒載並列出問題。
 
 天空查表與場景無關，天空模型改了才需重跑：`blender --background --factory-startup --python blender/tools/export_sky_lut.py` →
 `web/public/common/sky_lut.bin`、`sky_lut.json`。
 
 ### 3. 人列計算機：Blender → 網頁
-1. `blender --background --factory-startup --python blender/scenes/human_computer/build.py -- --preview` → `renders/human_computer.blend` 與預覽圖
-   （`--preview` 可省略）。城樓在 `tower.py`，城樓上的人物、傳令兵與旗手在 `figures.py`，讀 `assets/models/hc_figures/*.npz`。
-2. `blender --background renders/human_computer.blend --python blender/scenes/human_computer/export_web.py` →
-   `soldier.glb`、`platform.glb`、`meta.json`，並複製貼圖。匯出前要先重跑第 1 步，磁碟上的 .blend 可能比程式舊。
-3. `blender --background --factory-startup --python blender/scenes/human_computer/extras.py` → `cavalry.glb`、`clock.glb`（騎兵、鼓樓；
-   `-- --preview` 另算預覽圖）。
-4. 人物或服飾改了才需重跑（約 10 分鐘）：`BLENDER_USER_RESOURCES=assets/models/mpfb2/blender_user blender --background --python
+1. 在 `web/` 執行 `npm run rebuild:assets -- human_computer`（約 6 秒），依序執行 `blender/scenes/human_computer/` 的：
+   - `build.py` → `renders/human_computer.blend`。城樓在 `tower.py`，城樓上的人物、傳令兵與旗手在 `figures.py`，讀 `assets/models/hc_figures/*.npz`。
+   - `export_web.py` → `soldier.glb`、`platform.glb`、`meta.json`，並複製貼圖。
+   - `extras.py` → `cavalry.glb`、`clock.glb`（騎兵、鼓樓）。
+
+   要預覽圖時，直接以 `blender --background --factory-startup --python <build.py 或 extras.py> -- --preview` 執行。
+2. 人物或服飾改了才需重跑（約 10 分鐘）：`BLENDER_USER_RESOURCES=assets/models/mpfb2/blender_user blender --background --python
    blender/scenes/human_computer/figures_gen.py -- [--only emperor,guard0] [--preview DIR]` → `assets/models/hc_figures/`。
    不可加 `--factory-startup`（要載入 MPFB2 擴充）。
-5. 天空照片（已進 git，換照片才需重跑）：`uv run blender/scenes/human_computer/sky_hdri.py <sunflowers_puresky_8k.hdr>` →
+3. 天空照片（已進 git，換照片才需重跑）：`uv run blender/scenes/human_computer/sky_hdri.py <sunflowers_puresky_8k.hdr>` →
    `sky_photo.jpg`、`sky_photo.json`。
 
 ### 4. 網頁開發、測試、錄影
@@ -93,7 +93,7 @@
 
 - 重構驗收：網頁算圖可重現，以 PSNR = inf 驗證（人列計算機遠景地平線有 1~3 個像素的例外，見 2026-12-27 第三輪）。
   Blender 匯出以 `cmp` 比對時，`ground_meta.json`、`rocks.*`、`terrain_maps.bin`、`platform.glb`、`meta.json` 逐位元組相同；`scene.glb`、`soldier.glb`、
-  `cavalry.glb`、`clock.glb` 重建後大小相同但有少量位元組不同（2026-12-30 重建實測），不同不代表改壞，以測試與畫面判斷。
+  `cavalry.glb`、`clock.glb` 重建後只有三角形順序不同。`scene.glb` 可能是 1134008 或約 1128112 bytes，取決於擺錘索引是否剛好共用，不代表改壞。
 - 錄影：`node scripts/shoot.mjs --scene <id> --range 起 訖 --mb 8 --out DIR` 逐幀存 PNG，再用 ffmpeg 合成（完整指令見 README.md）。
   人列計算機 3660 幀（122 s），30 fps。`--mb` 為運動模糊子幀數，人列計算機騎兵鏡（幀 2641~2880）用 16。
   磁碟小：依鏡頭分段錄，每段壓成 mp4 並檢查後刪 PNG，最後 concat；RGB → yuv420p 要指定 bt709。
@@ -105,18 +105,18 @@
 |---|---|
 | `data/*.npz` | 流程 1 |
 | `web/public/scenes/chaotic_era/`：`ground_height.bin`、`scene.glb`、`rocks.glb`、`rocks.bin`、`terrain_maps.bin`（50 MB） | 流程 2 |
-| `web/public/scenes/human_computer/`：`soldier.glb`、`platform.glb`、`meta.json` | 流程 3 第 1、2 步 |
-| 同上：`cavalry.glb`、`clock.glb` | 流程 3 第 3 步 |
+| `web/public/scenes/human_computer/`：`soldier.glb`、`platform.glb`、`meta.json` | 流程 3 第 1 步 |
+| 同上：`cavalry.glb`、`clock.glb` | 流程 3 第 1 步 |
 | `web/public/common/sky_lut.bin` | `export_sky_lut.py` |
 | `web/public/common/textures/` | 任一場景的 `export_web.py` 由 `assets/textures/` 整份複製（會先刪除目的資料夾） |
 | `assets/textures/` | 手動下載，清單如下 |
-| `assets/models/hc_figures/*.npz` | 流程 3 第 4 步 |
+| `assets/models/hc_figures/*.npz` | 流程 3 第 2 步 |
 | `assets/models/mpfb2/` | MPFB2 v2.0.18 解壓安裝（資產 CC0）；目前不在磁碟上，重跑 `figures_gen.py` 前要重新安裝 |
 | `sunflowers_puresky_8k.hdr` | Poly Haven，CC0；網址與 md5 在 `sky_hdri.py`；目前不在磁碟上 |
 
 `assets/textures/<id>/` 的 CC0 貼圖（diff、nor_gl、rough；`brown_leather` 等人物貼圖為 1k，其餘 2k）：
 - 亂紀元：sandy_gravel_02、rock_boulder_cracked（龜裂地殼）、cliff_side（層理岩壁）、rock_face_03（岩塊）、sandstone_blocks_05（建築，鼓樓也用）、
-  rock_face（擺錘）；dry_ground_01、worn_rock_natural_01 供 Blender 版材質（前者人列計算機地面也用）。
+  rock_face（擺錘）；worn_rock_natural_01 已無程式引用。
 - 人列計算機地面：dirt、aerial_grass_rock、brown_mud_dry、dry_ground_01。
 - 人列計算機建築：ground100（夯土，ambientCG）、stone_pavers、clay_plaster、brick_wall_08、pavement_01、rough_wood、clay_roof_tiles_02_grey。
 - 人物與馬：rough_linen、crepe_satin、brown_leather、leather_red_02、leather_white、velour_velvet。
@@ -136,7 +136,7 @@
   自轉 Ω = 11.78 rad/模擬單位（1.72 × 恆紀元公轉角速度 6.85），緯度 25°；恆星日 0.53、繞主星一圈 0.92、平均太陽日 1.27 單位。
 - **地形**：`terrain.py`（純 numpy、確定性）產生高度場：遠山三圈、±1536 m 水滴侵蝕的丘陵與台地、近景岩脊；地標處整平並留視線走廊（`terrain.PADS`，
   地標換方位時 build 會報錯）。網頁材質依坡度混合岩壁、龜裂地殼、積沙，溝與階的法線取自 `terrain_maps.bin`，熔岩沿同一張龜裂網。
-  地標含階梯金字塔（基座黑暗洞門、火炬與開放式青銅渾天儀／望遠鏡觀星台）、三座同步巨擺（擺週期 4 s，多股麻繩與地樁拉索，藝術化）、5 座厚石乾倉、溫控湖泊（水／結冰／龜裂乾泥）、近景枯樹與脫水人皮卷。Blender 的 EEVEE 材質沒有同步。
+  地標含階梯金字塔（基座黑暗洞門、火炬與開放式青銅渾天儀／望遠鏡觀星台）、三座同步巨擺（擺週期 4 s，多股麻繩與地樁拉索，藝術化）、5 座厚石乾倉、溫控湖泊（水／結冰／龜裂乾泥）、近景枯樹與脫水人皮卷。外觀材質只在網頁，Blender 端只有辨識用的純色。
 - **原著動態細節**（`novel_fx_gpu.js`，各有 `opts` 開關）：嚴寒三階段降雪（水雪 → 乾冰片 → 藍白色氧氮雲母結晶）、恆紀元篝火與洞門火炬、酷熱湖泊水蒸氣雲。
 - **巨日天空**：日暈隨視半徑擴大，天空依照度與溫度去飽和偏暖白，揚塵隨溫度變濃；恆紀元白晝與日落維持藍天。
 - **大氣光學**（`sky_gpu.js`，由連續物理量驅動，各有 `opts` 開關）：降溫時的懸浮冰晶（22° 暈、幻日、光柱）與深度冰封的大氣塌縮（星點轉銳利）；巨日低仰角的折射壓扁、
@@ -266,7 +266,7 @@
 - 錄 v9 前：鼓樓鏡（幀 1650）兩縷煙交叉成 X、收尾鏡煙太淡；調色定案後的窄縫閃爍重測。
 - GPU 空閒時的效能：劇照第 1 階段（負載下與 v8 交錯比較，中位數最多慢約 2%）、地表大氣光學與原著細節之後的整幀時間。
 - `test_hc_interact` 的「前進 3 s」改成依模擬時間判定。
-- Blender 的 EEVEE 預覽未同步網頁外觀（地表仍是舊貼圖）。
+- 可清理：`blender/common/nodes.py` 無人呼叫的函式、`export_sky_lut.py:22` 指向已刪 `build_world` 的註解。
 - 過時註解：`web/src/scenes/index.js` 選單文字仍寫「觀陣台」；`export_sky_lut.py` 檔頭輸出路徑少了 `common/`。
 
 **已知未解（低優先）**
@@ -274,6 +274,12 @@
 - 皇帝玄色絲袍褶痕在亮環境光下不明顯；文官長冠形制沒有實物尺寸對照；30 m 斜看地面略有橫向拖影。
 
 ## 歷程
+
+### 2027-01-01 素材重建指令與 `build.py` 清理（2027-01-02 併入 `main`）
+- 新增 `npm run rebuild:assets -- <ground|human_computer>`（`web/scripts/rebuild_assets.mjs`），取代手動逐步執行 Blender。
+- 移除「移除亂紀元電影版」（2026-12-31）當時留下的分鏡、鏡頭、動畫、節點材質與算圖設定，`build.py` 1057 → 551 行；刪除只量算圖速度的 `profile.py`。匯出用的天象數值改為 `export_web.py` 的具名常數。
+- 驗證：兩個場景重建後與原素材幾何相同，差異見「重構驗收」；`scene.glb` 另有 4 個網頁不用的內部網格名稱不同。`npm test` 全過，`test_ce_look` 57、`test_ce_live` 45、`test_hc_figures` 75，無失敗。審查發現的「貼圖不齊仍回報成功並覆蓋網頁貼圖」已修正並實測，未再送審。
+- 已否決：繼續壓縮 `terrain_maps.bin`。線上版尚未更新。
 
 ### 2027-01-01 模擬器介面與天空改善
 - 太空視角自動取景（`space_gpu.js` 的 `fit`／`refit`）：週期解用圖鑑軌跡、其他組態試推 6 單位，把三顆太陽放進介面沒遮住的區域；使用者動過鏡頭就不再調整。光暈直徑上限為畫面邊長的 20%，鏡頭距離上限 220（250 時 `freefall44` 後段太陽會全部消失）。標籤互不重疊，也不壓日面。
