@@ -60,15 +60,13 @@ npx vite                  # 開啟 dev server
 
 ### 準備素材
 
-模型、貼圖與模擬資料不進 git，剛 clone 下來時場景無法載入。已有素材的機器可直接複製下表的資料夾；否則在專案根目錄依序重建三體模擬器所需的部分（`blender` 指 Blender 的執行檔，人列計算機的步驟見 [STATUS.md](STATUS.md) 的「流程」）：
+模型與貼圖不進 git，剛 clone 下來時場景無法載入。已有素材的機器可直接複製下表的資料夾；否則在專案根目錄依序重建三體模擬器所需的部分（`blender` 指 Blender 的執行檔，人列計算機的步驟見 [STATUS.md](STATUS.md) 的「流程」）：
 
 | 順序 | 指令或動作 | 產生 |
 |---|---|---|
 | 1 | 從 [Poly Haven](https://polyhaven.com/textures)（CC0）下載 2k JPG 的 diff、nor_gl、rough，清單見 STATUS.md「不進 git 的素材」 | `assets/textures/<id>/` |
-| 2 | `uv run python sim/simulate.py --seed 352 143`，再執行 `uv run python sim/sky.py` | `data/*.npz` |
-| 3 | `blender --background --factory-startup --python blender/tools/export_sky_lut.py` | `web/public/common/sky_lut.*` |
-| 4 | `blender --background --factory-startup --python blender/scenes/chaotic_era/build.py` | `renders/pov_frames.blend` |
-| 5 | `blender --background renders/pov_frames.blend --python blender/scenes/chaotic_era/export_web.py` | `web/public/scenes/chaotic_era/`（模擬器的地表，其中 `ground_meta.json` 已在 git）、`web/public/common/textures/` |
+| 2 | `blender --background --factory-startup --python blender/tools/export_sky_lut.py` | `web/public/common/sky_lut.*` |
+| 3 | `cd web && npm run rebuild:assets -- ground`（約 2 分鐘） | `web/public/scenes/chaotic_era/`（模擬器的地表，其中 `ground_meta.json` 已在 git）、`web/public/common/textures/` |
 
 ## 操作：三體模擬器
 
@@ -239,15 +237,16 @@ node scripts/bench_realtime.mjs <WebGL 位址> <WebGPU 位址>  # 三體模擬�
 
 `npm test` 以外的這幾項要先開 dev server；server 不在 5173 時，在指令前加 `HC_URL=http://localhost:5174`。`test_simulator_ui` 要測部署版時，把 `HC_URL` 指向它並加 `DEPLOY=1`。全部測試與效能腳本的清單、已知失敗見 STATUS.md「網頁開發、測試、錄影」。
 
-## 重建資料與素材
+## 重建素材
 
-平常看網頁不需要重建，改了模擬、模型或分鏡才要。順序如下，各步的指令與輸出見 [STATUS.md](STATUS.md) 的「流程」：
+平常看網頁不需要重建，改了 `blender/` 下的模型才要。在 `web/` 執行，會依序跑完該場景的 Blender 建模與匯出，任何一步失敗就停止：
 
-1. `sim/simulate.py`：積分軌道
-2. `sim/sky.py`：換算成地面看到的天空
-3. Blender 建模與匯出：三體星地表 `build.py` → `export_web.py`；人列計算機 `build.py` → `export_web.py`，另加 `extras.py`
+```bash
+npm run rebuild:assets -- ground            # 三體星地表，約 2 分鐘
+npm run rebuild:assets -- human_computer    # 人列計算機，約 10 秒；需先有 assets/models/hc_figures/（見 STATUS.md）
+```
 
-Python 腳本在專案根目錄以 `uv run python sim/<檔名>` 執行。Blender 在 macOS 的執行檔是 `/Applications/Blender.app/Contents/MacOS/Blender`，不在 PATH 時要寫完整路徑。
+兩者都會覆寫 `web/public/scenes/` 下該場景的素材，並以 `assets/textures/` 整份取代 `web/public/common/textures/`；開始前會核對貼圖，來源有缺就列出檔名並停止。Blender 預設用 `/Applications/Blender.app/Contents/MacOS/Blender`，裝在別處時以環境變數 `BLENDER` 指定完整路徑。
 
 ## 授權
 

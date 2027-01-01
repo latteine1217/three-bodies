@@ -1,6 +1,6 @@
 // 地面即時天象：由推演的位置與速度，逐步算出地面畫面所需的 state（timeline.js 的 newState）。零 three.js 依賴，可在 node 測。
-// 公式移植自 sim/sky.py（地平座標、視半徑、照度、熱慣性、時間重映射）與 blender/scenes/chaotic_era/build.py
-// （night_amount、auto_exposure、build_suns 的光源淡出）。與影片的差異：
+// 公式移植自 sim/sky.py（地平座標、視半徑、照度、熱慣性、時間重映射）與已移除的電影版
+// （夜間程度、自動曝光、太陽沒入地平線時的光源淡出）。與影片的差異：
 //   曝光 ev、暗夜程度 dark：影片是前後對稱的平均（31 幀、9 幀），用到未來資訊；這裡改成只看過去的一階低通（暗夜另限變化率），亮暗轉換晚幾幀；
 //   日落、日出時另以當下的天空亮度限制總曝光（nightExposure）
 //   時間重映射的可見度：影片看太陽中心的仰角，這裡看圓盤上緣（視半徑 30° 的太陽中心在 -20° 時仍有一部分在天上）
@@ -16,7 +16,7 @@ const EV_TAU = 7, DARK_TAU = 3;    // 曝光與暗夜的適應時間（影片幀
 // 只削掉最急的幾幀，走完 90% 由 7 幀變 9 幀；單靠加長 DARK_TAU 要 15 幀。總曝光的不足由 ev 補（LiveSky.ev）
 const DARK_RATE = 0.14;
 export const NIGHT_EV = 1.9;       // dark = 1 時的額外曝光（EV）；畫面的總曝光 = ev + NIGHT_EV × dark
-const FLUX_CAP = 60;               // 光源強度的照度上限（build_suns）
+const FLUX_CAP = 60;               // 光源強度的照度上限（沿用電影版）
 
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 const smoothstep = (x, a, b) => { if (x <= a) return 0; if (x >= b) return 1; x = (x - a) / (b - a); return x * x * (3 - 2 * x); };
@@ -33,7 +33,7 @@ export function darkness(sun, energy, night, sunGain) {
   return Math.max(night, 1 - smoothstep(top, -3, 0)) * clamp(1 - lit / DARK_LIT, 0, 1);
 }
 
-// 曝光用的場景亮度（auto_exposure 的 lum）；el：各太陽仰角（度）
+// 曝光用的場景亮度（自動曝光的輸入）；el：各太陽仰角（度）
 function sceneLum(flux, el) {
   let y = 1e-3;
   for (let i = 0; i < 3; i++) y += flux[i] * Math.max(Math.sin(el[i] * DEG), 0) + 0.25 * Math.min(flux[i], 20) * smoothstep(el[i], -10, 3);
