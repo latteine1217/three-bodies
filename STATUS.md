@@ -242,7 +242,11 @@
   S1 近景士兵有序名單（storage buffer，主畫面／陰影各一份）、S2a 岩石陰影 GPU 剔除＋indirect（保真）→ S2b 遠處小岩石降細節（使用者看圖決定）、
   S3 環境光 compute 預濾（S2 之後）、T 軌跡單一資料來源（storage 環形緩衝，只傳新樣本）、S4a 遠景 DDA 步數統計（S1 之後，限時半天，通過才做 S4b）。
   不做（理由見審查）：騎兵 compute、N-body、render bundle、bloom／DOF／運動模糊 compute、player 碰撞、標籤與儀表板。模擬器錄影決定性以固定狀態驗證，不改時間軸。
-  進行中（2027-01-02）：`gpu-s1-soldier-list`（`w-gpu-s1-soldier-list`）、`gpu-s2a-rock-shadow`（`w-gpu-s2a-rock-shadow`）。
+  S1 已併入 `main`（`d61cd1a`）：錄影 14 個畫面與即時 3 個畫面逐位元相同；burst hc_rim 35.0 → 31.0 ms、hc_cavalry 20.6 → 16.0 ms（orchestrator 重量）。
+  three 0.188 會在物件的 `onBeforeRender` 之後、draw 之前巢狀畫陰影貼圖，在 `onBeforeRender` 改 `instanceCount` 時要在陰影的 `onAfterRender` 還原。
+  S2a 完成但不單獨合併：陰影逐位元相同、draw −536、CPU 陰影 −1 ms，GPU 時間不變（250 m 內的岩石幾乎都在光視錐內，GPU 時間由頂點數決定）；留在 `agent/gpu-s2a-rock-shadow` 當 S2b 的基礎。
+  S2a 另修正 `profile_frame.mjs` 的獨占時間算法（compute 夾在陰影 pass 間時會把陰影誤報成近 0），並發現 `test_simulator_ui` 部署版原本就失敗（攔截的檔名不含 `.gz`），在 S2b 一併修。
+  進行中（2027-01-02）：`gpu-s2a-rock-shadow` 接著做 S2b（`w-gpu-s2a-rock-shadow`）、`gpu-s4a-dda-stats`（`w-gpu-s4a-dda-stats`，限時半天）。
   `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）已於 2027-01-01 併入 `main`，實作切片以新的 `main` 為基礎。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
