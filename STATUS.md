@@ -74,7 +74,7 @@
 | `npm run build:deploy` | 不需 | 打包精簡靜態部署版至 `web/dist-deploy/`（預設只有模擬器，約 20 MB、單檔 < 7 MB；加 `-- --include-hc` 另包人列計算機） |
 | `node scripts/test_circuit.mjs [--ascii]` | 不需 | 加法器電路：佈局、全部 131072 組輸入、轉態、示範門、確定性 |
 | `node scripts/test_hc_shots.mjs` | 不需 | 人列計算機分鏡：速度曲線符合宣告的 ease、呼吸雜訊、焦段、騎兵掠過步距、注視點滯後 |
-| `node scripts/test_ce_sky.mjs` | 不需 | 模擬器天象：星空自轉、太陽擺放、大氣光學與原著動態曲線、地表參數缺漏時拒載。`KNOWN` 為已知未達標的項目，比現值差才算失敗 |
+| `node scripts/test_ce_sky.mjs` | 不需 | 模擬器天象：星空自轉、太陽擺放、大氣光學與原著動態曲線、地表參數缺漏時拒載 |
 | `node scripts/test_ce_ground.mjs` | 不需 | 地面網格重建（頂點、三角形、法線加權）、物件名稱檢查、細節圖打包與還原 |
 | `node scripts/test_ce_nbody.mjs` | 不需 | 即時積分：守恆、週期解、收束折返、墜毀與甩出判定、輸入檢查 |
 | `node scripts/test_ce_live.mjs [--node \| DIR]` | `--node` 不需，其餘需要 | 地面天象：與固定資料等價、與獨立積分相符、調速；瀏覽器部分測兩視角共用時鐘、換回預設後還原、極端情況 |
@@ -238,7 +238,7 @@
   驗收：全部瀏覽器測試、`npm test`、建置通過；`?record` 重跑 0 幀差異；目標畫面的 CPU 或 GPU 耗時下降、其他畫面不變慢。
   畫面標準（使用者 2027-01-01 決定）：不要求逐像素相同，肉眼看不出差異即可，每片附改動前後截圖給使用者看。
   進行中：`gpu-native-audit`（worker `w-gpu-native-audit`，分支 `agent/gpu-native-audit`，只加 `?profile` 量測與盤點，不改場景）。
-  實作切片要等另一個 session 的 `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）合併後，以新的 `main` 為基礎。
+  `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）已於 2027-01-01 併入 `main`，實作切片以新的 `main` 為基礎。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
 - 第一輪唯讀稽核（結果在 `~/.local/state/agent-team/runs/<id>/result.md`）：`audit-sim-orbit`（軌道積分與預設初始條件）、`audit-sim-planet`（恆星性質、照度與溫度、紀元判定、地平座標）、
@@ -256,13 +256,10 @@
 - 人列計算機電路板版圖與調色是否定案（第 1 階段，預覽在 `renders/tv_preview/board/`）。
 - 人列計算機遠景幀 35~38 ms（目標 33 ms）：旗影改體積可省 1.5~2 ms，但遠景方陣旗影變平；是否只在即時瀏覽時簡化。
 - 城樓光照是否改用 Blender 烘焙。
-- 模擬器天空兩項未達原電影版標準（`test_ce_sky` 的 `KNOWN`，移除電影版前數值相同）：
-  站在地形邊緣朝對側看巨日時，太陽下緣可能跑到遠山前（最近 19,191 m，地形最遠視距 19,388 m；修法是移遠 `sky_math.js` 的 `SUN_DISTANCES`）；
-  亮暗轉換偏急（`dark` 單幀最大變化 0.24，標準 0.15；修法是加長 `live.js` 的 `DARK_TAU`，但日落後提亮會變慢）。
 - 三張手工貼圖變體（`rough_wood_paint`、`clay_plaster` 的 lime、`clay_roof_tiles_02_grey`）沒有產生腳本，遺失無法重建：補腳本或在專案外備份。
 
 **待做**
-- 地表載入失敗的訊息不易看到：提示只顯示 2.4 秒；以 `?view=ground` 開啟時載入框蓋住訊息。屬 `simulator/index.js`、`dashboard.js`。
+- 地表暫停時近景偶爾有細微變化（鏡頭不動），使 `test_ce_space`「暫停時切換來回：時間與畫面不變」偶發失敗；介面改善前就有（重現 14 次中 7 次），原因未查，可能與「已知陷阱」的 MSAA 不可重現性有關。
 - 素材管線已評估不做：共用 `materials.json`、完整 `manifest.json`、城樓拆件 instancing（屋頂加木構只占 70 MB 中約 10 MB）。KTX2、Meshopt 等公開人列計算機時再評估。
 - 人列計算機劇照改版第 2 階段（建築）：觀台擴成東方樣式大金字塔（城樓留在頂上）、垛口、紅毯、羽扇。
 - 第 3 階段：近景士兵與文士重做（高冠、身形）、依新場景重排構圖、錄 v9。每階段先給使用者看預覽。
@@ -277,6 +274,14 @@
 - 皇帝玄色絲袍褶痕在亮環境光下不明顯；文官長冠形制沒有實物尺寸對照；30 m 斜看地面略有橫向拖影。
 
 ## 歷程
+
+### 2027-01-01 模擬器介面與天空改善
+- 太空視角自動取景（`space_gpu.js` 的 `fit`／`refit`）：週期解用圖鑑軌跡、其他組態試推 6 單位，把三顆太陽放進介面沒遮住的區域；使用者動過鏡頭就不再調整。光暈直徑上限為畫面邊長的 20%，鏡頭距離上限 220（250 時 `freefall44` 後段太陽會全部消失）。標籤互不重疊，也不壓日面。
+- 停止、墜毀、地表載入失敗改為畫面上的提示，附重跑、選擇其他軌道或重試；`?view=ground` 失敗時退回太空，錄影模式照舊中止。面板先顯示目前軌道，天體初值收合，暫停鈕移到底部列。
+- 重試前要清掉失敗的貼圖（`dropFailedTextures`），且貼圖要在建立 `Player` 之前等完，否則重試後輸入監聽有兩份、轉頭變兩倍快。
+- 日落、日出：`live.js` 的 `nightExposure` 由當下的太陽仰角、照度與溫度限制總曝光，消除日落先掉到近全黑再亮回的凹陷（第 414 幀那次的最低平均亮度 1.0 → 27.3）；`dark` 每影片幀最多變 0.14。已否決：只限制 `dark` 的變化率，日落反而更黑。
+- `SUN_DISTANCES` 改為 48／72／96 km。更正：先前記為「巨日下緣可能跑到遠山前」，但太陽深度寫在最遠處，實際畫面不會出現，這項只修正幾何擺放。`test_ce_sky` 的兩項 `KNOWN` 以原門檻通過，已移除該機制。
+- 驗證：`npm test` 全過；`test_simulator_ui` 137、`test_ce_space` 15、`test_ce_look` 57、`test_ce_live` 45、`test_hc_interact` 85，無失敗。審查提出的 5 項程式問題都已修正，修正後未再送審。限制：取景只保證三顆太陽，遠行星可能在畫面外；未在實體手機測試。線上版尚未更新。
 
 ### 2026-12-31 移除 WebGL 執行路徑（第 4 階段）
 - 刪除 WebGL 版的 `engine`、`post`、`sky`、`ground`、`materials`、`novel_fx` 與人列計算機的 `accum_gpu.js`；`shaderlib.js` 只留貼圖快取、`chunks.js` 只留地形分塊（WebGPU 版仍在用）。`main.js` 不再分後端，無 WebGPU 時仍顯示原因。`_gpu` 檔名未改。
