@@ -13,6 +13,11 @@ export const TOP = 3.6;            // 遠景盒子高度：舉起的旗子頂端
 // 顯示陣列的大旗：寬 × 高的倍率（面積 2.6 倍）。寬 2 倍時與東鄰的大旗相接成一整面；高度受 TOP 限制
 export const BIG = [2.0, 1.3];
 
+// 一名士兵的包圍球（soldierCulled）：格心上方的高度、半徑 [m]；格心抖動的全幅（±一半）。army.js 的 fillList 用同一組數字
+export const CULL_Y = 1.8;
+export const CULL_R = 2.6;
+export const CELL_JITTER = 0.06;
+
 // 文士的交領（米白）：頸部（partAlbedo）與胸前（hcDetail）在不同著色器，共用這份宣告
 export const COLLAR_DEF = /* wgsl */ `
 const SCRIBE_COLLAR = vec3f(0.34, 0.30, 0.24);
@@ -114,8 +119,8 @@ fn personYaw(c: vec2i, kind: i32) -> vec2f {
   return (vec2f(hashc(c, 13), hashc(c, 14)) - 0.5) * vec2f(select(0.2792, 0.14, kind == 1), 0.2792);
 }
 fn cellCenter(c: vec2i) -> vec3f {
-  return vec3f(-render.uHalf + (f32(c.x) + 0.5) * render.uSp + (hashc(c, 11) - 0.5) * 0.06, 0.0,
-              render.uHalf - (f32(c.y) + 0.5) * render.uSp + (hashc(c, 12) - 0.5) * 0.06);
+  return vec3f(-render.uHalf + (f32(c.x) + 0.5) * render.uSp + (hashc(c, 11) - 0.5) * ${CELL_JITTER}, 0.0,
+              render.uHalf - (f32(c.y) + 0.5) * render.uSp + (hashc(c, 12) - 0.5) * ${CELL_JITTER});
 }
 fn zoneType(c: vec2i) -> i32 { return i32(textureLoad(uModMap, c / uPeriod, 0).x * 255.0 + 0.5); }
 fn inTrunk(c: vec2i) -> bool { return inRect(c, render.uTrunkA) || inRect(c, render.uTrunkB); }
@@ -506,16 +511,17 @@ fn hiBlend(c: vec2i) -> f32 {
 }
 // 以格心上方 1.8 m、半徑 2.6 m 的球包住一名士兵的所有姿勢（大旗外緣距球心 ≤ 2.4 m、腳 ≤ 1.9 m），判斷是否整個在
 // 投影的左、右、上、下平面之外（平面法線長度由投影矩陣的列求得，透視與正交投影皆適用；前後不剔除，交給裁切）
+// LOD0 的兩個 draw 只收到 army.js fillList 篩過的格子：那裡用同樣的平面、較寬的邊界，這裡改條件時要一起改
 fn soldierCulled(C: vec3f) -> bool {
-  const RS = 2.6;
-  let q = vxProj * (vxView * vec4f(C.x, 1.8, C.z, 1.0));
+  const RS = ${CULL_R.toFixed(1)};
+  let q = vxProj * (vxView * vec4f(C.x, ${CULL_Y.toFixed(1)}, C.z, 1.0));
   let P = vxProj;
   let r0 = vec3f(P[0][0], P[1][0], P[2][0]); let r1 = vec3f(P[0][1], P[1][1], P[2][1]); let r3 = vec3f(P[0][3], P[1][3], P[2][3]);
   let mx = RS * max(length(r0 - r3), length(r0 + r3)); let my = RS * max(length(r1 - r3), length(r1 + r3));
   return q.x - q.w > mx || -q.x - q.w > mx || q.y - q.w > my || -q.y - q.w > my;
 }
-// 第 vxInst 名士兵：窗口內的格子 → 世界座標與法線；格子沒人時整個士兵縮到地底一點（退化三角形不會被畫出），
-// 不持有的旗桿、旗面同樣整塊縮到地底
+// 窗口內編號 vxInst 的士兵（LOD0 的編號來自 army.js 的名單，H 與漸變是 instance_index）：窗口內的格子 → 世界座標與法線；
+// 格子沒人時整個士兵縮到地底一點（退化三角形不會被畫出），不持有的旗桿、旗面同樣整塊縮到地底
 // 高細節網格，實例對應 uWinHi 的格子，畫 b > 0 的人；漸變：LOD0 網格對應 uWinHi，畫漸變中（0 < b < 1）的人；
 // 否則（LOD0 主 draw）對應 uWin，只畫 b = 0 的人。混合比存在 gBlend
 fn soldierWorld(n: ptr<function, vec3f>, c: ptr<function, vec2i>, L: ptr<function, Look>) -> vec3f {

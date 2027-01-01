@@ -10,16 +10,16 @@
 import * as THREE from 'three/webgpu';
 import {
   attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, instanceIndex, normalGeometry, overrideNodes, positionGeometry,
-  positionView, positionViewDirection, positionWorld, screenCoordinate, screenSize, varying, vec2, vec4,
+  positionView, positionViewDirection, positionWorld, screenCoordinate, screenSize, storage, uniform, varying, vec2, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GRID, PERIOD, MODULE_MAP, BUS, COMPONENTS, N_SIDE, OCC_W } from './components.js';
-import { AISLE, ARMY, BIG, COLLAR_DEF, DETAIL, GROUND, NOISE, SOLDIER_TEX, TOP, TRACE, poseSrc } from './army_wgsl.js';
+import { AISLE, ARMY, BIG, CELL_JITTER, COLLAR_DEF, CULL_R, CULL_Y, DETAIL, GROUND, NOISE, SOLDIER_TEX, TOP, TRACE, poseSrc } from './army_wgsl.js';
 import { figTexChunk } from './figtex.js';
 import { HcMaterial, SHADOW_U, shadowEdgeDda, toView, toViewFaced } from './materials_gpu.js';
 import { chunk, entry, named, namedArray, namedTex, priv } from './wgsl_util.js';
 
-export const WIN = 48;      // 近景網格窗口邊長（格）：57.6 m；2304 名士兵 × 1,524 三角形
+export const WIN = 48;      // 近景網格窗口邊長（格）：57.6 m；最多 2304 名士兵 × 1,524 三角形（只畫名單上的，見 fillList）
 // 高細節窗口（近景窗口內、鏡頭周圍 WIN_HI × WIN_HI 格，12 m 見方）：寫實的頭臉、手與方口履（SoldierBody_H 等，
 // 8,150 三角形）。只用在 2~9 m 會被看清楚的人，其餘仍用 LOD0。成本控制（實測 16 格、全程開啟、自己投影時每幀多
 // 5~26 ms；12 格時眼高 1.7 m、旗子揮動中多 3.7 ms）：只在鏡頭低於 HI_Y[1] 時畫；不投影（陰影貼圖由 LOD0 畫
@@ -224,12 +224,65 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
     return geo;
   };
 
+  // 近景 LOD0 的格子名單：每次 draw 之前在 CPU 篩出可能看得到的格子，只畫這些（原本固定送 2304 名、由 vertex shader 退化掉
+  // 看不到的，f720 主視錐內一名都沒有仍花約 5.5 ms）。值是窗口內的原編號（i + j·邊長），由小到大：繪製順序與全送時相同，
+  // 錄影因此逐位元相同；GPU 端以 atomicAdd 附加的順序每次不同，不可用。主畫面與陰影的相機不同，各有一份。
+  // 篩選只求不漏：精確判斷（soldierCulled、hiBlend、occupied、隱藏的部位）仍在 vertex shader
+  const makeList = () => {
+    const attr = new THREE.StorageBufferAttribute(new Uint32Array(WIN * WIN), 1);
+    return { attr, slots: attr.array, count: 0, slot: storage(attr, 'uint').toReadOnly().element(instanceIndex) };
+  };
+  const lists = { main: makeList(), shadow: makeList() };
+  const { occupied } = gridHelpers(meta, zone);
+  const clipM = new THREE.Matrix4();
+  // 與 WGSL soldierCulled 相同的四個側平面（視空間的平面法線長 × 包圍球半徑），格心取未抖動的位置，球半徑加上抖動與誤差：
+  // WGSL 以 f32 計算，格心與相機平移的座標達數公里，相減後的位置誤差約為座標大小的 1e-7 倍，放寬 1e-6 倍另加 1 cm
+  function fillList(list, camera) {
+    const win = U.uWin.value, P = camera.projectionMatrix.elements, V = camera.matrixWorldInverse.elements;
+    const M = clipM.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+    const R = CULL_R + Math.SQRT2 * CELL_JITTER / 2 + 0.01 + 1e-6 * (4 * meta.half + Math.hypot(V[12], V[13], V[14]));
+    // 留下的條件：a·x + b·z + c ≥ 0（四個平面都成立）。x、y 兩軸各自取兩側法線較長者，與 WGSL 相同
+    const planes = [0, 1].flatMap((ax) => {
+      const len = (s) => Math.hypot(P[3] + s * P[ax], P[7] + s * P[4 + ax], P[11] + s * P[8 + ax]);
+      const m = R * Math.max(len(1), len(-1));
+      return [1, -1].map((s) => [M[3] + s * M[ax], M[11] + s * M[8 + ax], (M[7] + s * M[4 + ax]) * CULL_Y + M[15] + s * M[12 + ax] + m]);
+    });
+    const S = meta.spacing, n = win.w === 0 ? 0 : Math.min(win.z * win.z, WIN * WIN);
+    let count = 0;
+    for (let k = 0; k < n; k++) {
+      const i = win.x + k % win.z, j = win.y + Math.floor(k / win.z);
+      if (!occupied(i, j)) continue;
+      const x = -meta.half + (i + 0.5) * S, z = meta.half - (j + 0.5) * S;
+      if (planes.every(([a, b, c]) => a * x + b * z + c >= 0)) list.slots[count++] = k;
+    }
+    list.count = count;
+    if (count) {
+      list.attr.clearUpdateRanges();
+      list.attr.addUpdateRange(0, count);
+      list.attr.needsUpdate = true;
+    }
+  }
+  // 在 draw 之前依實際的相機填名單：陰影相機在陰影 pass 開始時才定位，測試與運動模糊的子幀也會在 update() 之後改窗口。
+  // 陰影 pass 可能巢狀執行：three 在主畫面第一個受影物件的 onBeforeRender 之後、draw 之前才畫陰影貼圖，那個物件可能就是
+  // 這個 mesh，所以陰影畫完要把 instanceCount 還原成主畫面的數量
+  function useLists(mesh) {
+    const geo = mesh.geometry, isShadow = (scene) => scene.overrideMaterial?.isShadowPassMaterial === true;
+    let outer = 0;
+    mesh.onBeforeRender = (renderer, scene, camera) => {
+      const list = isShadow(scene) ? lists.shadow : lists.main;
+      if (list === lists.shadow) outer = geo.instanceCount;
+      fillList(list, camera);
+      geo.instanceCount = list.count;
+    };
+    mesh.onAfterRender = (renderer, scene) => { if (isShadow(scene)) geo.instanceCount = outer; };
+  }
+
   // 頂點：姿勢與外觀一次算完，由回傳值（世界座標；網格在原點）與 private 變數輸出
   const vsArgs = {
     pos: positionGeometry, nrm: normalGeometry, part: attribute('_part', 'float'), seg: attribute('_seg', 'float'), side: attribute('aSide', 'float'),
-    inst: instanceIndex, proj: cameraProjectionMatrix, view: cameraViewMatrix,
+    proj: cameraProjectionMatrix, view: cameraViewMatrix,
   };
-  const soldierVertex = (mode) => entry(/* wgsl */ `fn soldierVertex(pos: vec3f, nrm: vec3f, part: f32, seg: f32, side: f32, inst: u32, proj: mat4x4f, view: mat4x4f) -> vec3f {
+  const soldierVertex = (mode, inst) => entry(/* wgsl */ `fn soldierVertex(pos: vec3f, nrm: vec3f, part: f32, seg: f32, side: f32, inst: u32, proj: mat4x4f, view: mat4x4f) -> vec3f {
   vxPos = pos; vxPart = part; vxSeg = seg; vxSide = side; vxInst = i32(inst); vxProj = proj; vxView = view;
   var c: vec2i; var L: Look;
   var n = nrm;
@@ -240,7 +293,7 @@ export function createArmy({ meta, soldierGlb, zone, dirt, grass, mud, crack, fi
   vRgh = uRough.value[k].x;
   vInf = vec4f(part, side, f32(L.kind), hashc(c, 31) * 50.0);
   return p;
-}`, [lib(poseSrc(mode) + 'var<private> vNrm: vec3f; var<private> vAlb: vec3f; var<private> vRgh: f32; var<private> vInf: vec4f;\n', [armyLib]), U.uRough.node])(vsArgs).toVar();
+}`, [lib(poseSrc(mode) + 'var<private> vNrm: vec3f; var<private> vAlb: vec3f; var<private> vRgh: f32; var<private> vInf: vec4f;\n', [armyLib]), U.uRough.node])({ ...vsArgs, inst }).toVar();
   const surfLib = lib(COLLAR_DEF + DETAIL + SOLDIER_TEX + `var<private> sRough: f32; var<private> sNormal: vec3f;
 // 4 × 4 Bayer 門檻 (k + 0.5) / 16
 fn bayer(frag: vec2f) -> f32 {
@@ -254,11 +307,11 @@ fn bayer(frag: vec2f) -> f32 {
   // mode：'L0' 近景主 draw、'H' 高細節、'XF' 漸變中的 LOD0
   const makeNear = (lod, count, mode) => {
     const mat = new HcMaterial({ side: THREE.DoubleSide });
-    const vs = soldierVertex({ L0: 0, H: 2, XF: 3 }[mode]);
+    const vs = soldierVertex({ L0: 0, H: 2, XF: 3 }[mode], mode === 'L0' ? lists.main.slot : instanceIndex);
     const flat = (n) => varying(n).setInterpolation('flat');
     const vN = varying(priv(vs, 'vNrm', 'vec3')), nV = toViewFaced(vN);
     mat.positionNode = vs;
-    mat.castShadowPositionNode = soldierVertex(1);   // 陰影貼圖：高細節窗口裡的人也由 LOD0 投影
+    if (mode === 'L0') mat.castShadowPositionNode = soldierVertex(1, lists.shadow.slot);   // 陰影貼圖：高細節窗口裡的人也由 LOD0 投影
     const surf = entry(/* wgsl */ `fn soldierSurface(rest: vec3f, restN: vec3f, info: vec4f, blend: f32, alb0: vec3f, rough0: f32, posV: vec3f, nV: vec3f, frag: vec2f) -> vec3f {
   ${DITHER[mode]}
   var alb = alb0; var rough = rough0;
@@ -284,6 +337,7 @@ fn bayer(frag: vec2f) -> f32 {
     m.frustumCulled = false;
     m.castShadow = mode === 'L0';   // 陰影一律由 LOD0 主 draw 投影
     m.receiveShadow = true;
+    if (mode === 'L0') useLists(m);
     return m;
   };
   const nearHi = makeNear('H', WIN_HI * WIN_HI, 'H');
@@ -420,8 +474,35 @@ fn bayer(frag: vec2f) -> f32 {
     });
   }
 
+  // 測試用：以 vertex shader 的同一套 WGSL 判斷窗口內每一格在 camera 下畫不畫得到，回傳 WIN × WIN 個布林值（依原編號）的 Promise。
+  // kind：'main' 主畫面、'shadow' 陰影貼圖
+  const probeP = uniform(new THREE.Matrix4()), probeV = uniform(new THREE.Matrix4());
+  const visQuad = Object.fromEntries(Object.entries({ main: 0, shadow: 1 }).map(([kind, mode]) => {
+    const m = new THREE.NodeMaterial();
+    m.fragmentNode = entry(/* wgsl */ `fn probeVisible(frag: vec2f, proj: mat4x4f, view: mat4x4f) -> vec4f {
+  let k = i32(frag.y) * ${WIN} + i32(frag.x);
+  let c = render.uWin.xy + vec2i(k % render.uWin.z, k / render.uWin.z);
+  vxProj = proj; vxView = view;
+  let drawn = render.uWin.w != 0 && occupied(c) && !soldierCulled(cellCenter(c)) && !(SOLDIER_MODE == 0 && hiBlend(c) > 0.0);
+  return vec4f(select(0.0, 1.0, drawn));
+}`, [lib(poseSrc(mode), [armyLib])])({ frag: screenCoordinate.xy, proj: probeP, view: probeV });
+    return [kind, new THREE.QuadMesh(m)];
+  }));
+  async function probeVisible(renderer, camera, kind) {
+    probeP.value.copy(camera.projectionMatrix);
+    probeV.value.copy(camera.matrixWorldInverse);
+    const rt = new THREE.RenderTarget(WIN, WIN, { type: THREE.FloatType, depthBuffer: false });
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(rt);
+    visQuad[kind].render(renderer);
+    renderer.setRenderTarget(prev);
+    const px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, WIN, WIN);
+    rt.dispose();
+    return Array.from({ length: WIN * WIN }, (_, k) => px[k * 4] > 0.5);
+  }
+
   // groundLib：近處草叢碎石（ground_detail.js）的 vertex shader 用
-  return { near, far, ground, U, update, alarm, probe, groundLib };
+  return { near, far, ground, U, update, alarm, probe, probeVisible, lists, fillList, groundLib };
 }
 
 // ---------------------------------------------------------------- JS 端的格子查詢（碰撞、點選士兵）
