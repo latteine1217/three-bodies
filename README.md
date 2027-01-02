@@ -228,6 +228,7 @@ npm run preview:deploy                  # 本機預覽打包結果
 npm test                              # 電路、分鏡、天象、地表素材、三體物理、模擬器核心；不需 dev server
 node scripts/test_simulator_ui.mjs    # 三體模擬器瀏覽器整合測試
 node scripts/test_ce_space.mjs        # 模擬器的太空視角
+node scripts/test_trail_ring.mjs      # 太空軌跡的取樣環與 GPU 展開；加 --node 只跑 CPU 部分
 node scripts/test_ce_live.mjs         # 模擬器地表的即時天象
 node scripts/test_ce_look.mjs         # 模擬器地表的外觀
 node scripts/test_ce_rock_shadow.mjs  # 模擬器地表岩石陰影的 GPU 剔除；升級 three 後必跑
