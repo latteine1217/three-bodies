@@ -2,13 +2,13 @@
 // 天體位置由場景透過 setSource 提供；常數與 CPU 輔助函式在 space_data.js。
 import * as THREE from 'three/webgpu';
 import {
-  Fn, uniform, attribute, varying, float, vec2, vec3, vec4, dot, cross, sin, max, pow, mix, abs,
+  Fn, uniform, attribute, varying, varyingProperty, storage, vertexIndex, renderGroup, float, uint, vec2, vec3, vec4, dot, cross, sin, min, max, pow, mix, abs,
   smoothstep, Discard, If, positionGeometry, normalGeometry, positionView, normalView,
   modelViewMatrix, cameraProjectionMatrix, viewportSize,
 } from 'three/tsl';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { makePostGPU } from '../../engine/post_gpu.js';
-import { TRAIL, fillTrail } from './space_data.js';
+import { TRAIL, TRAIL_STRIDE, TrailRing } from './space_data.js';
 
 const PLANET = 3;
 const R_PLANET = 0.015;
@@ -102,23 +102,44 @@ function makeStarsGPU(uPx) {
   return mesh;
 }
 
-// shared：{ uT, uPixel }，各條軌跡共用的目前時間與線寬
-export function makeTrailGPU(track, body, color, { uT, uPixel }) {
-  const N = track.meta.samples;
+// 四條軌跡共用的資料：取樣環（storage buffer）與時間。共用的 uniform 放 renderGroup，每次 render 更新一次。
+// samples 為取樣數，dt 為取樣間隔。CPU 端每次取樣呼叫 ring.push，並更新 uOldest、uT0（最舊取樣的時間）、uT（目前時間）
+export function makeTrailSourceGPU(samples, dt) {
+  const attr = new THREE.StorageBufferAttribute(new Float32Array(samples * TRAIL_STRIDE), 4);
+  const buffer = storage(attr, 'vec4').toReadOnly();
+  const uOldest = uniform(0, 'uint').setGroup(renderGroup);
+  const uT0 = uniform(0.0).setGroup(renderGroup);
+  const uT = uniform(0.0).setGroup(renderGroup);
+  // 第 body 個天體（uint 節點）帶子的第 index 個頂點：每個取樣兩個，偶數在 −1 側、奇數在 +1 側。切線是前後取樣的差，兩端夾住
+  const vertex = (index, body) => {
+    const i = index.shiftRight(uint(1)).toVar();
+    const at = (k) => buffer.element(uOldest.add(k).mod(uint(samples)).mul(uint(TRAIL_STRIDE / 4)).add(body)).xyz;
+    return {
+      position: at(i),
+      tangent: at(min(i.add(uint(1)), uint(samples - 1))).sub(at(max(i, uint(1)).sub(uint(1)))).div(dt),
+      time: uT0.add(float(i).mul(dt)),
+      side: float(index.bitAnd(uint(1))).mul(2.0).sub(1.0),
+    };
+  };
+  return { ring: new TrailRing(attr), samples, uOldest, uT0, uT, vertex };
+}
+
+// source：makeTrailSourceGPU 的回傳值；uPixel：各條軌跡共用的線寬
+export function makeTrailGPU(source, body, color, uPixel) {
+  const { samples: N, ring, uT } = source;
   const idx = new Uint32Array((N - 1) * 6);
   for (let i = 0; i < N - 1; i++) idx.set([2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2], i * 6);
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3));
-  g.setAttribute('tangent3', new THREE.BufferAttribute(new Float32Array(N * 6), 3));
-  g.setAttribute('info', new THREE.BufferAttribute(new Float32Array(N * 4), 2));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
-  fillTrail(g, track, body);
+  // 沒有 position 屬性：three 排序透明物件時要的包圍球改由取樣環算（只在第一次畫時算一次）
+  g.computeBoundingSphere = () => {
+    g.boundingSphere = new THREE.Sphere().setFromPoints(Array.from({ length: N }, (_, i) => new THREE.Vector3().fromArray(ring.data, ring.offset(i) + body * 4)));
+  };
 
   const uColor = uniform(new THREE.Color(...color));
-  const aTan = attribute('tangent3', 'vec3');
-  const aInfo = attribute('info', 'vec2');
-  const vT = varying(aInfo.x, 'vTrailT');
-  const vS = varying(aInfo.y, 'vTrailS');
+  const uBody = uniform(body, 'uint');   // 不寫成常數：四條軌跡的著色器相同，才能共用 pipeline
+  const vT = varyingProperty('float', 'vTrailT');
+  const vS = varyingProperty('float', 'vTrailS');
 
   const mat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
@@ -128,10 +149,13 @@ export function makeTrailGPU(track, body, color, { uT, uPixel }) {
     fog: false,
   });
   mat.vertexNode = Fn(() => {
-    const v = modelViewMatrix.mul(vec4(positionGeometry, 1.0)).toVar();
-    const tanV = modelViewMatrix.mul(vec4(aTan, 0.0)).xyz.normalize();
+    const p = source.vertex(vertexIndex, uBody);
+    vT.assign(p.time);
+    vS.assign(p.side);
+    const v = modelViewMatrix.mul(vec4(p.position, 1.0)).toVar();
+    const tanV = modelViewMatrix.mul(vec4(p.tangent, 0.0)).xyz.normalize();
     const side = cross(tanV, v.xyz.normalize());
-    v.xyz.addAssign(side.div(max(side.length(), 0.15)).mul(aInfo.y).mul(uPixel).mul(max(v.z.negate(), 0.0)));
+    v.xyz.addAssign(side.div(max(side.length(), 0.15)).mul(p.side).mul(uPixel).mul(max(v.z.negate(), 0.0)));
     return cameraProjectionMatrix.mul(v);
   })();
   mat.fragmentNode = Fn(() => {
@@ -313,7 +337,7 @@ export function createSpaceStageGPU({ renderer, canvas, W, H, fps = 30 }) {
   const flat = new THREE.OrthographicCamera(0, W, H, 0, -1, 1);
 
   const uPx = uniform(1.0);
-  const uPixel = uniform(0.0);   // 軌跡線寬
+  const uPixel = uniform(0.0).setGroup(renderGroup);   // 軌跡線寬，四條共用
   const stars = makeStarsGPU(uPx);
   scene.add(stars);
   let source = null;
