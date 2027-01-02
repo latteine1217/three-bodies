@@ -80,6 +80,7 @@
 | `node scripts/test_ce_live.mjs [--node \| DIR]` | `--node` 不需，其餘需要 | 地面天象：與固定資料等價、與獨立積分相符、調速；瀏覽器部分測兩視角共用時鐘、換回預設後還原、極端情況 |
 | `node scripts/test_hc_figures.mjs [glb 資料夾]` | 不需（需要 Blender，`BLENDER` 可指定路徑） | 人物、建築、鼓樓的 glb 幾何與貼圖 |
 | `node scripts/test_ce_look.mjs` | 需要 | 地表外觀（在模擬器重播 `fixtures/film_frames.json` 的固定幀）：太陽、巨日天空、星星、霜、熔岩、熱浪、地形、大氣光學與原著細節 |
+| `node scripts/test_ce_rock_shadow.mjs` | 需要 | 地表岩石陰影的 GPU 剔除與凸包 LOD：每層名單涵蓋實際取樣（漏影 0）、只剔除時逐位元相同、凸包不漏影不閃動、缺 `indirect-first-instance` 的退路；開頭核對 three 淡出公式雜湊，設 `REF_URL` 另與改動前版本比對 |
 | `node scripts/test_ce_space.mjs [DIR]` | 需要 | 太空視角：切換後地面不變、天體位置與推演一致、快捷鍵、缺檔報錯、效能 |
 | `node scripts/test_hc_interact.mjs` | 需要 | 面板下令、準星點兵、行走碰撞、上大階梯與鼓樓 |
 | `node scripts/test_hc_layout.mjs` | 需要 | 電路板版圖的空格在遠景、近景、陰影、碰撞一致；人數減少 ≤ 12% |
@@ -244,12 +245,15 @@
   不做（理由見審查）：騎兵 compute、N-body、render bundle、bloom／DOF／運動模糊 compute、player 碰撞、標籤與儀表板。模擬器錄影決定性以固定狀態驗證，不改時間軸。
   S1 已併入 `main`（`d61cd1a`）：錄影 14 個畫面與即時 3 個畫面逐位元相同；burst hc_rim 35.0 → 31.0 ms、hc_cavalry 20.6 → 16.0 ms（orchestrator 重量）。
   three 0.188 會在物件的 `onBeforeRender` 之後、draw 之前巢狀畫陰影貼圖，在 `onBeforeRender` 改 `instanceCount` 時要在陰影的 `onAfterRender` 還原。
-  S2a 完成但不單獨合併：陰影逐位元相同、draw −536、CPU 陰影 −1 ms，GPU 時間不變（250 m 內的岩石幾乎都在光視錐內，GPU 時間由頂點數決定）；留在 `agent/gpu-s2a-rock-shadow` 當 S2b 的基礎。
-  S2a 另修正 `profile_frame.mjs` 的獨占時間算法（compute 夾在陰影 pass 間時會把陰影誤報成近 0），並發現 `test_simulator_ui` 部署版原本就失敗（攔截的檔名不含 `.gz`），在 S2b 一併修。
+  S2 已併入 `main`（`e3f0d40`，`rock_shadow_gpu.js`）：每層 cascade 以 compute 只留影子會被取樣到的岩石（照抄 three 0.188 CSMShadowNode 的淡出範圍，外擴 normalBias 與 PCF 半徑），每款一次 indirect draw；投影不到 2 texel 的岩石改用 30~46 面凸包。
+  陰影四層合計 ground_day 8.4 → 3.2 ms、三日凌空約 −4.5 ms、低仰角 −1.5~2 ms。只剔除時逐位元相同；凸包最差 48 像素差 > 2/255（最大 15/255），使用者 2027-01-02 看圖決定保留（`LOD_TEXELS=2`）。
+  測試 `scripts/test_ce_rock_shadow.mjs`（87 項）開頭核對 three `_setupFade` 的雜湊：升級 three 後失敗時，重看 `rock_shadow_gpu.js` 的 lo、hi 再更新雜湊。缺 `indirect-first-instance` 時退回原分塊投影。
+  S2 過程中發現 `profile_frame.mjs` 的獨占時間算法錯誤（compute 夾在陰影 pass 間時會把陰影誤報成近 0），已修正。
   S4a 結論不做 S4b：即使 8×8 tile 的共同空格前綴免費得知，rim、far 也省不到 0.5 ms（空格只查 occupancy，本來就便宜）。
   統計另發現純體積模式下頭頂以上的格子仍算完整個 `shadeCell`，加高度帶剔除後併入 `main`（`328195b`）：錄影第 0～3660 幀每 10 幀逐位元相同，hc_rim 31.5 → 24.1 ms（orchestrator 重量）。工具 `scripts/dda_stats.mjs`。
   DDA 剩下最大的一塊是主射線旗面（f1650、f3000 約 7~9 ms）；快取貼圖已否決，不要重做。
-  進行中（2027-01-02）：`gpu-s2a-rock-shadow` 接著做 S2b（`w-gpu-s2a-rock-shadow`）、`gpu-t-trail-ring`（`w-gpu-t-trail-ring`）。
+  進行中（2027-01-02）：`gpu-t-trail-ring`（`w-gpu-t-trail-ring`，每幀上傳 202 KiB → 1.4 KiB；reviewer 要求補著色器畫面測試、修數值發散時軌跡與天體錯位，修正中）、
+  `gpu-s3-env-prefilter`（`w-gpu-s3-env-prefilter`，以 `e3f0d40` 為起點）。
   `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）已於 2027-01-01 併入 `main`，實作切片以新的 `main` 為基礎。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**
