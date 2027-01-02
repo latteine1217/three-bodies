@@ -10,6 +10,8 @@ import { DEFAULTS } from '../src/scenes/chaotic_era/nbody.js';
 
 const BASE = process.env.HC_URL ?? 'http://localhost:5173';
 const DEPLOY = process.env.DEPLOY === '1';
+// 地表素材實際請求的檔名：部署版由 build_deploy.mjs 壓成 .gz，地圖檔另外改名；貼圖檔名不變
+const asset = (f) => (!DEPLOY || f.endsWith('.jpg') ? f : f === 'terrain_maps.bin' ? 'terrain_maps_packed.bin.gz' : `${f}.gz`);
 const OUT = process.argv[2];
 if (OUT) fs.mkdirSync(OUT, { recursive: true });
 
@@ -174,7 +176,7 @@ const booted = (pg) => pg.waitForFunction(() => document.body.classList.contains
       normal = await input(pg);
       await ctx.close();
     }
-    for (const [name, files] of [['單張貼圖', ['cliff_side_diff_2k.jpg']], ['貼圖與岩塊', ['cliff_side_diff_2k.jpg', 'rocks.bin']], ['地形', ['ground_height.bin']], ['建築', ['scene.glb']], ['岩塊', ['rocks.glb']], ['地圖檔', ['terrain_maps.bin']]]) {
+    for (const [name, files] of [['單張貼圖', ['cliff_side_diff_2k.jpg']], ['貼圖與岩塊', ['cliff_side_diff_2k.jpg', 'rocks.bin']], ['地形', ['ground_height.bin']], ['建築', ['scene.glb']], ['岩塊', ['rocks.glb']], ['地圖檔', ['terrain_maps.bin']]].map(([n, list]) => [n, list.map(asset)])) {
       const { ctx, pg } = await start('桌面', '', watch); let block = true, asked = 0;
       for (const f of files) await pg.route(`**/${f}`, (r) => { asked += f === files[0]; return block ? r.fulfill({ status: 404 }) : r.continue(); });
       await pg.click('#view-toggle');
@@ -333,7 +335,7 @@ const booted = (pg) => pg.waitForFunction(() => document.body.classList.contains
     // 地表素材第一次請求失敗：訊息一直在，重試成功；失敗的那一次不留下重複的燈光
     const lights = () => pg.evaluate(() => { let n = 0; window.trisolaris.debug.scene.traverse((o) => { n += !!o.isLight; }); return n; });
     let block = true;
-    await pg.route('**/rocks.bin', (r) => (block ? r.fulfill({ status: 404 }) : r.continue()));
+    await pg.route(`**/${asset('rocks.bin')}`, (r) => (block ? r.fulfill({ status: 404 }) : r.continue()));
     await tap(pg, '#view-toggle');
     await pg.waitForFunction(() => !document.querySelector('[data-notice="load"]')?.hidden, null, { timeout: 60000 });
     await pg.waitForTimeout(3500);   // 超過舊提示的 2.4 s，其他素材也下載完
@@ -362,7 +364,7 @@ const booted = (pg) => pg.waitForFunction(() => document.body.classList.contains
     let cut = true;
     const ctx2 = await browser.newContext(DEVICES[device]), gp = await ctx2.newPage(), threw = [];
     gp.on('pageerror', (e) => threw.push(e.message));
-    await gp.route('**/rocks.bin', (r) => (cut ? r.fulfill({ status: 404 }) : r.continue()));
+    await gp.route(`**/${asset('rocks.bin')}`, (r) => (cut ? r.fulfill({ status: 404 }) : r.continue()));
     await gp.goto(`${BASE}/?scene=simulator&view=ground`);
     const ready = await gp.waitForFunction(() => document.body.classList.contains('ready') && document.querySelector('#fps')?.textContent, null, { timeout: 30000 }).then(() => true, () => false);
     if (!ready) check(`${device}：?view=ground 載入失敗時退回太空視角並可重試`, false, `停在「${await gp.$eval('#loading', (e) => e.textContent)}」；${threw.join('；')}`);

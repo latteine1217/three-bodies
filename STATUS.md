@@ -278,7 +278,7 @@
 - 錄 v9 前：鼓樓鏡（幀 1650）兩縷煙交叉成 X、收尾鏡煙太淡；調色定案後的窄縫閃爍重測。
 - GPU 空閒時的效能：劇照第 1 階段（負載下與 v8 交錯比較，中位數最多慢約 2%）、地表大氣光學與原著細節之後的整幀時間。
 - `test_hc_interact` 的「前進 3 s」改成依模擬時間判定。
-- `test_simulator_ui` 在 `DEPLOY=1` 時會逾時中止：模擬載入失敗的三處只攔截開發版檔名，部署版是 `rocks.bin.gz` 等，地圖檔是 `terrain_maps_packed.bin.gz`。改成依 `DEPLOY` 選檔名即可（已在暫存複本驗證）。「觸控搖桿移動」以固定等待時間量位移，負載高時偶發失敗。
+- `test_simulator_ui` 的「觸控搖桿移動」以固定等待時間量位移，負載高時偶發失敗。
 - 可清理：`blender/common/nodes.py` 無人呼叫的函式、`export_sky_lut.py:22` 指向已刪 `build_world` 的註解。
 - 過時註解：`web/src/scenes/index.js` 選單文字仍寫「觀陣台」；`export_sky_lut.py` 檔頭輸出路徑少了 `common/`。
 
@@ -290,7 +290,7 @@
 
 ### 2027-01-02 更新公開網站
 - 依使用者指示推送 `main`（公開 commit `79ebf57`，對應本機 `012a488`）與 `gh-pages`（`d2cf4c9`）。線上版加入 2027-01-01 的模擬器介面與天空改善。
-- 驗證：線上 36 個檔案與本機打包結果逐位元組相同；`test_simulator_ui`（`DEPLOY=1`，連線上網址）136 項全過，用的是改了攔截檔名的暫存版測試，見「下一步」。推送前在本機測打包結果時，「觸控搖桿移動」失敗過 1 次，重跑通過。
+- 驗證：線上 36 個檔案與本機打包結果逐位元組相同；`test_simulator_ui`（`DEPLOY=1`，連線上網址）136 項全過，用的是改了攔截檔名的暫存版測試；專案的測試已於同日改為依 `DEPLOY` 選檔名（部署版 136、開發版 137 項全過）。推送前在本機測打包結果時，「觸控搖桿移動」失敗過 1 次，重跑通過。
 
 ### 2027-01-01 素材重建指令與 `build.py` 清理（2027-01-02 併入 `main`）
 - 新增 `npm run rebuild:assets -- <ground|human_computer>`（`web/scripts/rebuild_assets.mjs`），取代手動逐步執行 Blender。
