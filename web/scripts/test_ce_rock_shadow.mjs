@@ -217,10 +217,11 @@ function install() {
   X.boundary = (j, d) => { const { center: c, radius } = chunks[j].boundingSphere; return [c.x + 250 + radius + d, c.y, c.z]; };
 }
 
-// 記錄 compute 與陰影繪製的順序；要在地表載入前掛上，才看得到暖機
+// 記錄岩石剔除的 compute 與陰影繪製的順序；要在地表載入前掛上，才看得到暖機。
+// 只記由 rock_shadow_gpu.js 呼叫的 compute（看呼叫堆疊，它的 compute node 沒有名稱），環境光等其他 compute 不算
 function spy() {
   const { renderer } = window.trisolaris.debug, log = window.__log = [], compute = renderer.compute, render = renderer.render;
-  renderer.compute = function (n, ...a) { log.push('c'); return compute.call(this, n, ...a); };
+  renderer.compute = function (n, ...a) { if (/rock_shadow_gpu\.js/.test(new Error().stack)) log.push('c'); return compute.call(this, n, ...a); };
   renderer.render = function (s, c, ...a) { const shadow = /^Shadow Map/.test(s.name ?? ''); if (shadow) log.push(`s${s.name}`); const r = render.call(this, s, c, ...a); if (shadow) log.push('e'); return r; };
 }
 // 每次陰影繪製（s…e）之內恰有一次 compute，之外沒有；回傳每盞燈的次數

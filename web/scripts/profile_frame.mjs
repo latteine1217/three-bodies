@@ -71,6 +71,8 @@ const ABLATE = {
     '隱藏雪、火與蒸氣': () => window.__P.hide(window.__P.all((o) => o.isPoints || o.isSprite)),
     '隱藏建築': () => window.__P.hide(window.__P.meshes((o) => o.castShadow && !o.isInstancedMesh && o.name !== 'RockShadow' && o.name !== 'GroundChunk')),
     '不更新環境光': (D) => { const e = D.ground.opts.envEvery; D.ground.opts.envEvery = 1e9; return () => { D.ground.opts.envEvery = e; }; },
+    // 更新幀的成本 = 「不更新環境光」省的 − 這一項（負值）；整幀的差，含沒有 timestamp 的 copy 與送出指令
+    '每幀都更新環境光': (D) => { const e = D.ground.opts.envEvery; D.ground.opts.envEvery = 1; return () => { D.ground.opts.envEvery = e; }; },
     '關閉 bloom': (D) => { D.ground.bloom.enabled = false; return () => { D.ground.bloom.enabled = true; }; },
   },
   hc: {
@@ -224,6 +226,13 @@ function attach() {
     P.stack.push(scene.name && !quad ? scene.name : quad ? `${quad}${scene.material?.name ? ` (${scene.material.name})` : ''}` : scene.material?.name || rt?.texture?.name || (rt?.isCubeRenderTarget ? 'cube' : rt ? 'target' : 'canvas'));
     try { return draw.call(this, scene, camera, ...a); } finally { P.stack.pop(); }
   };
+  // 環境光預濾的 compute 不在任何場景之內，以 compute node 的名稱命名；陰影內的 compute 仍沿用該陰影的名稱
+  const compute = renderer.compute;
+  renderer.compute = function (nodes, ...a) {
+    const name = [nodes].flat()[0]?.name, named = /^Env/.test(name);
+    if (named) P.stack.push(name);
+    try { return compute.call(this, nodes, ...a); } finally { if (named) P.stack.pop(); }
+  };
 }
 
 async function setup(v) {
@@ -253,7 +262,7 @@ const MODULES = [
   ['儀表板與面板 DOM', /dashboard\.js/, /./], ['軌跡頂點 fillTrail', /space_data\.js/, /fillTrail/],
   ['模擬器 index.js 其餘', /simulator\/index\.js/, /./], ['太空舞台 space_gpu.js', /space_gpu\.js/, /./],
   ['地表 applyState 其餘', /ground_gpu\.js/, /./], ['天空 uniform sky_gpu.js', /sky_gpu\.js/, /^(update|setLook|starMatrix|flying|drawnRadius)/],
-  ['天空 cube 重畫', /sky_gpu\.js/, /renderCube/], ['PMREM 環境光', /three/, /^fromCubemap$/],
+  ['天空 cube 重畫', /sky_gpu\.js/, /renderCube/], ['環境光預濾', /env_prefilter_gpu\.js/, /./], ['環境光預濾', /three/, /^fromCubemap$/],
   ['雪火蒸氣 novel_fx', /novel_fx_gpu\.js/, /./], ['第一人稱 player.js', /player\.js/, /./],
   ['岩石陰影剔除 rock_shadow_gpu', /rock_shadow_gpu\.js/, /./],
   ['士兵窗口 army.js', /army\.js/, /./], ['騎兵與鼓手 cavalry.js', /cavalry\.js/, /./], ['加法器 circuit.js', /circuit\.js/, /./],
@@ -309,13 +318,13 @@ function grouper(all) {
   const id = (n) => +(/ID (\d+)/.exec(n)?.[1] ?? 0), lights = [...new Set(all.filter((n) => /^Shadow Map/.test(n)).map(id))].sort((a, b) => a - b);
   return ({ name, msaa, compute }) => {
     if (/^Shadow Map/.test(name)) return `陰影${lights.length > 1 ? ` cascade ${lights.indexOf(id(name))}` : ''}${compute ? '（compute 剔除）' : ''}`;
+    if (/PMREM|cube|pmrem|^Env/i.test(name)) return '環境光（天空 cube＋預濾）';
     if (compute) return `compute ${name}`;
     if (/^Bloom/.test(name)) return 'bloom（12 pass）';
     if (/RTT/.test(name)) return '景深 DOF';
     if (/Motion Blur/.test(name)) return '運動模糊累積';
     if (/Render Pipeline/.test(name)) return 'lens 與 tone mapping';
     if (msaa) return '主場景（4× MSAA）';
-    if (/PMREM|cube|pmrem/i.test(name)) return '環境光（天空 cube＋PMREM）';
     return name === 'canvas' ? '標籤疊畫' : `其他（${name}）`;
   };
 }
