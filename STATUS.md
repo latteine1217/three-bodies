@@ -81,6 +81,7 @@
 | `node scripts/test_hc_figures.mjs [glb 資料夾]` | 不需（需要 Blender，`BLENDER` 可指定路徑） | 人物、建築、鼓樓的 glb 幾何與貼圖 |
 | `node scripts/test_ce_look.mjs` | 需要 | 地表外觀（在模擬器重播 `fixtures/film_frames.json` 的固定幀）：太陽、巨日天空、星星、霜、熔岩、熱浪、地形、大氣光學與原著細節 |
 | `node scripts/test_ce_rock_shadow.mjs` | 需要 | 地表岩石陰影的 GPU 剔除與凸包 LOD：每層名單涵蓋實際取樣（漏影 0）、只剔除時逐位元相同、凸包不漏影不閃動、缺 `indirect-first-instance` 的退路；開頭核對 three 淡出公式雜湊，設 `REF_URL` 另與改動前版本比對 |
+| `node scripts/test_ce_env.mjs [--shots DIR]` | 需要 | 地表環境光預濾：六面方向、各級粗糙度與 maxLod、常數 HDR、亮點跨接縫、GGX 取樣表依 three `PMREMUtils` 獨立重算、無二次 PMREM、重算逐位元相同、與 `PMREMGenerator` 前後對照 |
 | `node scripts/test_ce_space.mjs [DIR]` | 需要 | 太空視角：切換後地面不變、天體位置與推演一致、快捷鍵、缺檔報錯、效能 |
 | `node scripts/test_trail_ring.mjs [--node]` | `--node` 不需，其餘需要 | 太空軌跡取樣環：0／1／N±1 個取樣、跨圈、重設、暫停、切到地表再回來；GPU 展開與原 `fillTrail` 對照；實際軌跡材質的畫面剖面；發散／相撞／失效停在取樣步與取樣間時環、`uT0` 與天體位置一致 |
 | `node scripts/test_hc_interact.mjs` | 需要 | 面板下令、準星點兵、行走碰撞、上大階梯與鼓樓 |
@@ -255,7 +256,10 @@
   DDA 剩下最大的一塊是主射線旗面（f1650、f3000 約 7~9 ms）；快取貼圖已否決，不要重做。
   T 已併入 `main`（`95368ed`）：軌跡改為 storage 取樣環（每取樣 4 體 × vec4），只上傳新格，頂點由 `vertexIndex` 展開；太空視角每幀上傳 202 KiB → 1.4 KiB、CPU −0.2 ms，畫面最多 28 像素差 1/255。
   數值發散時天體停在最新取樣（與軌跡前端一致），`uT0` 由最後取樣的步數推算。待辦：`test_trail_ring --node` 尚未列入 `npm test`；`profile_frame.mjs` 的「軌跡頂點 fillTrail」分類已無對應函式。
-  進行中（2027-01-02）：`gpu-s3-env-prefilter`（`w-gpu-s3-env-prefilter`，以 `e3f0d40` 為起點）。
+  S3 已併入 `main`（`dabc818`，`engine/env_prefilter_gpu.js`）：64² 天空 cube 以 2 個 compute pass＋7 次 GPU 複製產生 64/32/16/8 四級預濾 cube（`isPMREMTexture`，maxLod 3），取代 `PMREMGenerator`；天空、霧、湖面與更新頻率不變。
+  一次環境更新 9 → 1 ms；地表 burst 中位數 day 17.5 → 13.0、night_snow 19.1 → 14.3、chaos 15.1 → 11.5 ms（orchestrator 跨頁交錯 6 輪）。
+  正式畫面最大差 2/255；測試用金屬粗糙度球最多 22/255（級數 6 → 4，落在兩級之間的粗糙度暗部略亮，平均 < 1/255）。暫停且視角不變時仍每 3 幀重算，改動前即如此，可另案省掉。
+  下一步候選：地形與建築陰影的取樣範圍剔除（沿用 `rock_shadow_gpu.js`）、遠景主射線旗面（f1650、f3000 約 7~9 ms）、暫停時跳過環境更新。
   `agent/sim-ui-polish`、`agent/sim-sky-polish`（改 `space_gpu.js`、`simulator/`、`ground_gpu.js`、`live.js`、`sky_math.js`）已於 2027-01-01 併入 `main`，實作切片以新的 `main` 為基礎。
 
 **進行中（2026-12-30）：三體模擬器物理優化與自由視角**

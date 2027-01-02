@@ -232,6 +232,7 @@ node scripts/test_trail_ring.mjs      # 太空軌跡的取樣環與 GPU 展開�
 node scripts/test_ce_live.mjs         # 模擬器地表的即時天象
 node scripts/test_ce_look.mjs         # 模擬器地表的外觀
 node scripts/test_ce_rock_shadow.mjs  # 模擬器地表岩石陰影的 GPU 剔除；升級 three 後必跑
+node scripts/test_ce_env.mjs          # 模擬器地表環境光的 compute 預濾；升級 three 後必跑
 node scripts/test_hc_interact.mjs     # 人列計算機互動
 node scripts/bench_backend.mjs <WebGL 位址> <WebGPU 位址>   # 雙後端效能與畫面比對，預設三體模擬器，加 --scene human_computer 測人列計算機；GPU 必須空閒
 node scripts/bench_realtime.mjs <WebGL 位址> <WebGPU 位址>  # 三體模擬器切到地表的等待、卡頓與穩定後 fps；GPU 必須空閒
