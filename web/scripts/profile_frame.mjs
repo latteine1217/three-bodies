@@ -9,13 +9,13 @@
 // - GPU：包住 beginRenderPass／beginComputePass，替每個 pass 寫入開始與結束的 timestamp，名稱取自 three 當下正在畫的場景或 QuadMesh。
 //   three 0.188 的 GPUTimer 只給一段範圍的總時間，拆不到 pass，所以直接用 WebGPU 的 timestampWrites。
 //   Apple GPU 的相鄰 pass 會重疊（後一個的頂點階段與前一個的片段階段同時跑），各 pass 的起訖長度不可相加。這裡報「獨占時間」：
-//   依結束時間排序，每個 pass 只算前一個結束之後的部分，合計等於 GPU 真正在忙的時間（busy）。代價是與前一個 pass 重疊的頂點工作
+//   依結束時間排序，每個 pass 只算還沒被先結束的 pass 占用的部分，合計等於 GPU 真正在忙的時間（busy）。代價是與前一個 pass 重疊的頂點工作
 //   會算在前一個頭上；raw 欄（起訖長度）供對照。
 // - CPU：frame 是動畫迴圈回呼（錄影模式是一次 renderFrame）的主執行緒時間。模組拆分來自另一段 V8 取樣剖析（100 µs），
 //   每個樣本歸給呼叫堆疊中最內層、有列在規則裡的函式，所以各列相加等於總時間。取樣本身會讓 CPU 變慢，
 //   因此依 frame 的中位數等比換算；scale 欄是換算倍率。
 //   GPU 程序的 CPU（Dawn 驗證、Metal 編碼）不在主執行緒，由 SystemInfo 另外量，包含 Chrome 自己的合成。
-// - 數量：另外一幀包住 draw 系列指令計數，不與計時同時進行。
+// - 數量：另外一幀包住 draw 系列指令計數，不與計時同時進行。indirect draw 的三角形數由 GPU 讀回參數計算。
 // 預設限幀（60 Hz）。負載低於 16.7 ms 的畫面 GPU 會降頻，限幀量到的 GPU 毫秒偏高；burst 欄是連續送出同一幀的吞吐量（滿頻），
 // 供跨畫面比較與換算 fps 上限。CPU 也會降頻：frame 毫秒在輕負載畫面各輪可差數倍，看各輪數字再下結論。burst 在素材載完之後才做，不會餓死下載。
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -59,16 +59,17 @@ const names = opt.views ? opt.views.split(',') : Object.keys(VIEWS);
 for (const n of names) if (!VIEWS[n]) throw new Error(`未知畫面 ${n}（可用：${Object.keys(VIEWS)}）`);
 
 // 對照實驗：關掉一部分工作，量 burst 差多少，作為最佳化收益的上限。on(D) 在頁面內執行，回傳還原函式
+// 岩石的影子由另外的代理網格 RockShadow（rock_shadow_gpu.js）畫，要一起關
 const ABLATE = {
   sim: {
-    '岩石不投影': () => window.__P.noCast(window.__P.meshes((o) => o.isInstancedMesh)),
+    '岩石不投影': () => window.__P.noCast(window.__P.meshes((o) => o.isInstancedMesh || o.name === 'RockShadow')),
     '地形不投影': () => window.__P.noCast(window.__P.meshes((o) => o.name === 'GroundChunk')),
     '完全沒有投影物': () => window.__P.noCast(window.__P.meshes(() => true)),
-    '隱藏岩石': () => window.__P.hide(window.__P.meshes((o) => o.isInstancedMesh)),
+    '隱藏岩石': () => window.__P.hide(window.__P.meshes((o) => o.isInstancedMesh || o.name === 'RockShadow')),
     '隱藏地形': () => window.__P.hide(window.__P.meshes((o) => o.name === 'GroundChunk')),
     '隱藏天空': (D) => window.__P.hide([D.ground.sky.dome]),
     '隱藏雪、火與蒸氣': () => window.__P.hide(window.__P.all((o) => o.isPoints || o.isSprite)),
-    '隱藏建築': () => window.__P.hide(window.__P.meshes((o) => o.castShadow && !o.isInstancedMesh && o.name !== 'GroundChunk')),
+    '隱藏建築': () => window.__P.hide(window.__P.meshes((o) => o.castShadow && !o.isInstancedMesh && o.name !== 'RockShadow' && o.name !== 'GroundChunk')),
     '不更新環境光': (D) => { const e = D.ground.opts.envEvery; D.ground.opts.envEvery = 1e9; return () => { D.ground.opts.envEvery = e; }; },
     '關閉 bloom': (D) => { D.ground.bloom.enabled = false; return () => { D.ground.bloom.enabled = true; }; },
   },
@@ -172,25 +173,34 @@ function install() {
   // ---- 數量：包住一幀的 draw 系列指令
   const E = GPURenderPassEncoder.prototype, pipe = new WeakMap();
   const wrap = (n, f) => { const fn = E[n]; E[n] = function (...a) { if (P.counting) f(this, a); return fn.apply(this, a); }; };
-  const add = (pass, verts, inst, indirect) => {
+  const add = (pass, verts, inst, args) => {
     const r = P.counting.passes.get(pass);
     if (!r) return;
     const [topology, label] = P.topology.get(pipe.get(pass)) ?? ['triangle-list', '?'];
-    const tris = topology === 'triangle-list' ? verts / 3 * inst : topology === 'triangle-strip' ? (verts - 2) * inst : 0;
-    r.draws++; r.tris += tris; r.indirect += indirect; r.pipes.add(pipe.get(pass));
     const key = label.replace(/^renderPipeline_/, ''), m = r.by[key] ??= { draws: 0, tris: 0 };
-    m.draws++; m.tris += tris;
+    const count = (verts, inst) => { const tris = topology === 'triangle-list' ? verts / 3 * inst : topology === 'triangle-strip' ? (verts - 2) * inst : 0; r.tris += tris; m.tris += tris; };
+    r.draws++; m.draws++; r.indirect += !!args; r.pipes.add(pipe.get(pass));
+    if (args) P.counting.reads.push({ ...args, count }); else count(verts, inst);
+  };
+  // indirect 的數量在 GPU 上，同一個緩衝之後還會改寫：當下就複製前兩個參數（頂點或索引數、實例數），幀畫完再讀回。
+  // 產生參數的 compute 在這個 render pass 開始前已經送出，複製到的就是這次 draw 用的值
+  const indirect = (buffer, offset) => {
+    const copy = P.device.createBuffer({ size: 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = P.device.createCommandEncoder();
+    enc.copyBufferToBuffer(buffer, offset, copy, 0, 8);
+    P.device.queue.submit([enc.finish()]);
+    return { copy };
   };
   wrap('setPipeline', (p, [x]) => pipe.set(p, x));
-  wrap('draw', (p, [n, i = 1]) => add(p, n, i, 0));
-  wrap('drawIndexed', (p, [n, i = 1]) => add(p, n, i, 0));
-  wrap('drawIndirect', (p) => add(p, 0, 0, 1));
-  wrap('drawIndexedIndirect', (p) => add(p, 0, 0, 1));
-  P.count = (draw) => {
-    const rows = [], c = P.counting = { passes: new WeakMap(), row: (name, msaa) => { const r = { name, msaa, draws: 0, tris: 0, indirect: 0, pipes: new Set(), by: {} }; rows.push(r); return r; }, bytes: 0, writes: 0 };
+  wrap('draw', (p, [n, i = 1]) => add(p, n, i));
+  wrap('drawIndexed', (p, [n, i = 1]) => add(p, n, i));
+  wrap('drawIndirect', (p, [b, o]) => add(p, 0, 0, indirect(b, o)));
+  wrap('drawIndexedIndirect', (p, [b, o]) => add(p, 0, 0, indirect(b, o)));
+  P.count = async (draw) => {
+    const rows = [], c = P.counting = { passes: new WeakMap(), row: (name, msaa) => { const r = { name, msaa, draws: 0, tris: 0, indirect: 0, pipes: new Set(), by: {} }; rows.push(r); return r; }, reads: [], bytes: 0, writes: 0 };
     const write = GPUQueue.prototype.writeBuffer;
     GPUQueue.prototype.writeBuffer = function (b, o, d, s, n) { c.writes++; c.bytes += n !== undefined ? n * (ArrayBuffer.isView(d) ? d.BYTES_PER_ELEMENT ?? 1 : 1) : d.byteLength; return write.apply(this, arguments); };
     try { draw(); } finally { P.counting = null; GPUQueue.prototype.writeBuffer = write; }
+    for (const { copy, count } of c.reads) { await copy.mapAsync(GPUMapMode.READ); count(...new Uint32Array(copy.getMappedRange())); copy.destroy(); }
     const all = new Set(rows.flatMap((r) => [...r.pipes]));
     return { rows: rows.map(({ pipes, ...r }) => ({ ...r, pipes: pipes.size })), pipelinesUsed: all.size, pipelinesCreated: P.created, writes: c.writes, bytes: c.bytes };
   };
@@ -245,6 +255,7 @@ const MODULES = [
   ['地表 applyState 其餘', /ground_gpu\.js/, /./], ['天空 uniform sky_gpu.js', /sky_gpu\.js/, /^(update|setLook|starMatrix|flying|drawnRadius)/],
   ['天空 cube 重畫', /sky_gpu\.js/, /renderCube/], ['PMREM 環境光', /three/, /^fromCubemap$/],
   ['雪火蒸氣 novel_fx', /novel_fx_gpu\.js/, /./], ['第一人稱 player.js', /player\.js/, /./],
+  ['岩石陰影剔除 rock_shadow_gpu', /rock_shadow_gpu\.js/, /./],
   ['士兵窗口 army.js', /army\.js/, /./], ['騎兵與鼓手 cavalry.js', /cavalry\.js/, /./], ['加法器 circuit.js', /circuit\.js/, /./],
   ['電路區旗子 updateZone', /human_computer\/index\.js/, /^updateZone$/], ['陰影範圍 fitShadow', /human_computer\/index\.js/, /^(fitShadow|visibleExtent)$/],
   ['燈光 updateLights', /human_computer\/index\.js/, /^updateLights$/], ['人列 index.js 其餘', /human_computer\/index\.js/, /./],
@@ -297,8 +308,8 @@ const mapMedian = (list) => Object.fromEntries([...new Set(list.flatMap(Object.k
 function grouper(all) {
   const id = (n) => +(/ID (\d+)/.exec(n)?.[1] ?? 0), lights = [...new Set(all.filter((n) => /^Shadow Map/.test(n)).map(id))].sort((a, b) => a - b);
   return ({ name, msaa, compute }) => {
+    if (/^Shadow Map/.test(name)) return `陰影${lights.length > 1 ? ` cascade ${lights.indexOf(id(name))}` : ''}${compute ? '（compute 剔除）' : ''}`;
     if (compute) return `compute ${name}`;
-    if (/^Shadow Map/.test(name)) return lights.length > 1 ? `陰影 cascade ${lights.indexOf(id(name))}` : '陰影';
     if (/^Bloom/.test(name)) return 'bloom（12 pass）';
     if (/RTT/.test(name)) return '景深 DOF';
     if (/Motion Blur/.test(name)) return '運動模糊累積';
@@ -310,11 +321,13 @@ function grouper(all) {
 }
 function gpuStats({ cpu, passes }, group) {
   const bad = passes.filter((p) => !p.ok).length, sorted = passes.filter((p) => p.ok).sort((a, b) => a.e - b.e);
-  let last = -Infinity;
+  const covered = [];   // 已算過的時段，互不重疊、由早到晚
   const frames = new Map();
   for (const p of sorted) {
-    const own = Math.max(p.e - Math.max(p.b, last), 0);
-    last = Math.max(last, p.e);
+    // 較晚開始的短 pass 可能先結束（夾在兩個 render pass 之間的 compute），所以要扣掉實際重疊，不能只從上一個結束時間起算
+    let own = p.e - p.b, from = p.b;
+    while (covered.length && covered.at(-1)[1] > p.b) { const [b, e] = covered.pop(); own -= e - Math.max(b, p.b); from = Math.min(from, b); }
+    covered.push([from, p.e]);
     const f = frames.get(p.frame) ?? frames.set(p.frame, { own: {}, raw: {}, named: {}, busy: 0 }).get(p.frame), g = group(p);
     f.own[g] = (f.own[g] ?? 0) + own; f.raw[g] = (f.raw[g] ?? 0) + p.e - p.b; f.named[p.name] = (f.named[p.name] ?? 0) + own; f.busy += own;
   }
@@ -405,7 +418,7 @@ async function profileView(name) {
   const counts = await page.evaluate(async ({ f, free, n }) => {
     const P = window.__P;
     await P.pause();
-    const r = P.count(() => { for (let i = 0; i < n; i++) P.draw(f, free); });
+    const r = await P.count(() => { for (let i = 0; i < n; i++) P.draw(f, free); });
     P.release();
     return r;
   }, { f: frame, free, n: counted });

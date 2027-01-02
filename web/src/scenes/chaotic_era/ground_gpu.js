@@ -19,6 +19,7 @@ import {
   bronzeMaterialGPU, lakeMaterialGPU, woodMaterialGPU, dryFiberMaterialGPU,
 } from './materials_gpu.js';
 import { createNovelFxGPU } from './novel_fx_gpu.js';
+import { createRockShadowsGPU } from './rock_shadow_gpu.js';
 import { makePostGPU } from '../../engine/post_gpu.js';
 import { Player } from '../../engine/player.js';
 import { chunkTerrain } from '../../engine/chunks.js';
@@ -70,6 +71,7 @@ export const checkRocks = (root, count, url = 'rocks.glb') => checkNames(root, u
 
 export const EXPOSURE_BIAS = -0.35;
 const FSTOP = 0.6;
+const ROCK_RANGE = 250;   // 離相機這麼近（公尺）的岩石分塊才投影
 
 async function fetchBytes(url, onBytes) {
   const r = await fetch(url);
@@ -147,6 +149,7 @@ function chunkRockInstancesGPU(geo, material, matrices, offset, count, cell = 15
     list.forEach((o, i) => im.setMatrixAt(i, m.fromArray(matrices, o)));
     attachRockInstanceData(im, matrices, list);
     im.computeBoundingSphere();
+    im.userData.rocks = list.map((o) => o / 16);   // 這個分塊的岩石在 rocks.bin 中的編號
     meshes.push(im);
   }
   return meshes;
@@ -355,14 +358,16 @@ export async function createGroundWorldGPU({
   const rockMeshes = [];
   const groundMeshes = [], obstacleMeshes = [], pivots = [], casters = [];
 
+  // 岩石的影子由 GPU 剔除並以 indirect draw 繪製；裝置缺少所需功能時，改由各分塊自己投影
+  const gpuShadows = renderer.hasFeature('indirect-first-instance');
   let off = 0;
   meta.rock_counts.forEach((count, k) => {
     const src = rockGlb.scene.getObjectByName(`Rock${k}`);
     const geo = src.geometry;
     geo.computeBoundsTree();
     for (const im of chunkRockInstancesGPU(geo, mats.rock, rockMats, off, count)) {
-      im.castShadow = im.receiveShadow = true;
-      casters.push({ obj: im, center: im.boundingSphere.center, radius: im.boundingSphere.radius, range: 250 });
+      im.receiveShadow = true;
+      if (!gpuShadows) casters.push({ obj: im, center: im.boundingSphere.center, radius: im.boundingSphere.radius, range: ROCK_RANGE });
       scene.add(im);
       groundMeshes.push(im);
       obstacleMeshes.push(im);
@@ -370,6 +375,13 @@ export async function createGroundWorldGPU({
     }
     off += 16 * count;
   });
+  const chunkOf = new Uint32Array(off / 16);
+  rockMeshes.forEach((im, c) => { for (const i of im.userData.rocks) chunkOf[i] = c; });
+  const rockShadows = gpuShadows ? createRockShadowsGPU({
+    scene, csm: csmNode, matrices: rockMats, chunkOf,
+    kinds: meta.rock_counts.map((count, k) => ({ count, geometry: rockGlb.scene.getObjectByName(`Rock${k}`).geometry })),
+    chunks: rockMeshes.map((im) => im.boundingSphere), range: ROCK_RANGE, side: mats.rock.side, receivers: groundMeshes,
+  }) : null;
 
   // 先烘焙岩塊落地接觸陰影，再建地面材質使其直接綁定結果貼圖
   const contactRT = bakeContactGPU(renderer, rockMeshes);
@@ -433,6 +445,7 @@ export async function createGroundWorldGPU({
   }
   function updateCasters() {
     for (const c of casters) c.obj.castShadow = c.center.distanceTo(camera.position) - c.radius < c.range;
+    rockShadows?.update(camera.position);
   }
 
   const dustLook = {
@@ -594,7 +607,7 @@ export async function createGroundWorldGPU({
   }
 
   return {
-    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, player, opts, novelFx,
+    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, player, opts, novelFx, rockShadows,
     setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize, warmup,
     getShadowSun: () => shadowSun,
   };
