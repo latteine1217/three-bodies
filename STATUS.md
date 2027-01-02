@@ -234,7 +234,7 @@
 
 ## 下一步
 - WebGPU 全面遷移（2026-12-30 起）：目標是三個場景都只用原生 WebGPU（不支援時顯示原因、不退回 WebGL），功能、錄影、部署測試通過，Apple M3 無頭 Chrome 1080p 開發版五輪中位數不比 WebGL 慢超過 5%，核對畫面後才合併。回滾以合併提交為單位。
-  第 1～3 階段已併入 `main`（2026-12-31）：模擬器 `7488444`＋載入期預先編譯 `372ebc1`、亂紀元 `6f3d7d8`、人列計算機 `eea262d`，所有場景都只用 WebGPU。見歷程各段。量測工具：`bench_backend.mjs`（固定視角吞吐量與畫面比對）、`bench_realtime.mjs`（實際播放的載入、卡頓、fps，必須限幀）；WebGL 對照是 `~/.herdr/worktrees/three-bodies/baseline-webgl`（main `d8b479f` 的 detached 副本，唯讀，第 4 階段結束後可刪）。
+  第 1～3 階段已併入 `main`（2026-12-31）：模擬器 `7488444`＋載入期預先編譯 `372ebc1`、亂紀元 `6f3d7d8`、人列計算機 `eea262d`，所有場景都只用 WebGPU。見歷程各段。量測工具：`bench_backend.mjs`（固定視角吞吐量與畫面比對）、`bench_realtime.mjs`（實際播放的載入、卡頓、fps，必須限幀）；WebGL 對照原是 `~/.herdr/worktrees/three-bodies/baseline-webgl`，已於 2027-01-02 刪除；需要時以 `git worktree add --detach <目錄> d8b479f` 重建，再裝 `web/node_modules` 並複製 `web/public` 素材。
   使用者要求盡快收尾：亂紀元最後一輪吞吐量量測中止；第 4 階段合併前在最終程式碼上重跑全部瀏覽器測試（模擬器 dev／部署版、`test_ce_*`、`test_hc_*`）全過。`bench_backend`、`bench_realtime` 未在最終程式碼上重跑。
   第 4 階段已併入 `main`（`11f3783`）：WebGL 舊檔已刪除，人列計算機改用共用 `renderAccum`，見歷程「2026-12-31 移除 WebGL 執行路徑」。
 - WebGPU 原生優化（2027-01-01 起，使用者要求）：遷移只是逐行翻譯，沒有用到 compute shader、storage buffer、indirect draw、render bundle、timestamp query。
