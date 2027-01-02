@@ -1,4 +1,4 @@
-// 太空視角的常數與純計算（CPU 端，不含材質）：軌跡頂點、太陽顯示亮度。零 three.js 依賴，可在 node 測。
+// 太空視角的常數與純計算（CPU 端，不含材質）：軌跡取樣環、太陽顯示亮度。零 three.js 依賴，可在 node 測。
 import { T_RANGE, blackbody } from './nbody.js';
 
 const N_BODY = 4;
@@ -7,16 +7,53 @@ export const SUN_SCALE = 2.5;
 export const PLANET_COLOR = [0.45, 0.95, 0.8];
 export const TRAIL = 1.6;           // 軌跡尾巴長度（模擬單位）
 
-// 把軌跡取樣 { meta: { samples, t0, dt }, data } 寫進帶子的頂點
-export function fillTrail(g, { meta: { samples: N, t0, dt }, data }, body) {
-  const pos = g.attributes.position, tan = g.attributes.tangent3, info = g.attributes.info;
-  const p = (i, k) => data[(Math.min(Math.max(i, 0), N - 1) * N_BODY + body) * 3 + k];
-  for (let i = 0; i < N; i++) for (let s = 0; s < 2; s++) {
-    for (let k = 0; k < 3; k++) { pos.array[i * 6 + s * 3 + k] = p(i, k); tan.array[i * 6 + s * 3 + k] = (p(i + 1, k) - p(i - 1, k)) / dt; }
-    info.array[i * 4 + s * 2] = t0 + i * dt;
-    info.array[i * 4 + s * 2 + 1] = s * 2 - 1;
+// 軌跡的取樣環：每個取樣一格，每格 N_BODY 個 vec4（xyz 為顯示座標，w 保留）。data 直接是 GPU storage buffer 的內容，
+// 四條軌跡共讀，頂點由 space_gpu.js 的 makeTrailSourceGPU 展開。attr 為 StorageBufferAttribute（測試可用同介面的替身）。
+// 只把還沒上傳的格子標進 updateRanges。軌跡沒在畫的時候（地表視角、分頁在背景）three 不會上傳，取樣仍繼續，
+// 所以 pending 要累積到上傳為止。three 上傳後會清空 updateRanges，以此判斷；整圈重傳也標成一段明確的範圍，空的才一定代表已上傳。
+export const TRAIL_STRIDE = N_BODY * 4;
+export class TrailRing {
+  constructor(attr) {
+    this.attr = attr;
+    this.data = attr.array;
+    this.samples = attr.array.length / TRAIL_STRIDE;
+    this.oldest = 0;    // 最舊的取樣在第幾格，也是下一個取樣要覆寫的格子
+    this.pending = 0;   // 最新的幾格還沒上傳
   }
-  pos.needsUpdate = tan.needsUpdate = info.needsUpdate = true;
+
+  // 第 i 個取樣（0 最舊、samples − 1 最新）在 data 的起點
+  offset(i) { return (this.oldest + i) % this.samples * TRAIL_STRIDE; }
+
+  // x：模擬座標 [x, y, z] × N_BODY，z 向上；顯示座標 y 向上
+  write(slot, x) {
+    for (let b = 0; b < N_BODY; b++) {
+      const o = slot * TRAIL_STRIDE + b * 4;
+      this.data[o] = x[b * 3]; this.data[o + 1] = x[b * 3 + 2]; this.data[o + 2] = -x[b * 3 + 1];
+    }
+  }
+
+  // 整圈填同一個位置（重設）
+  reset(x) {
+    for (let k = 0; k < this.samples; k++) this.write(k, x);
+    this.oldest = 0;
+    this.mark(this.samples);
+  }
+
+  push(x) {
+    this.write(this.oldest, x);
+    this.oldest = (this.oldest + 1) % this.samples;
+    this.mark(1);
+  }
+
+  mark(added) {
+    const { attr, samples: N } = this;
+    this.pending = Math.min((attr.updateRanges.length ? this.pending : 0) + added, N);
+    const first = (this.oldest - this.pending + N) % N, tail = Math.min(this.pending, N - first);
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(first * TRAIL_STRIDE, tail * TRAIL_STRIDE);
+    if (tail < this.pending) attr.addUpdateRange(0, (this.pending - tail) * TRAIL_STRIDE);
+    attr.needsUpdate = true;
+  }
 }
 
 // 太陽表面的顯示亮度：只由溫度決定，與行星位置無關；大小另由半徑表現。

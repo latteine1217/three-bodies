@@ -1,14 +1,13 @@
 // 獨立三體模擬器場景（原生 WebGPU）：啟動即進即時推演（零 84 MB 預載），太空與三體星寫實地表無縫切換，搭配經典預設庫與紀元儀表板。
 import * as THREE from 'three/webgpu';
-import { uniform } from 'three/tsl';
 import { NBody, STEP, R_SUN, NAMES, sunRadius, luminosity, blackbody } from '../chaotic_era/nbody.js';
 import { dropFailedTextures } from '../../engine/shaderlib.js';
 import { LiveSky, aimSun, RATE } from '../chaotic_era/live.js';
 import { newState } from '../chaotic_era/timeline.js';
-import { SUN_SCALE, TRAIL, PLANET_COLOR, fillTrail, surfaceGain } from '../chaotic_era/space_data.js';
+import { SUN_SCALE, TRAIL, PLANET_COLOR, surfaceGain } from '../chaotic_era/space_data.js';
 import {
   makeSunGPU as makeSun, makePlanetGPU as makePlanet,
-  makeLabelGPU as makeLabel, makeTrailGPU as makeTrail, createSpaceStageGPU as createSpaceStage,
+  makeLabelGPU as makeLabel, makeTrailGPU as makeTrail, makeTrailSourceGPU as makeTrailSource, createSpaceStageGPU as createSpaceStage,
 } from '../chaotic_era/space_gpu.js';
 import { createGroundWorldGPU as createGroundWorld, loadGroundMetaGPU as loadGroundMeta } from '../chaotic_era/ground_gpu.js';
 import {
@@ -28,12 +27,11 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
   say('初始化三體模擬器…');
 
   const stage = createSpaceStage({ renderer, canvas, W, H, fps: 30 });
-  const track = { meta: { samples: N, t0: 0, dt: SAMPLE * STEP }, data: new Float32Array(N * 12) };
-  const uniforms = { uT: uniform(0), uPixel: stage.uPixel };
+  const trail = makeTrailSource(N, SAMPLE * STEP), { ring: samples } = trail;
   const suns = [0, 1, 2].map(() => makeSun([1, 1, 1], R_SUN * SUN_SCALE));
   const planet = makePlanet([0, 1, 2]);
   const bodies = [...suns, planet];
-  const trails = bodies.map((_, i) => makeTrail(track, i, i < 3 ? [1, 1, 1] : PLANET_COLOR, uniforms));
+  const trails = bodies.map((_, i) => makeTrail(trail, i, i < 3 ? [1, 1, 1] : PLANET_COLOR, stage.uPixel));
   const ring = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([...Array(129)].map((_, i) => new THREE.Vector3(Math.cos(i * Math.PI / 64), Math.sin(i * Math.PI / 64), 0))),
     new THREE.LineBasicNodeMaterial({ color: 0x5a7a90, transparent: true, opacity: 0.35, depthWrite: false, fog: false }),
@@ -63,6 +61,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
 
   let curCfg = null;
   let sim = null;
+  let posed = null;      // 畫面上天體的狀態：通常就是 sim；數值發散後改為最新的取樣
+  let sampledAt = 0;     // 最新取樣是在第幾步（sim.steps）寫進環的
   let stars = null;
   let live = null;
   let ref = null;
@@ -84,32 +84,27 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     : broken && sim.imprecise() ? { eraKind: 'imprecise', eraLabel: IMPRECISE_STATUS } : null);
   const refreshDash = () => ui.updateDashboard(telemetry.summary(), running, broken, halted()?.eraLabel, sim.crashed >= 0 ? telemetry.latest.eraLabel : '');
 
-  const recordAt = (k) => {
-    for (let i = 0; i < 4; i++) {
-      track.data.set([sim.x[i * 3], sim.x[i * 3 + 2], -sim.x[i * 3 + 1]], (k * 4 + i) * 3);
-    }
-  };
   function showTrails() {
-    track.meta.t0 = (Math.floor(sim.steps / (SAMPLE * sim.sub)) - N + 1) * SAMPLE * STEP;
-    uniforms.uT.value = sim.t;
+    trail.uOldest.value = samples.oldest;
+    trail.uT0.value = (sampledAt / (SAMPLE * sim.sub) - N + 1) * SAMPLE * STEP;   // 不能由 sim.steps 推算：停在取樣步時，那一步沒有寫進環
+    trail.uT.value = sim.t;
     const drawCount = Math.max(count - 1, 0) * 6;
-    trails.forEach((m, i) => {
+    trails.forEach((m) => {
       m.visible = drawCount > 0;
-      fillTrail(m.geometry, track, i);
       m.geometry.setDrawRange((N - count) * 6, drawCount);
     });
   }
 
   function pose() {
-    const { x } = sim;
+    const { x } = posed;
     bodies.forEach((b, i) => toView(x, i * 3, b.position));
-    toView(sim.centerOfMass(), 0, center);
+    toView(posed.centerOfMass(), 0, center);
     ring.position.copy(center);
     ring.quaternion.copy(stage.camera.quaternion);
     ring.visible = sim.p.contain;
     ring.scale.setScalar(sim.p.containR);
     const u = planet.userData.u;
-    const flux = sunFlux(sim, stars);
+    const flux = sunFlux(posed, stars);
     suns.forEach((s, i) => {
       s.userData.time.value = sim.t * 6;
       u.uDir.value[i].copy(s.position).sub(planet.position).normalize();
@@ -136,7 +131,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       observer: { ...DEFAULT_OBSERVER, ...observer },
       preset,
     };
-    sim = new NBody(curCfg.init, curCfg.params);
+    sim = posed = new NBody(curCfg.init, curCfg.params);
+    sampledAt = 0;
     acc = 0; clock = 0; broken = false; running = autoRun;
     stars = {
       gain: curCfg.init.mass.map((m, i) => luminosity(m, curCfg.init.temp[i]) * CANONICAL_REF.fluxUnit),
@@ -160,10 +156,17 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     telemetry.reset(live.full[0] + live.full[1] + live.full[2]);   // 起始溫度不計日食
     telemetry.step({ sim, stars, h: 0 });
     pose();
-    for (let k = 0; k < N; k++) recordAt(k);
+    samples.reset(sim.x);
     count = 1;
     showTrails();
     ui?.populate(curCfg);
+  }
+
+  // 數值發散：目前的位置不能畫，天體停在最新的取樣，也就是軌跡的前端。sim 本身不動，停止原因與時間仍由它判斷
+  function poseLastSample() {
+    const o = samples.offset(N - 1), d = samples.data;
+    posed = Object.assign(Object.create(sim), { x: Float64Array.from([0, 4, 8, 12].flatMap((i) => [d[o + i], -d[o + i + 2], d[o + i + 1]])) });
+    pose();
   }
 
   function runSteps(turn, span = Infinity) {
@@ -173,7 +176,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     const h = SAMPLE * STEP;
     for (let n = Math.round(span / STEP); !broken && acc > 0 && n > 0 && budget >= sim.sub; n--, budget -= sim.sub) {
       for (let k = 0; k < sim.sub; k++) sim.step();
-      if (!sim.x.every(Number.isFinite)) { broken = true; running = false; return; }
+      if (!sim.x.every(Number.isFinite)) { broken = true; running = false; poseLastSample(); break; }   // 同一幀先前的取樣已寫進環，仍要經過下面的 showTrails
       if (sim.collision || sim.imprecise()) {   // 太陽相撞停在接觸的瞬間；數值失效停在第一個不可信的步。與數值發散一樣不能繼續
         broken = true; running = false;
         telemetry.step({ sim, stars, h: 0 });
@@ -182,15 +185,15 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       }
       acc -= sim.crashed < 0 ? live.step(sim.x, sim.v, sim.t, STEP) : ref.observer.omega * STEP;
       if (sim.steps % (SAMPLE * sim.sub)) continue;
-      track.data.copyWithin(0, 12);
-      recordAt(N - 1);
+      samples.push(sim.x);
+      sampledAt = sim.steps;
       count = Math.min(count + 1, N);
       sampled = true;
       telemetry.step({ sim, stars, h });
     }
     acc = Math.min(acc, 0);
     if (sampled) showTrails();
-    uniforms.uT.value = sim.t;
+    trail.uT.value = sim.t;
   }
 
   function stepFrame(dt) {
@@ -218,8 +221,8 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
     };
     add(sim.x.slice(0, 9));
     for (let k = N - count; k < N; k++) {
-      const d = track.data.subarray(k * 12, k * 12 + 9);
-      add([0, 3, 6].flatMap((i) => [d[i], -d[i + 2], d[i + 1]]));
+      const o = samples.offset(k), d = samples.data;
+      add([0, 4, 8].flatMap((i) => [d[o + i], -d[o + i + 2], d[o + i + 1]]));
     }
     const entry = PRESETS.find((p) => p.id === curCfg.preset), orbit = entry?.periodic && orbitKey(entry.make()) === orbitKey(curCfg) ? entry.periodic : null;
     const path = orbit && sim.t < orbit.T * (orbit.holds ?? 40) ? ui.orbitPath(orbit.id) : null;
@@ -486,6 +489,7 @@ export default async function setup({ record: RECORD, params, W, H, canvas, rend
       setView,   // 不經淡出立即切換（地表須已載入），供測試
       get running() { return running; },
       stage,
+      trail,
       telemetry,
       advance: (span) => { runSteps(Infinity, span); pose(); refreshDash(); },
       selectPreset: (id) => { const p = buildPreset(id); applyConfig({ ...p, preset: p.id }, { autoRun: true }); },
