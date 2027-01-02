@@ -10,6 +10,7 @@ import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { loadBin } from './timeline.js';
 import { parseHeights, buildTerrain, unpackMaps } from './terrain_mesh.js';
 import { SkyGPU } from '../../engine/sky_gpu.js';
+import { createEnvPrefilterGPU } from '../../engine/env_prefilter_gpu.js';
 import { sunHaze, atmoDensity } from '../../engine/sky_math.js';
 import { NIGHT_EV } from './live.js';
 import { texturesLoaded } from '../../engine/shaderlib.js';
@@ -425,8 +426,7 @@ export async function createGroundWorldGPU({
   bloom.strength = 0.22;
   bloom.radius = 0.8;
   lens.uniforms.uAspect.value = W / H;
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  let envRT = null;
+  const envLight = createEnvPrefilterGPU(renderer);
   const player = new Player(camera, canvas, groundMeshes, obstacleMeshes);
 
   const opts = {
@@ -550,8 +550,8 @@ export async function createGroundWorldGPU({
     updateDof();
     if (envNow) {
       sharedGPU.skyCube.value = sky.renderCube(renderer);
-      envRT = pmrem.fromCubemap(sharedGPU.skyCube.value, envRT);
-      scene.environment = envRT.texture;
+      envLight.update(sharedGPU.skyCube.value);
+      scene.environment = envLight.texture;
     }
     const pd = meta.pendulum;
     pivots.forEach((p, i) => {
@@ -570,7 +570,7 @@ export async function createGroundWorldGPU({
   const setSpin = (spin) => sky.setSpin(spin);
 
   function shouldEnv(force = false) {
-    return envCounter++ % (record ? 1 : opts.envEvery) === 0 || !envRT || force;
+    return envCounter++ % (record ? 1 : opts.envEvery) === 0 || !scene.environment || force;
   }
 
   function onResize(nw = innerWidth, nh = innerHeight) {
@@ -607,7 +607,7 @@ export async function createGroundWorldGPU({
   }
 
   return {
-    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, player, opts, novelFx, rockShadows,
+    meta, sky, csm, sunLights, nightLight, composer, lens, bloom, dof, player, opts, novelFx, rockShadows, envLight,
     setFreeLens, applyState, setSunColors, setSpin, shouldEnv, onResize, warmup,
     getShadowSun: () => shadowSun,
   };
